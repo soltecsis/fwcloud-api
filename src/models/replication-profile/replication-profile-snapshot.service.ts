@@ -41,6 +41,12 @@ import type {
   ReplicationProfileFirewallSettings,
 } from './replication-profile-firewall-settings';
 import { getProvisionRuleNegationError } from './replication-profile-rule-negation';
+import {
+  captureProfileRuleMarkScripts,
+  getProfileRuleMarkScriptErrors,
+  type ProfileRuleMarkScriptRow,
+  type ProfileRuleMarkScripts,
+} from './replication-profile-rule-mark-scripts';
 import { captureVpnSnapshot } from './replication-profile-vpn-snapshot';
 import {
   getProfileCatchAllAction,
@@ -110,6 +116,7 @@ type CapturedPolicy = (typeof CAPTURED_POLICIES)[number];
 const RULE_ACTION_ACCEPT = 1;
 const RULE_ACTION_DENY = 2;
 const SPECIAL_CATCHALL: number = SpecialPolicyRules.CATCHALL;
+const SPECIAL_HOOKSCRIPT: number = SpecialPolicyRules.HOOKSCRIPT;
 
 // Predefined service group the default "useful ICMP" INPUT rule allows.
 const DEFAULT_ICMP_SERVICE_GROUP = 5;
@@ -220,7 +227,8 @@ interface SnapshotSystemRuleRow {
   fw_apply_to: number | null;
 }
 
-interface SnapshotRuleRow {
+/** A policy_r row, with the code, name and comment of the mark it references. */
+interface SnapshotRuleRow extends ProfileRuleMarkScriptRow {
   id: number;
   type: number;
   rule_order: number;
@@ -328,7 +336,7 @@ function assertPolicyCaptureComplete(errors: string[]): void {
   }
 }
 
-interface SnapshotProvisionRule extends PolicyRuleValidityPeriod {
+interface SnapshotProvisionRule extends PolicyRuleValidityPeriod, ProfileRuleMarkScripts {
   chain: SnapshotChain;
   ipVersion: number;
   action: 'accept' | 'deny';
@@ -878,9 +886,13 @@ export class ReplicationProfileSnapshotService extends Service {
     objectRuleLabels: Map<string, Set<string>>;
   }> {
     const typeIds = CAPTURED_POLICIES.map((policy) => policy.typeId);
+    // The mark travels as its code, name and comment: its id only exists in the source FWCloud.
     const rules = await dbQuery<SnapshotRuleRow>(
-      `SELECT id, type, rule_order, action, active, special, comment, negate, options, time_start, time_end, fw_apply_to FROM policy_r
-       WHERE firewall = ? AND type IN (${sqlPlaceholders(typeIds.length)}) ORDER BY rule_order`,
+      `SELECT R.id, R.type, R.rule_order, R.action, R.active, R.special, R.comment, R.negate, R.options,
+              R.time_start, R.time_end, R.fw_apply_to, R.run_before, R.run_after,
+              M.code AS mark_code, M.name AS mark_name, M.comment AS mark_comment
+       FROM policy_r R LEFT JOIN mark M ON M.id = R.mark
+       WHERE R.firewall = ? AND R.type IN (${sqlPlaceholders(typeIds.length)}) ORDER BY R.rule_order`,
       [firewallId, ...typeIds],
     );
     const nonSpecialRules = rules.filter((rule) => rule.special === 0);
@@ -922,6 +934,7 @@ export class ReplicationProfileSnapshotService extends Service {
     const objectRuleLabels = new Map<string, Set<string>>();
     const errors: string[] = [];
     const catchAllRules = this.captureCatchAllRules(catchAllRows, refsOf, errors);
+    errors.push(...this.specialRuleMarkScriptErrors(rules));
 
     for (const policy of customizedPolicies) {
       for (const rule of rulesByType.get(policy.typeId)!) {
@@ -990,7 +1003,8 @@ export class ReplicationProfileSnapshotService extends Service {
       const [rule] = policyRows;
       const action = getProfileCatchAllAction(rule.action);
       const { interfaces, ipObjs, vpns } = refsOf(rule.id);
-      let reason: string | null = null;
+      const markScripts = captureProfileRuleMarkScripts(rule);
+      let reason: string | null;
       if (policyRows.length > 1) {
         reason = `${policy.label} has ${policyRows.length} catch-all rules (IDs ${policyRows.map((row) => row.id).join(', ')}).`;
       } else if (!action) {
@@ -1001,6 +1015,8 @@ export class ReplicationProfileSnapshotService extends Service {
         reason = 'it is negated or limited to a validity period.';
       } else if (interfaces.length || ipObjs.length || vpns.length) {
         reason = 'it references interfaces or objects.';
+      } else {
+        reason = this.markScriptErrorReason(markScripts, policy.chain);
       }
       if (reason) {
         errors.push(
@@ -1017,16 +1033,50 @@ export class ReplicationProfileSnapshotService extends Service {
           active: !!rule.active,
           options: rule.options,
           ...(rule.comment ? { comment: rule.comment } : {}),
+          ...markScripts,
         },
       ];
     });
   }
 
   /**
+   * FWCloud generates the special rules other than catch-all rules from the firewall options, which
+   * the template keeps instead of the rules, and hook script rules cannot be templated yet: a mark
+   * or a script on one of them would be lost, so it fails the capture.
+   */
+  private specialRuleMarkScriptErrors(rules: SnapshotRuleRow[]): string[] {
+    return rules.flatMap((rule) => {
+      const { mark, ...scripts } = captureProfileRuleMarkScripts(rule);
+      const lost = [
+        ...(mark ? [`mark ${mark.code}`] : []),
+        ...Object.keys(scripts).map((field) => `${field} script`),
+      ];
+      if (rule.special === 0 || rule.special === SPECIAL_CATCHALL || lost.length === 0) {
+        return [];
+      }
+
+      const policy = CAPTURED_POLICIES.find(({ typeId }) => typeId === Number(rule.type))!;
+      const kind =
+        rule.special === SPECIAL_HOOKSCRIPT
+          ? 'hook script rules cannot be templated yet'
+          : 'the destination generates this special rule from its firewall options';
+      return [
+        `${this.ruleLabel(rule, policy.label)} cannot be captured: ${kind}, so its ${lost.join(' and ')} would be lost.`,
+      ];
+    });
+  }
+
+  /** Why a captured mark or script cannot be applied as it is, or null when it can. */
+  private markScriptErrorReason(markScripts: ProfileRuleMarkScripts, chain: string): string | null {
+    const errors = getProfileRuleMarkScriptErrors({ chain, ...markScripts });
+    return errors.length ? errors.map((error) => error.message).join(' ') : null;
+  }
+
+  /**
    * Whether a rule is still exactly one of the INPUT rules PolicyRule.insertDefaultPolicy creates:
    * "self host" accepts anything coming in through the loopback interface, and "useful ICMP" the
    * predefined ICMP group (5) as its only service. Any change (another object, a VPN, a different
-   * action, disabling it, restricting it to one node) makes it the user's own.
+   * action, disabling it, restricting it to one node, a mark or a script) makes it the user's own.
    */
   private isUntouchedDefaultRule(
     rule: SnapshotRuleRow,
@@ -1043,6 +1093,7 @@ export class ReplicationProfileSnapshotService extends Service {
       !!rule.time_start ||
       !!rule.time_end ||
       !!rule.negate ||
+      Object.keys(captureProfileRuleMarkScripts(rule)).length > 0 ||
       vpns.length > 0
     ) {
       return false;
@@ -1214,7 +1265,13 @@ export class ReplicationProfileSnapshotService extends Service {
       }
     }
 
-    return { value: captured };
+    const markScripts = captureProfileRuleMarkScripts(rule);
+    const markScriptError = this.markScriptErrorReason(markScripts, policy.chain);
+    if (markScriptError) {
+      return { reason: markScriptError };
+    }
+
+    return { value: { ...captured, ...markScripts } };
   }
 
   /**
