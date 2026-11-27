@@ -16,6 +16,7 @@ import {
   createPolicyReplicationResult,
   getProfileProvisioning,
 } from '../../../../src/models/replication-profile/policy-replication.types';
+import { ProfileMarkResolver } from '../../../../src/models/replication-profile/profile-mark.resolver';
 import { convertProfileVpnReferencesToIp } from '../../../../src/models/replication-profile/profile-vpn-ip-conversion';
 import { normalizeProfileVpnRuleParameters } from '../../../../src/models/replication-profile/replication-profile-vpn-parameters';
 
@@ -227,6 +228,7 @@ describe('Template rules sharing default-rule comments survive application', () 
       new Map([['lo', 201]]),
       new Map(),
       resolver,
+      new ProfileMarkResolver(1, mode !== 'dry_run'),
       result,
       mode,
       mode === 'dry_run',

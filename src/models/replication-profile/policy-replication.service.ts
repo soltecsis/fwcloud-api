@@ -60,6 +60,16 @@ import {
   normalizeRuleNegation,
 } from './replication-profile-rule-negation';
 import {
+  captureProfileRuleMarkScripts,
+  getProfileRuleMarkScriptErrors,
+  PROFILE_RULE_MARK_SCRIPT_FIELDS,
+  PROFILE_RULE_SCRIPT_FIELDS,
+  profileRuleMarkScriptKey,
+  type ProfileRuleMarkScriptRow,
+  type ProfileRuleMarkScripts,
+} from './replication-profile-rule-mark-scripts';
+import { ProfileMarkResolver } from './profile-mark.resolver';
+import {
   isProfileReferenceGroupType,
   type ProfileExternalObjectBinding,
 } from './replication-profile-object-reference';
@@ -295,6 +305,9 @@ function getProvisionSettingsErrors(provision: PolicyReplicationProvision): stri
     if (negationError) {
       errors.push(`${label}: ${negationError}`);
     }
+    errors.push(
+      ...getProfileRuleMarkScriptErrors(rule).map((error) => `${label}: ${error.message}`),
+    );
     checkNodeRole(rule.nodeRole, label);
   }
   for (const [index, entry] of provision.system.keepalived.entries()) {
@@ -304,13 +317,14 @@ function getProvisionSettingsErrors(provision: PolicyReplicationProvision): stri
 }
 
 /** A destination catch-all rule, as planProvisionCatchAllRules() reads it. */
-interface CatchAllRuleRow {
+interface CatchAllRuleRow extends ProfileRuleMarkScriptRow {
   id: number;
   type: number;
   action: number;
   active: number;
   options: number;
   comment: string | null;
+  mark: number | null;
 }
 
 interface ProvisionCatchAllPlan {
@@ -682,6 +696,7 @@ export class PolicyReplicationService extends Service {
     if (result.errors.length > 0) return result;
 
     const resolver = new ObjectBindingResolver(fwCloudId, !isDryRun, options.externalObjects);
+    const marks = new ProfileMarkResolver(fwCloudId, !isDryRun);
     result.errors.push(...(await resolver.prepareExternalObjects()));
 
     if (result.errors.length > 0) {
@@ -711,13 +726,14 @@ export class PolicyReplicationService extends Service {
       interfaceIdByRole,
       parameterValues,
       resolver,
+      marks,
       result,
       mode,
       isDryRun,
       options.vpnConfigIds,
       ruleNodeIds,
     );
-    await this.provisionCatchAllRules(catchAllPlan, firewallId, result, mode, isDryRun);
+    await this.provisionCatchAllRules(catchAllPlan, firewallId, marks, result, mode, isDryRun);
 
     if (extraCount > 0) {
       // Routing and system entries are only written once the policy went in cleanly.
@@ -747,6 +763,8 @@ export class PolicyReplicationService extends Service {
         );
       }
     }
+
+    await marks.report(firewallId, result.warnings);
 
     if (isDryRun) {
       result.warnings.push(
@@ -1077,6 +1095,7 @@ export class PolicyReplicationService extends Service {
     interfaceIdByRole: Map<string, number>,
     parameterValues: Map<string, unknown>,
     resolver: ObjectBindingResolver,
+    marks: ProfileMarkResolver,
     result: PolicyReplicationResult,
     mode: PolicyReplicationMode,
     isDryRun: boolean,
@@ -1168,6 +1187,7 @@ export class PolicyReplicationService extends Service {
       const planned = (plannedByType.get(policyTypeId) ?? 0) + 1;
       plannedByType.set(policyTypeId, planned);
       const ruleOrder = 1 + planned;
+      const markId = rule.mark ? await marks.resolve(rule.mark, `Rule ${index + 1}`) : null;
 
       const targetRuleId = isDryRun
         ? null
@@ -1180,6 +1200,7 @@ export class PolicyReplicationService extends Service {
             resolvedInterfaces,
             sides,
             fwApplyTo,
+            markId,
           );
 
       result.createdRules.push({
@@ -1905,11 +1926,14 @@ export class PolicyReplicationService extends Service {
       rule.action === 'deny' ? RULE_ACTION_DENY : RULE_ACTION_ACCEPT,
       this.concatKey('i', interfaceIds),
       this.concatKey('o', ipobjIds),
-      this.provisionRuleSettingsSignature(rule, fwApplyTo),
+      this.provisionRuleSettingsSignature(rule, fwApplyTo, rule.mark?.code),
     ].join('|');
   }
 
-  /** Template rules and database rows must use identical defaults and date normalization. */
+  /**
+   * Template rules and database rows must use identical defaults and date normalization. A rule
+   * with another mark or other scripts is a different rule, so merge mode never skips it.
+   */
   private provisionRuleSettingsSignature(
     rule: {
       active?: boolean | number;
@@ -1917,8 +1941,11 @@ export class PolicyReplicationService extends Service {
       options?: number;
       time_start?: unknown;
       time_end?: unknown;
+      run_before?: string | null;
+      run_after?: string | null;
     },
     fwApplyTo: number | null,
+    markCode: number | null | undefined,
   ): string {
     return [
       rule.active === undefined || rule.active ? 1 : 0,
@@ -1927,6 +1954,7 @@ export class PolicyReplicationService extends Service {
       policyRuleDateKey(rule.time_start),
       policyRuleDateKey(rule.time_end),
       fwApplyTo ?? '',
+      profileRuleMarkScriptKey(markCode, rule),
     ].join('|');
   }
 
@@ -1951,15 +1979,21 @@ export class PolicyReplicationService extends Service {
       time_start: Date | null;
       time_end: Date | null;
       fw_apply_to: number | null;
+      mark_code: number | null;
+      run_before: string | null;
+      run_after: string | null;
     }>(
       `SELECT R.id, R.type, R.action, R.active, R.negate, R.options, R.time_start, R.time_end, R.fw_apply_to,
+              R.run_before, R.run_after, M.code AS mark_code,
               GROUP_CONCAT(DISTINCT CONCAT('i', RI.interface) ORDER BY CONCAT('i', RI.interface)) AS interfaces,
               GROUP_CONCAT(DISTINCT CONCAT('o', IF(RO.ipobj_g > 0, CONCAT('g', RO.ipobj_g), RO.ipobj)) ORDER BY CONCAT('o', IF(RO.ipobj_g > 0, CONCAT('g', RO.ipobj_g), RO.ipobj))) AS ipobjs
        FROM policy_r R
+       LEFT JOIN mark M ON M.id = R.mark
        LEFT JOIN policy_r__interface RI ON RI.rule = R.id
        LEFT JOIN policy_r__ipobj RO ON RO.rule = R.id
        WHERE R.firewall = ? AND R.special = 0
-       GROUP BY R.id, R.type, R.action, R.active, R.negate, R.options, R.time_start, R.time_end, R.fw_apply_to`,
+       GROUP BY R.id, R.type, R.action, R.active, R.negate, R.options, R.time_start, R.time_end, R.fw_apply_to,
+                R.run_before, R.run_after, M.code`,
       [firewallId],
     );
 
@@ -1968,7 +2002,7 @@ export class PolicyReplicationService extends Service {
     return new Set(
       rows.map(
         (row) =>
-          `${row.type}|${row.action}|${row.interfaces ?? ''}|${row.ipobjs ?? ''}|${this.provisionRuleSettingsSignature(row, row.fw_apply_to)}`,
+          `${row.type}|${row.action}|${row.interfaces ?? ''}|${row.ipobjs ?? ''}|${this.provisionRuleSettingsSignature(row, row.fw_apply_to, row.mark_code)}`,
       ),
     );
   }
@@ -1982,6 +2016,7 @@ export class PolicyReplicationService extends Service {
     interfaces: ProvisionRuleInterfaces,
     sides: ProvisionRuleSides,
     fwApplyTo: number | null,
+    markId: number | null,
   ): Promise<number> {
     const ruleId = await PolicyRule.insertPolicy_r({
       firewall: firewallId,
@@ -1996,6 +2031,9 @@ export class PolicyReplicationService extends Service {
       negate: normalizeRuleNegation(rule.negate),
       fw_apply_to: fwApplyTo,
       comment: rule.comment ?? 'Provisioned by replication profile.',
+      mark: markId,
+      run_before: rule.run_before ?? null,
+      run_after: rule.run_after ?? null,
     });
 
     for (const [order, interfaceId] of interfaces.inIds.entries()) {
@@ -2154,8 +2192,10 @@ export class PolicyReplicationService extends Service {
 
     const types = rules.map(getProfileCatchAllPolicyTypeId);
     const rows = await dbQuery<CatchAllRuleRow>(
-      `SELECT id, type, action, active, options, comment FROM policy_r
-       WHERE firewall = ? AND special = ? AND type IN (${sqlPlaceholders(types.length)}) ORDER BY id`,
+      `SELECT R.id, R.type, R.action, R.active, R.options, R.comment, R.mark, R.run_before, R.run_after,
+              M.code AS mark_code, M.name AS mark_name, M.comment AS mark_comment
+       FROM policy_r R LEFT JOIN mark M ON M.id = R.mark
+       WHERE R.firewall = ? AND R.special = ? AND R.type IN (${sqlPlaceholders(types.length)}) ORDER BY R.id`,
       [firewallId, SPECIAL_CATCHALL, ...types],
     );
 
@@ -2178,6 +2218,7 @@ export class PolicyReplicationService extends Service {
   private async provisionCatchAllRules(
     plan: ProvisionCatchAllPlan[],
     firewallId: number,
+    marks: ProfileMarkResolver,
     result: PolicyReplicationResult,
     mode: PolicyReplicationMode,
     isDryRun: boolean,
@@ -2195,23 +2236,32 @@ export class PolicyReplicationService extends Service {
             active: !!existing.active,
             options: Number(existing.options),
             comment: existing.comment,
+            ...captureProfileRuleMarkScripts(existing),
           }
         : null;
       // A new catch-all rule starts as PolicyRule.checkCatchAllRules() creates one.
-      const base = previous ?? { active: true, options: 0, comment: 'Catch-all rule.' };
+      const base: Omit<PolicyReplicationCatchAllSettings, 'action'> = previous ?? {
+        active: true,
+        options: 0,
+        comment: 'Catch-all rule.',
+      };
       const next: PolicyReplicationCatchAllSettings = {
         action: rule.action,
         active: rule.active ?? base.active,
         options: rule.options ?? base.options,
         comment: rule.comment ?? base.comment,
+        ...this.catchAllMarkScripts(rule, base),
       };
       const differences = previous
-        ? (['action', 'active', 'options', 'comment'] as const)
-            .filter((field) => previous[field] !== next[field])
-            .map(
-              (field) =>
-                `${field} ${this.catchAllValue(previous, field)} -> ${this.catchAllValue(next, field)}`,
-            )
+        ? [
+            ...(['action', 'active', 'options', 'comment'] as const)
+              .filter((field) => previous[field] !== next[field])
+              .map(
+                (field) =>
+                  `${field} ${this.catchAllValue(previous, field)} -> ${this.catchAllValue(next, field)}`,
+              ),
+            ...this.catchAllMarkScriptDifferences(previous, next),
+          ]
         : [`added with action ${this.catchAllValue(next, 'action')}`];
       const changed = differences.length > 0;
 
@@ -2228,6 +2278,12 @@ export class PolicyReplicationService extends Service {
         continue;
       }
 
+      // The template's own mark is resolved by code; a mark kept from the destination keeps its id.
+      const markId = rule.mark
+        ? await marks.resolve(rule.mark, label)
+        : next.mark
+          ? existing.mark
+          : null;
       let targetRuleId = existing?.id ?? null;
       if (!isDryRun && changed) {
         const values = {
@@ -2235,12 +2291,16 @@ export class PolicyReplicationService extends Service {
           active: next.active ? 1 : 0,
           options: next.options,
           comment: next.comment,
+          mark: markId,
+          run_before: next.run_before ?? null,
+          run_after: next.run_after ?? null,
         };
         if (existing) {
-          await dbQuery(
-            'UPDATE policy_r SET action = ?, active = ?, options = ?, comment = ? WHERE id = ?',
-            [values.action, values.active, values.options, values.comment, existing.id],
-          );
+          const columns = Object.keys(values).map((column) => `${column} = ?`);
+          await dbQuery(`UPDATE policy_r SET ${columns.join(', ')} WHERE id = ?`, [
+            ...Object.values(values),
+            existing.id,
+          ]);
         } else {
           const [last] = await dbQuery<{ ruleOrder: number | null }>(
             'SELECT MAX(rule_order) AS ruleOrder FROM policy_r WHERE firewall = ? AND type = ?',
@@ -2276,11 +2336,48 @@ export class PolicyReplicationService extends Service {
 
   private catchAllValue(
     settings: PolicyReplicationCatchAllSettings,
-    field: keyof PolicyReplicationCatchAllSettings,
+    field: 'action' | 'active' | 'options' | 'comment',
   ): string {
     const value = settings[field];
     if (field !== 'action') return JSON.stringify(value);
     return typeof value === 'number' ? `code ${value}` : String(value).toUpperCase();
+  }
+
+  /**
+   * The mark and scripts a catch-all rule ends with: each field the template has, even null,
+   * replaces the destination's, and none is kept empty.
+   */
+  private catchAllMarkScripts(
+    rule: ProfileCatchAllRule,
+    base: ProfileRuleMarkScripts,
+  ): ProfileRuleMarkScripts {
+    const settings = {
+      ...pickProfileFields(base, PROFILE_RULE_MARK_SCRIPT_FIELDS),
+      ...pickProfileFields(rule, PROFILE_RULE_MARK_SCRIPT_FIELDS),
+    };
+    return Object.fromEntries(Object.entries(settings).filter(([, value]) => value));
+  }
+
+  /**
+   * How the mark and scripts of a catch-all rule change: the mark by its code, a script by whether
+   * it is added, removed or changed, never by its text, which can be 64 KiB long.
+   */
+  private catchAllMarkScriptDifferences(
+    previous: ProfileRuleMarkScripts,
+    next: ProfileRuleMarkScripts,
+  ): string[] {
+    const differences: string[] = [];
+    const [before, after] = [previous.mark?.code, next.mark?.code];
+    if (before !== after) {
+      differences.push(`mark ${before ?? 'none'} -> ${after ?? 'none'}`);
+    }
+    for (const field of PROFILE_RULE_SCRIPT_FIELDS) {
+      if ((previous[field] || null) !== (next[field] || null)) {
+        const change = !previous[field] ? 'added' : !next[field] ? 'removed' : 'changed';
+        differences.push(`${field} ${change}`);
+      }
+    }
+    return differences;
   }
 
   private async loadProfileBindings(
