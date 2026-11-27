@@ -57,6 +57,7 @@ import { getPolicyRuleValidityErrors } from '../policy/policy-rule-validity';
 import { profileHAProxyErrors } from './replication-profile-haproxy';
 import { profileKeepalivedErrors } from './replication-profile-keepalived';
 import { getProfileCatchAllRuleErrors } from './replication-profile-catch-all';
+import { getProfileRuleMarkScriptErrors } from './replication-profile-rule-mark-scripts';
 
 const Joi = require('joi');
 const sharedSchema = require('../../middleware/joi_schemas/shared');
@@ -272,6 +273,7 @@ class ReplicationProfileDefinitionValidator {
     this.validateInterfaceAddressReferences(model, errors);
     this.validateRuleValidityPeriods(model, errors);
     this.validateRuleStates(model, errors);
+    this.validateRuleMarksAndScripts(model, errors);
     this.validateStructureRuleSettings(model, errors);
     this.validateCatchAllRules(model, errors);
     if (model.vpnTemplate !== undefined) {
@@ -1301,6 +1303,23 @@ class ReplicationProfileDefinitionValidator {
           'invalid_rule_active',
           'Rule active must be a boolean.',
           `${rulePath}.active`,
+        );
+      }
+    });
+  }
+
+  /** Marks and scripts of every saved representation, as FWCloud's rule and mark APIs check them. */
+  private validateRuleMarksAndScripts(
+    model: ValidationRecord,
+    errors: ReplicationProfileValidationError[],
+  ): void {
+    this.forEachSavedRule(model, (rule, rulePath) => {
+      for (const error of getProfileRuleMarkScriptErrors(rule)) {
+        this.addError(
+          errors,
+          error.field.startsWith('mark') ? 'invalid_rule_mark' : 'invalid_rule_script',
+          `Rule ${error.message}`,
+          `${rulePath}.${error.field}`,
         );
       }
     });
