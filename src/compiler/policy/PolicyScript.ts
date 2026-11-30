@@ -100,7 +100,7 @@ export class PolicyScript {
   private greetingMessage(): Promise<void> {
     this.stream.write(
       'greeting_msg() {\n' +
-        `  log "FWCloud.net - Loading firewall policy generated: ${Date()} "\n` +
+        '  log "FWCloud.net - Loading firewall policy compiled at $FWCLOUD_COMPILATION_DATE (UTC: $FWCLOUD_COMPILATION_DATE_UTC)"\n' +
         '}\n',
     );
     return;

@@ -106,6 +106,12 @@ describe('PolicyScript stream completion', () => {
     assert.equal(stream.writableFinished, true);
     assert.match(content, /FWCLOUD_COMPILATION_DATE="\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}"/);
     assert.match(content, /FWCLOUD_COMPILATION_DATE_UTC="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"/);
+    assert.ok(
+      content.includes(
+        'log "FWCloud.net - Loading firewall policy compiled at $FWCLOUD_COMPILATION_DATE (UTC: $FWCLOUD_COMPILATION_DATE_UTC)"',
+      ),
+    );
+    assert.ok(content.indexOf('FWCLOUD_COMPILATION_DATE_UTC=') < content.indexOf('greeting_msg()'));
     assert.ok(content.includes('FWCLOUD_INSTALLATION_DATE=""'));
     assert.ok(content.includes('FWCLOUD_INSTALLATION_DATE_UTC=""'));
     assert.ok(content.endsWith('# end of script\n'));
