@@ -291,14 +291,13 @@ test('same-workflow scan downloads only this execution coverage and exposes the 
     if (step.uses?.startsWith('actions/checkout'))
       assert.equal(step.with['persist-credentials'], false);
   }
-  const upload = steps.find((s) => s.uses?.startsWith('actions/upload-artifact'));
-  assert.equal(upload.with.path, 'reports/sonar/metadata.json');
+  assert.ok(!steps.some((s) => s.uses?.startsWith('actions/upload-artifact')));
   const download = steps.find((s) => s.uses?.startsWith('actions/download-artifact'));
   assert.equal(download.with.name, 'backend-coverage-node22-mysql8-${{ github.run_id }}');
   const producer = ci.jobs.test.steps.find((s) => s.name === 'Upload coverage evidence');
   assert.equal(producer.with.name, download.with.name);
   assert.equal(producer.with.overwrite, true);
-  assert.equal(producer.with.path, 'reports/coverage/');
+  assert.equal(producer.with.path, 'reports/coverage/lcov.info\nreports/coverage/analysis.json\n');
   assert.equal(download.with['run-id'], undefined);
   assert.equal(download.with['github-token'], undefined);
   assert.equal(download.with['artifact-ids'], undefined);

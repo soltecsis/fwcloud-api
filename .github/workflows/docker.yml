@@ -1,51 +1,66 @@
-name: CI to Docker Hub 
+name: Build the release image
 
 on:
-  push:
-    tags:
-      - "v*.*.*"
+  workflow_call:
+    outputs:
+      sha256:
+        value: ${{ jobs.build.outputs.sha256 }}
+      digest:
+        value: ${{ jobs.build.outputs.digest }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      sha256: ${{ steps.identify.outputs.sha256 }}
+      digest: ${{ steps.identify.outputs.digest }}
     steps:
-    - uses: actions/checkout@v4
-
-    - name: Set up Docker Buildx
-      id: buildx
-      uses: docker/setup-buildx-action@v3
-
-    - name: Docker meta
-      id: meta
-      uses: docker/metadata-action@v5
-      with:
-        images: soltecsis/fwcloud-api
-        tags: |
-          type=semver,pattern={{version}}
-
-    - name: Cache Docker layers
-      uses: actions/cache@v4
-      with:
-        path: /tmp/.buildx-cache
-        key: ${{ runner.os }}-buildx-${{ github.sha }}
-        restore-keys: |
-          ${{ runner.os }}-buildx-
-
-    - name: Login to DockerHub
-      uses: docker/login-action@v3
-      with:
-        username: ${{ secrets.DOCKERHUB_USERNAME }}
-        password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-    - name: Build and push
-      id: docker_build
-      uses: docker/build-push-action@v6
-      with:
-        context: ./docker
-        file: ./docker/Dockerfile
-        builder: ${{ steps.buildx.outputs.name }}
-        tags: ${{ steps.meta.outputs.tags }}
-        push: true
-        cache-from: type=local,src=/tmp/.buildx-cache
-        cache-to: type=local,dest=/tmp/.buildx-cache
-      
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify source and prepare isolated Docker context
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/fwcloud-source"
+          git archive --format=tar HEAD | tar -xf - -C "$RUNNER_TEMP/fwcloud-source"
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the image without publishing
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ runner.temp }}/fwcloud-source
+          file: ${{ runner.temp }}/fwcloud-source/docker/Dockerfile
+          platforms: linux/amd64
+          tags: soltecsis/fwcloud-api:build-${{ github.run_id }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=oci,dest=./fwcloud-api.oci.tar
+          provenance: false
+          sbom: false
+      - name: Identify the release archive and OCI manifest
+        id: identify
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo
+          sha=$(sha256sum fwcloud-api.oci.tar | cut -d ' ' -f 1)
+          digest=$(skopeo inspect --raw oci-archive:fwcloud-api.oci.tar | sha256sum | cut -d ' ' -f 1)
+          {
+            printf 'sha256=%s\n' "$sha"
+            printf 'digest=sha256:%s\n' "$digest"
+          } >> "$GITHUB_OUTPUT"
+      - name: Transfer the exact image to the publisher
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-oci-transfer
+          path: fwcloud-api.oci.tar
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7

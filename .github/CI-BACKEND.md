@@ -1,5 +1,52 @@
 # Implantación progresiva del CI de FWCloud-API
 
+## Política vigente de retención y evidencia ENS
+
+Esta política sustituye las referencias históricas a 90 días en el resto del documento.
+Se conserva la matriz Node 20/22/24 × MySQL 5.7/MySQL 8/MariaDB 10.1 y los controles de
+secretos, dependencias, HTTP/DAST y Sonar. No se reduce la cobertura por rama o ruta sin
+confirmar el soporte y los destinos protegidos. Usar `backend-ci` con base actualizada.
+Sonar omitido en un PR sin token no sustituye al Quality Gate de la publicación.
+
+| Ejecución | Qué se guarda en Actions | Retención |
+| --- | --- | --- |
+| PR desde un fork | Un `fork-pr-summary-<RUN>-<INTENTO>` opcional solo si falla `backend-ci`; si pasa, ninguno | 3 días |
+| PR interna, push de integración o manual ordinaria | `lcov.info` y `analysis.json`, solo si Sonar consume cobertura | 3 días |
+| Nuevo tag `vMAJOR.MINOR.PATCH` | LCOV, tar de staging, `.deb`, `.rpm` y OCI, para transferir entre jobs | 7 días |
+| Publicación de los entregables | `ens-api-publication-<RUN>-<INTENTO>`; si no se puede subir, el manifiesto queda en el resumen | 7 días para el descargable |
+
+El repositorio API es público. No se suben los JSON nativos de seguridad, el HTML de
+cobertura, informes de las nueve variantes ni el ZIP OpenAPI. Los controles usan sus
+archivos locales y el resumen no sustituye a una investigación privada. El ZAP de
+login conserva el perfil y el código de salida bloqueante, sin la subida automática.
+En PRs de forks, `backend-ci` muestra siempre que la ejecución no se cancele un
+resumen de los controles y de las nueve combinaciones Node/BD. Sonar figura como
+no ejecutado. El ZIP opcional de un fallo solo contiene `summary.json` y
+`summary.md`; no requiere permisos ni credenciales adicionales. Si no se puede
+subir, el estado de los controles no cambia y el resumen sigue visible.
+
+### Descargar y archivar la publicación
+
+1. Crear en el repositorio canónico el tag protegido `vX.Y.Z` de la versión de
+   `package.json` sobre el commit autorizado. Configurar una vez el ruleset en
+   GitHub, limitando quién puede crear tags de release y bloqueando su movimiento.
+   Sin protección, el workflow falla antes de construir. No hay ejecución manual
+   de candidato ni aprobación adicional en Actions. La autorización previa aplicable
+   (incluida la explícita del Responsable de Seguridad para riesgo ALTO) y la
+   aceptación en preproducción antes de la puesta en servicio se rigen por el
+   procedimiento de cambios, no por el ZIP.
+2. [El workflow de publicación](workflows/release.yml) ejecuta el CI completo,
+   construye desde ese commit, verifica los hashes y publica. OpenAPI se sincroniza
+   después. Este paso no es atómico entre destinos: si falla, consultar el resultado
+   por destino antes de reintentar. El Dockerfile toma la raíz del checkout como
+   contexto (`docker build -f docker/Dockerfile .`).
+3. Descargar **solo** `ens-api-publication-…` y guardarlo en el almacén corporativo,
+   asociado al registro de cambio. Contiene `publication.json` y `SHA256SUMS`; no
+   incluye datos sensibles ni los entregables. Indica el resultado real de OpenAPI,
+   aunque este falle después de publicar paquetes e imagen. Si no se puede subir el
+   ZIP, copiar el JSON del resumen. Se proponen **24 meses**, ajustados a la DdA,
+   el contrato y la auditoría. Actions no comprueba la copia externa.
+
 ## 1. Objetivo y alcance
 
 Este documento registra las decisiones, cambios y verificaciones de la mejora del CI
@@ -13,7 +60,7 @@ que la documentación evolucione junto con la configuración.
 | Base inicial | `upstream/fixes`, commit `6e6a964c` |
 | Destino actual de la PR | `ENS` |
 | Ejecución del CI | GitHub Actions, runners alojados en GitHub |
-| Conservación prevista de evidencias | Artefactos de GitHub Actions; 90 días solicitados para informes propios, con visibilidad y retención efectiva pendientes de verificar |
+| Conservación prevista de evidencias | Ver política vigente al inicio; Actions para transferencias y descarga manual, expediente duradero en almacén corporativo |
 | Última actualización | 2026-10-21 |
 
 El informe documenta la implantación técnica. No constituye una Declaración de
