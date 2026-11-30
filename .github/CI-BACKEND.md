@@ -10,7 +10,8 @@ Sonar omitido en un PR sin token no sustituye al Quality Gate de la publicación
 
 | Ejecución | Qué se guarda en Actions | Retención |
 | --- | --- | --- |
-| PR, push de integración o manual ordinaria | `lcov.info` y `analysis.json`, solo si Sonar consume cobertura | 3 días |
+| PR desde un fork | Un `fork-pr-summary-<RUN>-<INTENTO>` opcional solo si falla `backend-ci`; si pasa, ninguno | 3 días |
+| PR interna, push de integración o manual ordinaria | `lcov.info` y `analysis.json`, solo si Sonar consume cobertura | 3 días |
 | Nuevo tag `vMAJOR.MINOR.PATCH` | LCOV, tar de staging, `.deb`, `.rpm` y OCI, para transferir entre jobs | 7 días |
 | Publicación de los entregables | `ens-api-publication-<RUN>-<INTENTO>`; si no se puede subir, el manifiesto queda en el resumen | 7 días para el descargable |
 
@@ -18,6 +19,11 @@ El repositorio API es público. No se suben los JSON nativos de seguridad, el HT
 cobertura, informes de las nueve variantes ni el ZIP OpenAPI. Los controles usan sus
 archivos locales y el resumen no sustituye a una investigación privada. El ZAP de
 login conserva el perfil y el código de salida bloqueante, sin la subida automática.
+En PRs de forks, `backend-ci` muestra siempre que la ejecución no se cancele un
+resumen de los controles y de las nueve combinaciones Node/BD. Sonar figura como
+no ejecutado. El ZIP opcional de un fallo solo contiene `summary.json` y
+`summary.md`; no requiere permisos ni credenciales adicionales. Si no se puede
+subir, el estado de los controles no cambia y el resumen sigue visible.
 
 ### Descargar y archivar la publicación
 

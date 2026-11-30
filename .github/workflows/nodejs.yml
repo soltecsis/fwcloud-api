@@ -475,6 +475,17 @@ jobs:
     name: FWCloud-API Test (Node ${{ matrix.node-version }}, ${{ matrix.database }})
     runs-on: ubuntu-latest
     # timeout-minutes: 120
+    # Only the matching matrix job emits a nonempty value for each key.
+    outputs:
+      node20_mysql: ${{ matrix.node-version == '20' && matrix.database == 'mysql' && steps.fork_result.outputs.result || '' }}
+      node20_mysql8: ${{ matrix.node-version == '20' && matrix.database == 'mysql8' && steps.fork_result.outputs.result || '' }}
+      node20_mariadb: ${{ matrix.node-version == '20' && matrix.database == 'mariadb' && steps.fork_result.outputs.result || '' }}
+      node22_mysql: ${{ matrix.node-version == '22' && matrix.database == 'mysql' && steps.fork_result.outputs.result || '' }}
+      node22_mysql8: ${{ matrix.node-version == '22' && matrix.database == 'mysql8' && steps.fork_result.outputs.result || '' }}
+      node22_mariadb: ${{ matrix.node-version == '22' && matrix.database == 'mariadb' && steps.fork_result.outputs.result || '' }}
+      node24_mysql: ${{ matrix.node-version == '24' && matrix.database == 'mysql' && steps.fork_result.outputs.result || '' }}
+      node24_mysql8: ${{ matrix.node-version == '24' && matrix.database == 'mysql8' && steps.fork_result.outputs.result || '' }}
+      node24_mariadb: ${{ matrix.node-version == '24' && matrix.database == 'mariadb' && steps.fork_result.outputs.result || '' }}
 
     env:
       TYPEORM_HOST: 127.0.0.1
@@ -576,6 +587,13 @@ jobs:
           reports/coverage/analysis.json
         retention-days: ${{ github.ref_type == 'tag' && 7 || 3 }}
         if-no-files-found: error
+    - name: Report this fork PR matrix result
+      id: fork_result
+      if: &summarize-fork ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+      continue-on-error: true
+      env:
+        RESULT: ${{ job.status }}
+      run: printf 'result=%s\n' "$RESULT" >> "$GITHUB_OUTPUT"
 
   sonar:
     name: FWCloud-API SonarQube
@@ -658,6 +676,7 @@ jobs:
       evidence: ${{ steps.evidence.outputs.json }}
     steps:
       - name: Require all checks to succeed
+        id: gate
         env:
           QUALITY_RESULT: ${{ needs.quality.result }}
           TEST_RESULT: ${{ needs.test.result }}
@@ -678,6 +697,60 @@ jobs:
             test "$SONAR_RESULT" = skipped
             echo 'SonarQube omitted: this fork/Dependabot run has no analysis token.' >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Summarize fork PR checks
+        id: fork_summary
+        if: *summarize-fork
+        continue-on-error: true
+        shell: bash
+        env:
+          OVERALL: ${{ steps.gate.outcome }}
+          QUALITY_RESULT: ${{ needs.quality.result }}
+          SECRETS_RESULT: ${{ needs.secrets.result }}
+          SCA_RESULT: ${{ needs.sca.result }}
+          DAST_RESULT: ${{ needs.dast.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          SONAR_RESULT: ${{ needs.sonar.result }}
+          MATRIX_RESULTS: ${{ toJSON(needs.test.outputs) }}
+        run: |
+          directory="$RUNNER_TEMP/fork-pr-results"
+          mkdir -p "$directory"
+          jq -n --argjson matrix "${MATRIX_RESULTS:-null}" '
+            def status: if IN("success", "failure", "cancelled", "skipped") then . else "not_reported" end;
+            {schemaVersion: 1, component: "api", kind: "fork_pr",
+             repository: env.GITHUB_REPOSITORY, sourceCommit: env.ANALYSIS_COMMIT,
+             run: {id: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT},
+             result: (env.OVERALL | status),
+             checks: {quality: (env.QUALITY_RESULT | status),
+                      secrets: (env.SECRETS_RESULT | status),
+                      dependencies: (env.SCA_RESULT | status),
+                      httpAndZAP: (env.DAST_RESULT | status),
+                      tests: (env.TEST_RESULT | status), sonar: (env.SONAR_RESULT | status)},
+             testMatrix: [("20", "22", "24") as $node | ("mysql", "mysql8", "mariadb") as $db |
+               {node: $node, database: $db, result: ($matrix["node\($node)_\($db)"] | status)}]}' \
+            > "$directory/summary.json"
+          jq -r '
+            def display: if . == "skipped" then "not run" elif . == "not_reported" then "not reported" else . end;
+            "## Fork PR checks — API", "",
+            "Result: **\(.result | display)** · Source: `\(.sourceCommit)`", "",
+            "| Check | Result |", "| --- | --- |",
+            (.checks | to_entries[] | "| \(.key) | \(.value | display) |"), "",
+            "| Node | Database | Result |", "| --- | --- | --- |",
+            (.testMatrix[] | "| \(.node) | \(.database) | \(.result | display) |")' \
+            "$directory/summary.json" > "$directory/summary.md"
+          cat "$directory/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Offer one summary ZIP when a fork PR fails
+        id: fork_upload
+        if: ${{ !cancelled() && steps.gate.outcome == 'failure' && steps.fork_summary.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fork-pr-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fork-pr-results/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Warn when the optional fork PR report is unavailable
+        if: ${{ !cancelled() && (steps.fork_summary.outcome == 'failure' || steps.fork_upload.outcome == 'failure') }}
+        run: echo '::warning::The optional fork PR report is unavailable; inspect the job summaries.'
       - name: Collect checks for the publication record
         id: evidence
         if: ${{ inputs.collect_publication_evidence == true }}
