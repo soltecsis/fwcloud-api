@@ -21,6 +21,7 @@
 */
 
 import request from 'supertest';
+import sinon from 'sinon';
 import { Request as ExpressRequest } from 'express';
 import { Repository } from 'typeorm';
 
@@ -31,6 +32,8 @@ import { AuditLog } from '../../../src/models/audit/AuditLog';
 import { AuditEventType } from '../../../src/models/audit/audit-event-type';
 import { AuditLogHelper } from '../../../src/models/audit/audit-log.helper';
 import { User } from '../../../src/models/user/User';
+import { FwCloud } from '../../../src/models/fwcloud/FwCloud';
+import { Tree } from '../../../src/models/tree/Tree';
 import db from '../../../src/database/database-manager';
 import { attachSession, createUser, generateSession } from '../../utils/utils';
 
@@ -357,6 +360,97 @@ describe(describeName('AuditLog API E2E suite'), () => {
         byFirewallName.id,
         byClusterName.id,
       ]);
+    });
+  });
+
+  describe('creation events', () => {
+    let fwCloudId: number;
+    let treeNodeId: number;
+
+    const create = (url: string, body: Record<string, unknown>) =>
+      request(app.express)
+        .post(url)
+        .set('Cookie', [attachSession(adminSessionToken)])
+        .send(body);
+
+    // The middleware completes the entry after the response has been sent.
+    const waitForCompletedLog = async (call: string): Promise<AuditLog> => {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const entry = await repository.findOne({ where: { call }, order: { id: 'DESC' } });
+        if (entry?.durationMs != null) return entry;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      throw new Error(`The ${call} audit log was not completed`);
+    };
+
+    const firewallNode = {
+      install_communication: 'agent',
+      install_protocol: 'http',
+      install_apikey: null,
+      install_port: 33033,
+      save_user_pass: 0,
+    };
+
+    beforeEach(async () => {
+      const { body } = await create(_URL().getURL('fwclouds.store'), { name: '1' }).expect(201);
+      fwCloudId = body.data.id;
+      treeNodeId = (await Tree.dumpTree(db.getQuery(), 'FIREWALLS', fwCloudId)).id;
+      sinon.stub(FwCloud, 'getFwcloudAccess').resolves({
+        access: true,
+        locked: true,
+        mylock: true,
+        locked_by: adminUser.id,
+        locked_at: '',
+      });
+    });
+
+    afterEach(() => sinon.restore());
+
+    it('attributes a FWCloud creation to the new FWCloud', async () => {
+      expect(await waitForCompletedLog('POST /fwclouds')).to.include({
+        status: 201,
+        fwCloudId,
+        fwCloudName: '1',
+      });
+    });
+
+    it('attributes a firewall creation to the new firewall', async () => {
+      const { body } = await create('/firewall', {
+        ...firewallNode,
+        name: '1',
+        fwcloud: fwCloudId,
+        node_id: treeNodeId,
+        fwmaster: 0,
+        options: 3,
+        plugins: 0,
+      }).expect(200);
+
+      expect(await waitForCompletedLog('POST /firewall')).to.include({
+        status: 200,
+        fwCloudId,
+        firewallId: body.insertId,
+        firewallName: '1',
+      });
+    });
+
+    it('attributes a cluster creation to the new cluster', async () => {
+      const { body } = await create('/cluster', {
+        fwcloud: fwCloudId,
+        node_id: treeNodeId,
+        clusterData: {
+          name: '1',
+          options: 3,
+          plugins: 0,
+          fwnodes: [{ ...firewallNode, name: 'Node 1', fwmaster: 1 }],
+        },
+      }).expect(200);
+
+      expect(await waitForCompletedLog('POST /cluster')).to.include({
+        status: 200,
+        fwCloudId,
+        clusterId: body.insertId,
+        clusterName: '1',
+      });
     });
   });
 
