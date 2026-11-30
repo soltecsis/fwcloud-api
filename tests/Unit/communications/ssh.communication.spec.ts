@@ -36,6 +36,65 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
+const ssh2 = require('ssh2');
+
+describe('SSH command output completion', () => {
+  afterEach(() => sinon.restore());
+
+  it('delivers buffered stdout and stderr before a successful command resolves', async () => {
+    const channel = Object.assign(new EventEmitter(), { stderr: new EventEmitter() });
+    const client = Object.assign(new EventEmitter(), {
+      connect() {
+        process.nextTick(() => client.emit('ready'));
+      },
+      exec(_command, _options, callback) {
+        callback(null, channel);
+      },
+      end() {},
+    });
+    sinon.stub(ssh2, 'Client').returns(client as any);
+    const events = new EventEmitter();
+    const messages: string[] = [];
+    events.on('message', (payload) => messages.push(payload.message));
+    let finished = false;
+    const result = sshTools.runCommand({ password: '' }, 'echo test', events).then((value) => {
+      finished = true;
+      return value;
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const utf8 = Buffer.from('á');
+    channel.emit('data', utf8.subarray(0, 1));
+    channel.emit('data', utf8.subarray(1));
+    channel.stderr.emit('data', Buffer.from('warning'));
+    expect(finished).to.equal(false);
+    channel.emit('close', 0);
+    expect(await result).to.equal('á');
+    expect(messages).to.deep.equal(['á', 'warning']);
+  });
+
+  it('delivers the last output before rejecting a failed command', async () => {
+    const channel = Object.assign(new EventEmitter(), { stderr: new EventEmitter() });
+    const client = Object.assign(new EventEmitter(), {
+      connect() {
+        process.nextTick(() => client.emit('ready'));
+      },
+      exec(_command, _options, callback) {
+        callback(null, channel);
+      },
+      end() {},
+    });
+    sinon.stub(ssh2, 'Client').returns(client as any);
+    const events = new EventEmitter();
+    const messages: string[] = [];
+    events.on('message', (payload) => messages.push(payload.message));
+    const result = sshTools.runCommand({ password: '' }, 'false', events);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    channel.emit('data', Buffer.from('failure output'));
+    channel.emit('close', 1);
+    await expect(result).to.be.rejectedWith('failure output');
+    expect(messages).to.deep.equal(['failure output']);
+  });
+});
 
 describe(SSHCommunication.name, () => {
   let ssh: SSHCommunication;
@@ -179,6 +238,15 @@ describe(SSHCommunication.name, () => {
       expect(runCommand.getCall(1).args[1]).to.contain("'./fwcloud.sh' install");
       expect(runCommand.getCall(2).args[1]).to.contain(standardScriptPath);
       expect(runCommand.getCall(2).args[1]).to.contain('start');
+    });
+
+    it('identifies each policy execution with a separate phase', async () => {
+      const events = new EventEmitter();
+      const phases: Array<{ phase: string; phase_id: string }> = [];
+      events.on('policy_phase_start', (phase) => phases.push(phase));
+      await ssh.installFirewallPolicy('/tmp/fwcloud.sh', events);
+      expect(phases.map((phase) => phase.phase)).to.deep.equal(['backup', 'install', 'start']);
+      expect(new Set(phases.map((phase) => phase.phase_id)).size).to.equal(3);
     });
 
     it('does not attempt recovery on a first installation', async () => {

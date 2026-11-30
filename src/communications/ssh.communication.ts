@@ -23,6 +23,7 @@
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as path from 'path';
+import { v4 as uuidv4 } from 'uuid';
 import { app } from '../fonaments/abstract-application';
 import { FwCloudError } from '../fonaments/exceptions/error';
 import { FireWallOptMask } from '../models/firewall/Firewall';
@@ -149,6 +150,31 @@ has_policy_script_dates() {
 `.trim();
 
 export class SSHCommunication extends Communication<SSHConnectionData> {
+  private async policyPhase<T>(
+    phase: string,
+    events: EventEmitter,
+    action: (phaseEvents: EventEmitter) => Promise<T>,
+    forwardOutput = true,
+  ): Promise<T> {
+    const phaseId = uuidv4();
+    const phaseEvents = new EventEmitter();
+    if (forwardOutput) {
+      phaseEvents.on('message', (message) =>
+        events.emit('message', Object.assign(message, { phase_id: phaseId, phase })),
+      );
+    }
+    phaseEvents.on('policy_stream_unconfirmed', () => events.emit('policy_stream_unconfirmed'));
+    events.emit('policy_phase_start', { phase_id: phaseId, phase });
+    try {
+      const result = await action(phaseEvents);
+      events.emit('policy_phase_end', { phase_id: phaseId, phase, status: 'success' });
+      return result;
+    } catch (error) {
+      events.emit('policy_phase_end', { phase_id: phaseId, phase, status: 'failed' });
+      throw error;
+    }
+  }
+
   getOpenVPNHistoryFile(filepath: string): Promise<OpenVPNHistoryRecord[]> {
     throw new Error('Method not implemented.');
   }
@@ -226,7 +252,17 @@ mv "$installed_script_path" "$backup_path" || exit 1
 printf '${backupPathOutputMarker}%s\\n' "$backup_path"
 `.trim();
       const backupOutput = (
-        await sshTools.runCommand(this.connectionData, `${sudo} sh -c ${shellQuote(backupCommand)}`)
+        await this.policyPhase(
+          'backup',
+          eventEmitter,
+          (phaseEvents) =>
+            sshTools.runCommand(
+              this.connectionData,
+              `${sudo} sh -c ${shellQuote(backupCommand)}`,
+              phaseEvents,
+            ),
+          false,
+        )
       ).trim();
       const backupPathLine = backupOutput
         .split(/\r?\n/)
@@ -246,9 +282,16 @@ printf '${backupPathOutputMarker}%s\\n' "$backup_path"
       }
 
       eventEmitter.emit('message', new ProgressInfoPayload('Installing firewall script.'));
-      await sshTools.runCommand(
-        this.connectionData,
-        `${sudo} sh ${shDebug} ${shellQuote(uploadedScriptPath)} install`,
+      await this.policyPhase(
+        'install',
+        eventEmitter,
+        (phaseEvents) =>
+          sshTools.runCommand(
+            this.connectionData,
+            `${sudo} sh ${shDebug} ${shellQuote(uploadedScriptPath)} install`,
+            phaseEvents,
+          ),
+        false,
       );
 
       eventEmitter.emit('message', new ProgressInfoPayload('Loading firewall policy.'));
@@ -258,7 +301,9 @@ printf '${backupPathOutputMarker}%s\\n' "$backup_path"
 else
   sh ${shDebug} ${shellQuote(edgeOSScriptPath)} start
 fi`)}`;
-      await sshTools.runCommand(this.connectionData, cmd, eventEmitter);
+      await this.policyPhase('start', eventEmitter, (phaseEvents) =>
+        sshTools.runCommand(this.connectionData, cmd, phaseEvents),
+      );
 
       return backupPath
         ? { backupName: path.posix.basename(backupPath), scriptPath: installedScriptPath }
@@ -281,14 +326,23 @@ fi`)}`;
             `rm -f ${shellQuote(`./${config.get('policy').script_name}`)} ${shellQuote(installedScriptPath)}`,
             `mv ${shellQuote(backupPath)} ${shellQuote(installedScriptPath)}`,
           ].join('\n');
-          await sshTools.runCommand(
-            this.connectionData,
-            `${sudo} sh -c ${shellQuote(restoreCommand)}`,
-          );
-          await sshTools.runCommand(
-            this.connectionData,
-            `${sudo} sh ${shDebug} ${shellQuote(installedScriptPath)} start`,
+          await this.policyPhase(
+            'restore',
             eventEmitter,
+            (phaseEvents) =>
+              sshTools.runCommand(
+                this.connectionData,
+                `${sudo} sh -c ${shellQuote(restoreCommand)}`,
+                phaseEvents,
+              ),
+            false,
+          );
+          await this.policyPhase('restore_start', eventEmitter, (phaseEvents) =>
+            sshTools.runCommand(
+              this.connectionData,
+              `${sudo} sh ${shDebug} ${shellQuote(installedScriptPath)} start`,
+              phaseEvents,
+            ),
           );
         } catch (recoveryError) {
           throw new PolicyInstallationError(
@@ -328,11 +382,23 @@ fi`)}`;
     const sudo = this.connectionData.username === 'root' ? '' : 'sudo';
     const debug = this.connectionData.options & FireWallOptMask.DEBUG ? '-x' : '';
     const command = `[ -f ${shellQuote(backupPath)} ] && [ ! -L ${shellQuote(backupPath)} ] || exit 1\nmv -f ${shellQuote(backupPath)} ${shellQuote(backup.scriptPath)}`;
-    await sshTools.runCommand(this.connectionData, `${sudo} sh -c ${shellQuote(command)}`);
-    await sshTools.runCommand(
-      this.connectionData,
-      `${sudo} sh ${debug} ${shellQuote(backup.scriptPath)} start`,
+    await this.policyPhase(
+      'restore',
       eventEmitter,
+      (phaseEvents) =>
+        sshTools.runCommand(
+          this.connectionData,
+          `${sudo} sh -c ${shellQuote(command)}`,
+          phaseEvents,
+        ),
+      false,
+    );
+    await this.policyPhase('restore_start', eventEmitter, (phaseEvents) =>
+      sshTools.runCommand(
+        this.connectionData,
+        `${sudo} sh ${debug} ${shellQuote(backup.scriptPath)} start`,
+        phaseEvents,
+      ),
     );
   }
 
