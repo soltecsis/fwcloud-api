@@ -46,16 +46,18 @@ test('authenticated scope imports ten queries and cannot import the controlled w
   }
 });
 
-test('CI publishes an explicit authenticated artifact allowlist and gates both scans', () => {
+test('CI keeps native ZAP evidence local and gates both scans', () => {
   const workflow = yaml.load(fs.readFileSync('.github/workflows/nodejs.yml', 'utf8'));
   const steps = workflow.jobs.dast.steps;
   const scan = steps.find((step) => step.id === 'authenticated_zap');
   const before = steps.find((step) => step.id === 'http_before');
-  const publicIndex = steps.findIndex((step) => step.name === 'Official ZAP API Scan (login only)');
+  const publicIndex = steps.findIndex(
+    (step) => step.name === 'Official packaged ZAP API Scan (login only)',
+  );
   const fixtureIndex = steps.findIndex(
     (step) => step.name === 'Create synthetic accounts after public reports are finished',
   );
-  assert.ok(before && fixtureIndex > publicIndex);
+  assert.ok(before && publicIndex >= 0 && fixtureIndex > publicIndex);
   assert.match(scan.run, /zap-api-scan\.py/);
   assert.match(scan.run, /\$GITHUB_WORKSPACE:\/zap\/wrk:ro/);
   assert.match(scan.run, /\$scan_dir:\/zap\/wrk\/reports\/dast:rw/);
@@ -66,15 +68,10 @@ test('CI publishes an explicit authenticated artifact allowlist and gates both s
   assert.match(scan.run, /test "\$STATUS" -eq 0/);
   assert.ok(!scan.run.includes('-I'));
   assert.ok(!scan.run.includes(' -r ') && !scan.run.includes(' -J '));
-  const upload = steps.find((step) => step.name?.startsWith('Publish credential-free'));
-  assert.ok(upload.if.includes('steps.http_before.outcome'));
-  assert.deepEqual(upload.with.path.trim().split('\n'), [
-    'reports/dast/http-before.json',
-    'reports/dast/http-after.json',
-    'reports/dast/authenticated.json',
-    'reports/dast/authenticated.openapi.json',
-    'reports/dast/summary.md',
-  ]);
+  assert.ok(!steps.some((step) => step.uses?.startsWith('actions/upload-artifact')));
+  const report = steps.find((step) => step.name?.startsWith('Generate DAST'));
+  assert.match(report.if, /steps\.http_before\.outcome/);
+  assert.match(report.run, /node \.github\/zap\/report\.cjs/);
 });
 
 test('report routes come from the catalog, not resource IDs, queries or attack URLs', () => {
@@ -91,17 +88,17 @@ test('report routes come from the catalog, not resource IDs, queries or attack U
   );
 });
 
-test('CI runs the pinned official action and blocks scanner findings/errors', () => {
+test('the packaged public scan blocks scanner findings/errors without uploading native reports', () => {
   const workflow = yaml.load(fs.readFileSync('.github/workflows/nodejs.yml', 'utf8'));
   const scan = workflow.jobs.dast.steps.find(
-    (step) => step.name === 'Official ZAP API Scan (login only)',
+    (step) => step.name === 'Official packaged ZAP API Scan (login only)',
   );
-  assert.match(scan.uses, /^zaproxy\/action-api-scan@[a-f0-9]{40}$/);
-  assert.equal(scan.with.fail_action, true);
-  assert.equal(scan.with.allow_issue_writing, false);
-  assert.equal(scan.with.target, '.github/zap/login.openapi.yaml');
-  assert.match(scan.with.cmd_options, /(?:^|\s)-c\s+\.github\/zap\/rules\.tsv(?:\s|$)/);
-  assert.ok(!scan.with.cmd_options.split(/\s+/).includes('-I'));
+  assert.equal(scan.uses, undefined);
+  assert.match(scan.run, /ghcr\.io\/zaproxy\/zaproxy:2\.17\.0@sha256:[a-f0-9]{64}/);
+  assert.match(scan.run, /zap-api-scan\.py -t \.github\/zap\/login\.openapi\.yaml -f openapi/);
+  assert.match(scan.run, /(?:^|\s)-c\s+\.github\/zap\/rules\.tsv(?:\s|$)/);
+  assert.match(scan.run, /exit "\$STATUS"/);
+  assert.doesNotMatch(scan.run, /\s-(I|J|r|w)\s/);
   assert.ok(workflow.jobs['backend-ci'].needs.includes('dast'));
   const rules = fs.readFileSync('.github/zap/rules.tsv', 'utf8');
   assert.ok(!/^100000\s+(INFO|IGNORE)/m.test(rules));

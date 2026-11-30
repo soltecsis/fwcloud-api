@@ -1,5 +1,58 @@
 # Implantación progresiva del CI de FWCloud-API
 
+## Política vigente de retención y candidatos ENS
+
+Esta política sustituye las referencias históricas a 90 días en el resto del documento.
+Se conserva la matriz Node 20/22/24 × MySQL 5.7/MySQL 8/MariaDB 10.1 y los controles de
+secretos, dependencias, HTTP/DAST y Sonar. No se reduce la cobertura por rama o ruta sin
+confirmar el soporte y los destinos protegidos. Usar `backend-ci` con base actualizada.
+Sonar omitido en un PR sin token no acredita el Quality Gate de un candidato.
+
+| Ejecución | Qué se guarda en Actions | Retención |
+| --- | --- | --- |
+| PR, push de integración o manual ordinaria | `lcov.info` y `analysis.json`, solo si Sonar consume cobertura | 3 días |
+| Tag `vMAJOR.MINOR.PATCH` o `Run workflow` en el workflow de release | LCOV, tar de staging, `.deb`, `.rpm`, OCI y manifiesto descargable | 7 días |
+| Publicación aceptada | Manifiesto de publicación o, si falla su subida de diagnóstico, el resumen de ejecución | 7 días para el descargable |
+
+El repositorio API es público. No se suben los JSON nativos de seguridad, el HTML de
+cobertura, informes de las nueve variantes ni el ZIP OpenAPI. Los controles usan sus
+archivos locales y el resumen no sustituye a una investigación privada. El ZAP de
+login conserva el perfil y el código de salida bloqueante, sin la subida automática.
+
+### Preparar, archivar y promover una release
+
+1. Lanzar en el repositorio canónico un tag `vX.Y.Z` de la versión de `package.json`
+   sobre el commit candidato. El workflow [release](workflows/release.yml) ejecuta
+   el CI completo y construye desde ese commit, no desde una rama móvil. El
+   Dockerfile toma la raíz del checkout como contexto (`docker build -f docker/Dockerfile .`).
+   Para ensayar el flujo sin tag ni publicación, usar **Run workflow** en ese
+   workflow de release sobre la rama deseada; solo un push de tag puede promocionar.
+2. Descargar `ens-api-candidate-…`, `deb-package`, `rpm-package` y
+   `backend-oci-candidate` en la misma ejecución. Comprobar `acceptance.json` con
+   `sha256sum -c SHA256SUMS` y verificar los `.deb`, `.rpm`, el tar OCI y el digest
+   de su manifiesto frente al JSON. Probar esos mismos entregables con una
+   configuración representativa y datos no reales en preproducción.
+3. Completar el expediente con número de cambio, autorizaciones, pruebas de
+   preproducción, excepciones y decisiones, e inventario del entregable si aplica.
+   Copiarlo al almacén corporativo y verificar que se puede recuperar. Propuesta:
+   conservar **24 meses**, ajustando a la DdA, contrato y auditoría. No incluir
+   tokens, cookies, datos de producción ni informes sensibles en el repositorio
+   público ni en el comentario de aprobación.
+4. Antes de activar `ENS_RELEASE_PROMOTION_ENABLED=true`, proteger los tags de
+   release y configurar el entorno `ens-release` con revisores requeridos, sin
+   autoaprobación y con restricciones de despliegue a esos tags. Limitar las
+   credenciales de publicación a los entornos que las usan. No activar la variable
+   hasta validar esas protecciones en GitHub. Sin configuración, el flujo genera
+   candidatos pero no promociona. La aprobación debe registrar la referencia del
+   expediente y del cambio; Actions verifica la evidencia de su ejecución y los
+   hashes, pero no puede verificar la copia externa.
+5. Tras aprobar, se publican los mismos paquetes e imagen; OpenAPI se sincroniza
+   después. Adjuntar `ens-api-publication-…` o el resumen si no pudo subirse, junto
+   con el resultado FTPS. Packagecloud y Docker Hub no son una transacción:
+   comprobar los destinos antes de reintentar una publicación parcial. Si caduca un
+   artefacto obligatorio, reconstruir y volver a verificar y aceptar los nuevos
+   bytes; no reutilizar una aprobación para un hash distinto.
+
 ## 1. Objetivo y alcance
 
 Este documento registra las decisiones, cambios y verificaciones de la mejora del CI
@@ -13,7 +66,7 @@ que la documentación evolucione junto con la configuración.
 | Base inicial | `upstream/fixes`, commit `6e6a964c` |
 | Destino actual de la PR | `ENS` |
 | Ejecución del CI | GitHub Actions, runners alojados en GitHub |
-| Conservación prevista de evidencias | Artefactos de GitHub Actions; 90 días solicitados para informes propios, con visibilidad y retención efectiva pendientes de verificar |
+| Conservación prevista de evidencias | Ver política vigente al inicio; Actions para transferencias y descarga manual, expediente duradero en almacén corporativo |
 | Última actualización | 2026-10-21 |
 
 El informe documenta la implantación técnica. No constituye una Declaración de

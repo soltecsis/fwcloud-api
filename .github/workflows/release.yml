@@ -1,0 +1,215 @@
+name: FWCloud-API release candidate and promotion
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  identify:
+    if: ${{ github.repository == 'soltecsis/fwcloud-api' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate exact tag and package version
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          VERSION="v$(jq -er '.version' package.json)"
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            test "$VERSION" = "$GITHUB_REF_NAME"
+          fi
+
+  validate:
+    needs: identify
+    uses: ./.github/workflows/nodejs.yml
+    with:
+      release_candidate: true
+    secrets:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+  packages:
+    needs: validate
+    uses: ./.github/workflows/pack.yml
+
+  image:
+    needs: validate
+    uses: ./.github/workflows/docker.yml
+
+  evidence:
+    name: Downloadable API candidate evidence
+    needs: [validate, packages, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha256: ${{ steps.record.outputs.sha256 }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      CHECKS: ${{ needs.validate.outputs.evidence }}
+      PACKAGES: ${{ needs.packages.outputs.packages }}
+      OCI_SHA256: ${{ needs.image.outputs.sha256 }}
+      OCI_DIGEST: ${{ needs.image.outputs.digest }}
+    steps:
+      - name: Write the public-safe candidate manifest
+        id: record
+        run: |
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ && "$OCI_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$OCI_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          mkdir -p evidence
+          jq -en --arg generatedAt "$(date -u +%FT%TZ)" --argjson checks "$CHECKS" --argjson packages "$PACKAGES" '
+            select($checks.quality == "passed" and $checks.sonar.result == "PASSED"
+                   and ($packages.deb.sha256 | test("^[a-f0-9]{64}$"))
+                   and ($packages.rpm.sha256 | test("^[a-f0-9]{64}$"))) |
+            {schemaVersion: 1, component: "api", kind: "candidate",
+             repository: env.GITHUB_REPOSITORY, source: env.GITHUB_SHA, ref: env.GITHUB_REF,
+             generatedAt: $generatedAt,
+             run: {id: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
+                   url: (env.GITHUB_SERVER_URL + "/" + env.GITHUB_REPOSITORY + "/actions/runs/" + env.GITHUB_RUN_ID)},
+             deliverables: {packages: $packages, image: {archive: "fwcloud-api.oci.tar",
+                            sha256: env.OCI_SHA256, digest: env.OCI_DIGEST}},
+             checks: $checks, pending: ["change authorization", "representative preproduction",
+                                       "promotion", "corporate archive"]}' > evidence/acceptance.json
+          (cd evidence && sha256sum acceptance.json > SHA256SUMS)
+          printf 'sha256=%s\n' "$(cut -d ' ' -f 1 evidence/SHA256SUMS)" >> "$GITHUB_OUTPUT"
+          {
+            echo '## Manual release verification'
+            echo 'Download the candidate evidence and deliverables. Verify their hashes, test the packages and image in preproduction, and archive the evidence privately before approving promotion.'
+            echo 'Record the change ID, preproduction outcome and archive reference in the approval record. The cloud copy is not verified by Actions.'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Store the downloadable API candidate evidence
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ens-api-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+  promote:
+    name: Promote manually accepted API deliverables
+    needs: [evidence, packages, image]
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && vars.ENS_RELEASE_PROMOTION_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ens-release
+    concurrency:
+      group: fwcloud-api-release-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      PACKAGES: ${{ needs.packages.outputs.packages }}
+      OCI_SHA256: ${{ needs.image.outputs.sha256 }}
+      OCI_DIGEST: ${{ needs.image.outputs.digest }}
+      EVIDENCE_SHA256: ${{ needs.evidence.outputs.sha256 }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.evidence.outputs.artifact_id }}
+          path: candidate-evidence
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*-package'
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: backend-oci-candidate
+      - name: Verify all deliverables before any publication
+        run: |
+          test "$(sha256sum candidate-evidence/acceptance.json | cut -d ' ' -f 1)" = "$EVIDENCE_SHA256"
+          shopt -s nullglob
+          for extension in deb rpm; do
+            files=(*."$extension")
+            test "${#files[@]}" -eq 1
+            test "${files[0]}" = "$(jq -er --arg ext "$extension" '.[$ext].file' <<< "$PACKAGES")"
+            test "$(sha256sum "${files[0]}" | cut -d ' ' -f 1)" = \
+              "$(jq -er --arg ext "$extension" '.[$ext].sha256' <<< "$PACKAGES")"
+          done
+          test "$(sha256sum fwcloud-api.oci.tar | cut -d ' ' -f 1)" = "$OCI_SHA256"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo
+          test "sha256:$(skopeo inspect --raw oci-archive:fwcloud-api.oci.tar | sha256sum | cut -d ' ' -f 1)" = "$OCI_DIGEST"
+      - name: Publish the verified DEB
+        uses: danielmundi/upload-packagecloud@46cd0e61152bf952dbc0d1759e609d3d22649030 # v1
+        with:
+          PACKAGE-NAME: ./*.deb
+          PACKAGECLOUD-USERNAME: ${{ secrets.PACKAGECLOUD_USERNAME }}
+          PACKAGECLOUD-REPO: FWCloud
+          PACKAGECLOUD-DISTRIB: any/any
+          PACKAGECLOUD-TOKEN: ${{ secrets.PACKAGECLOUD_TOKEN }}
+      - name: Publish the verified RPM
+        uses: danielmundi/upload-packagecloud@46cd0e61152bf952dbc0d1759e609d3d22649030 # v1
+        with:
+          PACKAGE-NAME: ./*.rpm
+          PACKAGECLOUD-USERNAME: ${{ secrets.PACKAGECLOUD_USERNAME }}
+          PACKAGECLOUD-REPO: FWCloud
+          PACKAGECLOUD-DISTRIB: rpm_any/rpm_any
+          PACKAGECLOUD-TOKEN: ${{ secrets.PACKAGECLOUD_TOKEN }}
+      - name: Publish and verify the exact image manifest
+        env:
+          REGISTRY_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          REGISTRY_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/fwcloud-release-auth.json
+        run: |
+          umask 077
+          trap 'rm -f "$REGISTRY_AUTH_FILE"' EXIT
+          image="docker://docker.io/soltecsis/fwcloud-api:${GITHUB_REF_NAME#v}"
+          printf '%s\n' "$REGISTRY_TOKEN" |
+            skopeo login --authfile "$REGISTRY_AUTH_FILE" -u "$REGISTRY_USERNAME" --password-stdin docker.io
+          skopeo copy --authfile "$REGISTRY_AUTH_FILE" --preserve-digests oci-archive:fwcloud-api.oci.tar "$image"
+          test "sha256:$(skopeo inspect --authfile "$REGISTRY_AUTH_FILE" --raw "$image" | sha256sum | cut -d ' ' -f 1)" = "$OCI_DIGEST"
+      - name: Record a successful publication for the corporate file
+        run: |
+          mkdir -p promotion-evidence
+          jq -en --arg publishedAt "$(date -u +%FT%TZ)" --argjson packages "$PACKAGES" '
+            {schemaVersion: 1, component: "api", kind: "publication",
+             repository: env.GITHUB_REPOSITORY, source: env.GITHUB_SHA, ref: env.GITHUB_REF,
+             run: {id: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT},
+             publishedAt: $publishedAt, candidateManifestSha256: env.EVIDENCE_SHA256,
+             destinations: {packagecloud: {repository: "FWCloud", packages: $packages},
+               dockerHub: {image: "soltecsis/fwcloud-api", digest: env.OCI_DIGEST}}}' \
+            > promotion-evidence/publication.json
+          (cd promotion-evidence && sha256sum publication.json > SHA256SUMS)
+      - name: Offer the publication result for manual download
+        id: publication_evidence
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ens-api-publication-${{ github.sha }}-${{ github.run_attempt }}
+          path: promotion-evidence/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Record the promotion result in the execution summary
+        if: ${{ always() }}
+        env:
+          STATUS: ${{ job.status }}
+          REPORT: ${{ steps.publication_evidence.outcome }}
+        run: |
+          {
+            echo '## API promotion'
+            printf 'Result: %s\n\nSource: %s (%s)\n\nCandidate manifest SHA-256: %s\n\n' "$STATUS" "$GITHUB_SHA" "$GITHUB_REF" "$EVIDENCE_SHA256"
+            printf 'Packagecloud, FWCloud: `%s`\n\n' "$PACKAGES"
+            printf 'Docker Hub: `soltecsis/fwcloud-api:%s` (`%s`)\n\n' "${GITHUB_REF_NAME#v}" "$OCI_DIGEST"
+            echo 'On a failure, check which destinations published before retrying. Attach this result to the corporate record.'
+            if [ "$REPORT" = failure ]; then
+              echo '::warning::The publication evidence could not be uploaded; copy this summary to the corporate record.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  docs:
+    needs: promote
+    uses: ./.github/workflows/openapi-docs.yml
+    secrets:
+      FWCLOUD_API_DOC_FTP_SERVER: ${{ secrets.FWCLOUD_API_DOC_FTP_SERVER }}
+      FWCLOUD_API_DOC_FTP_USERNAME: ${{ secrets.FWCLOUD_API_DOC_FTP_USERNAME }}
+      FWCLOUD_API_DOC_FTP_PASSWORD: ${{ secrets.FWCLOUD_API_DOC_FTP_PASSWORD }}

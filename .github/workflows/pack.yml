@@ -1,9 +1,17 @@
-name: DEB and RMP packages 
+name: Build DEB and RPM candidates
 
 on:
-  push:
-    tags:
-      - "v*.*.*"
+  workflow_call:
+    outputs:
+      packages:
+        value: ${{ jobs.identify.outputs.packages }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
 
 env:
   TGZ: "fwcloud.tar.gz"
@@ -14,24 +22,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Use Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
-
-      - name: Download FWCloud-API
-        run: wget -c -O fwcloud-api.zip https://github.com/soltecsis/fwcloud-api/archive/refs/heads/main.zip
+          node-version: '22.23.3'
 
       - name: Build FWCloud-API
+        env:
+          HUSKY: '0'
         run: |
-          unzip fwcloud-api.zip && rm -f fwcloud-api.zip
-          mkdir fwcloud
-          mv fwcloud-api-main fwcloud/api
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p fwcloud/api
+          git archive --format=tar HEAD | tar -xf - -C fwcloud/api
           cd fwcloud/api
-          npm install && npm run build
+          npm ci --ignore-scripts
+          npm run build
           rm -rf .github .gitignore .DS_Store .vscode tests
-          
       - name: Create ${{ env.TGZ }} file
         run: tar zcpf ${{ env.TGZ }} fwcloud
 
@@ -40,6 +50,9 @@ jobs:
         with:
           name: tgz
           path: ${{ env.TGZ }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
   deb-rpm-packages:
     needs: [build]
@@ -50,6 +63,9 @@ jobs:
         pkg: [deb, rpm]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Get fwcloud-api version
         id: package-version
@@ -67,7 +83,7 @@ jobs:
         run: ls -lha ./fwcloud/
 
       - name: Generate ${{ matrix.pkg }} package
-        uses: bpicode/github-action-fpm@master
+        uses: bpicode/github-action-fpm@7502b06a5a58390398d4002bd284f8cb3caae6eb
         with:
           fpm_args: './fwcloud/=/opt/fwcloud/'
           fpm_opts: |
@@ -97,31 +113,32 @@ jobs:
         with:
           name: ${{ matrix.pkg }}-package
           path: ./*.${{ matrix.pkg }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
-  to-packagecloud:
+  identify:
     needs: [deb-rpm-packages]
     runs-on: ubuntu-latest
-    name: Packages to Packagecloud
-    strategy:
-      matrix:
-        pkg: [[deb, any/any], [rpm, rpm_any/rpm_any]]
+    outputs:
+      packages: ${{ steps.hashes.outputs.json }}
     steps:
-      - name: Check out repository code
-        uses: actions/checkout@v4
-
-      - name: Download ${{ matrix.pkg[0] }} package
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          name: ${{ matrix.pkg[0] }}-package
-
-      - name: List packages
-        run: ls -lha *.${{ matrix.pkg[0] }}
-
-      - name: ${{ matrix.pkg[0] }}
-        uses: danielmundi/upload-packagecloud@v1
-        with:
-          PACKAGE-NAME: ./*.${{ matrix.pkg[0] }}
-          PACKAGECLOUD-USERNAME: ${{ secrets.PACKAGECLOUD_USERNAME }}
-          PACKAGECLOUD-REPO: FWCloud
-          PACKAGECLOUD-DISTRIB: ${{ matrix.pkg[1] }}
-          PACKAGECLOUD-TOKEN: ${{ secrets.PACKAGECLOUD_TOKEN }}
+          pattern: '*-package'
+          path: packages
+          merge-multiple: true
+      - name: Identify the exact packages to test and promote
+        id: hashes
+        run: |
+          shopt -s nullglob
+          deb=(packages/*.deb)
+          rpm=(packages/*.rpm)
+          test "${#deb[@]}" -eq 1
+          test "${#rpm[@]}" -eq 1
+          data=$(jq -cn \
+            --arg deb "${deb[0]##*/}" --arg rpm "${rpm[0]##*/}" \
+            --arg debSha "$(sha256sum "${deb[0]}" | cut -d ' ' -f 1)" \
+            --arg rpmSha "$(sha256sum "${rpm[0]}" | cut -d ' ' -f 1)" \
+            '{deb: {file: $deb, sha256: $debSha}, rpm: {file: $rpm, sha256: $rpmSha}}')
+          printf 'json=%s\n' "$data" >> "$GITHUB_OUTPUT"

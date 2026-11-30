@@ -14,6 +14,17 @@ on:
       - auditlogs
       - ENS
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_candidate:
+        type: boolean
+        default: false
+    secrets:
+      SONAR_TOKEN:
+        required: true
+    outputs:
+      evidence:
+        value: ${{ jobs.backend-ci.outputs.evidence }}
 
 permissions:
   contents: read
@@ -142,19 +153,12 @@ jobs:
       - name: Remove detailed secret report
         if: ${{ always() && steps.gitleaks.outcome != 'skipped' }}
         run: rm -f reports/secrets/gitleaks.json
-      - name: Upload redacted secret scan evidence
-        if: ${{ always() && steps.gitleaks.outcome != 'skipped' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: backend-secrets-${{ github.run_id }}-${{ github.run_attempt }}
-          path: reports/secrets/metadata.json
-          retention-days: 90
-          if-no-files-found: error
-
   sca:
     name: FWCloud-API SCA and SBOM
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      evidence: ${{ steps.evidence.outputs.json }}
     env:
       TRIVY_CONFIG: /dev/null
       TRIVY_IGNOREFILE: /dev/null
@@ -276,27 +280,22 @@ jobs:
           test -n "$GATE_EXIT_CODE"
           if [ "$GATE_EXIT_CODE" -ne 0 ]; then exit "$GATE_EXIT_CODE"; fi
           exit "$SUMMARY_CODE"
-      - name: Upload dependency security evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: backend-sca-sbom-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            reports/dependencies/metadata.json
-            reports/dependencies/sbom.cdx.json
-            reports/dependencies/trivy.json
-            reports/dependencies/trivy-version.json
-            reports/dependencies/blocking.txt
-            reports/dependencies/context.txt
-            reports/dependencies/scan.log
-            reports/dependencies/sbom.log
-          retention-days: 90
-          if-no-files-found: error
-
+      - name: Collect aggregate dependency evidence
+        id: evidence
+        if: ${{ inputs.release_candidate == true }}
+        run: |
+          SBOM=$(sha256sum reports/dependencies/sbom.cdx.json | cut -d ' ' -f 1)
+          data=$(jq -ce --arg sbom "$SBOM" 'select(.status == "success" and .packageCount > 0) |
+            {tool: .trivyVersion, database: .vulnerabilityDb, lockfileSha256, sbomSha256: $sbom,
+             scope: "npm lockfile including development dependencies", packageCount, severityCounts,
+             blockingSeverities}' reports/dependencies/metadata.json)
+          printf 'json=%s\n' "$data" >> "$GITHUB_OUTPUT"
   dast:
     name: FWCloud-API ZAP and HTTP Security
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      evidence: ${{ steps.evidence.outputs.json }}
     env:
       NODE_ENV: prod
       TYPEORM_HOST: 127.0.0.1
@@ -369,20 +368,23 @@ jobs:
             }
           })().catch(() => { console.error('ZAP login preflight failed.'); process.exitCode = 1; });
           NODE
-      - name: Official ZAP API Scan (login only)
-        uses: zaproxy/action-api-scan@5158fe4d9d8fcc75ea204db81317cce7f9e5453d # v0.10.0
+      - name: Official packaged ZAP API Scan (login only)
         env:
           ZAP_AUTH_HEADER: Origin
           ZAP_AUTH_HEADER_VALUE: https://zap.invalid
           ZAP_AUTH_HEADER_SITE: 127.0.0.1
-        with:
-          target: .github/zap/login.openapi.yaml
-          format: openapi
-          docker_name: ghcr.io/zaproxy/zaproxy:2.17.0@sha256:781a2bdaea47324e7bab583e2263f21d257b0aee61ed51521a5be45f5f5081ef
-          allow_issue_writing: false
-          fail_action: true
-          artifact_name: backend-zap-login-${{ github.run_id }}-${{ github.run_attempt }}
-          cmd_options: '-c .github/zap/rules.tsv -s -T 5 -z "-silent -config scanner.threadPerHost=1"'
+        run: |
+          set +e
+          docker run --rm --network host -v "$GITHUB_WORKSPACE:/zap/wrk:ro" \
+            -e ZAP_AUTH_HEADER -e ZAP_AUTH_HEADER_VALUE -e ZAP_AUTH_HEADER_SITE \
+            ghcr.io/zaproxy/zaproxy:2.17.0@sha256:781a2bdaea47324e7bab583e2263f21d257b0aee61ed51521a5be45f5f5081ef \
+            zap-api-scan.py -t .github/zap/login.openapi.yaml -f openapi \
+            -c .github/zap/rules.tsv -s -T 5 -z "-silent -config scanner.threadPerHost=1" \
+            > "$RUNNER_TEMP/zap-login.log" 2>&1
+          STATUS=$?
+          set -e
+          printf 'Public login ZAP exit code: %s (0 clean; 1 FAIL; 2 WARN; 3 operational error).\n' "$STATUS" >> "$GITHUB_STEP_SUMMARY"
+          exit "$STATUS"
       - name: Create synthetic accounts after public reports are finished
         run: node .github/zap/fixtures.cjs > "$RUNNER_TEMP/zap-fixture.log" 2>&1
       - name: Verify real HTTP security controls before authenticated scan
@@ -434,19 +436,6 @@ jobs:
           HTTP_BEFORE_OUTCOME: ${{ steps.http_before.outcome }}
           HTTP_AFTER_OUTCOME: ${{ steps.http_after.outcome }}
         run: node .github/zap/report.cjs
-      - name: Publish credential-free HTTP and authenticated ZAP evidence
-        if: ${{ always() && steps.http_before.outcome != 'skipped' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: backend-zap-authenticated-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            reports/dast/http-before.json
-            reports/dast/http-after.json
-            reports/dast/authenticated.json
-            reports/dast/authenticated.openapi.json
-            reports/dast/summary.md
-          retention-days: 90
-          if-no-files-found: error
       - name: Stop temporary API
         if: ${{ always() && steps.api.outputs.pid != '' }}
         env:
@@ -458,7 +447,7 @@ jobs:
       - name: Remove ephemeral credentials and private diagnostics
         if: ${{ always() }}
         run: |
-          rm -f "$RUNNER_TEMP/zap-fixture.json" "$RUNNER_TEMP/zap-sessions.json" "$RUNNER_TEMP/zap-auth.log" "$RUNNER_TEMP/zap-api.log" "$RUNNER_TEMP/zap-fixture.log"
+          rm -f "$RUNNER_TEMP/zap-fixture.json" "$RUNNER_TEMP/zap-sessions.json" "$RUNNER_TEMP/zap-login.log" "$RUNNER_TEMP/zap-auth.log" "$RUNNER_TEMP/zap-api.log" "$RUNNER_TEMP/zap-fixture.log"
           rm -rf "$RUNNER_TEMP/zap-api-sessions" "$RUNNER_TEMP/zap-api-logs"
       - name: Remove the disposable database
         if: ${{ always() && steps.database.outcome != 'skipped' }}
@@ -466,6 +455,19 @@ jobs:
           if docker container inspect fwcloud-ci-db >/dev/null 2>&1; then
             docker rm --force --volumes fwcloud-ci-db
           fi
+      - name: Collect aggregate HTTP and DAST evidence
+        id: evidence
+        if: ${{ inputs.release_candidate == true }}
+        run: |
+          data=$(jq -cse '
+            select(length == 3 and .[0].completed == true and .[1].completed == true and .[2].completed == true) |
+            {environment: "isolated Node.js 22 and MySQL 8", tool: .[0].zapVersion,
+             publicLogin: "passed", authenticatedOperations: (.[0].operations | length),
+             httpBefore: [.[1].checks[] | {name, kind, passed}],
+             httpAfter: [.[2].checks[] | {name, kind, passed}]} |
+            select(.authenticatedOperations > 0 and (.httpBefore | length) > 0 and (.httpAfter | length) > 0)' \
+            reports/dast/authenticated.json reports/dast/http-before.json reports/dast/http-after.json)
+          printf 'json=%s\n' "$data" >> "$GITHUB_OUTPUT"
 
   test:
     name: FWCloud-API Test (Node ${{ matrix.node-version }}, ${{ matrix.database }})
@@ -545,16 +547,6 @@ jobs:
         TEST_DATABASE: ${{ matrix.database }}
         TEST_DATABASE_IMAGE: ${{ matrix.image }}
         COVERAGE_EXPECTED: ${{ matrix.node-version == '22' && matrix.database == 'mysql8' }}
-    - name: Upload test evidence
-      if: ${{ always() && steps.tests.outcome != 'skipped' }}
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-      with:
-        name: backend-tests-node${{ matrix.node-version }}-${{ matrix.database }}-${{ github.run_id }}-${{ github.run_attempt }}
-        path: |
-          reports/tests/
-          reports/metadata.json
-        retention-days: 90
-        if-no-files-found: error
     - name: Bind reference coverage to the tested revision
       if: ${{ success() && matrix.node-version == '22' && matrix.database == 'mysql8' }}
       run: |
@@ -566,14 +558,21 @@ jobs:
           fs.writeFileSync("reports/coverage/analysis.json", JSON.stringify(metadata, null, 2));
         '
     - name: Upload coverage evidence
-      if: ${{ always() && steps.tests.outcome != 'skipped' && matrix.node-version == '22' && matrix.database == 'mysql8' }}
+      if: >-
+        ${{ success() && matrix.node-version == '22' && matrix.database == 'mysql8' &&
+            github.actor != 'dependabot[bot]' &&
+            (github.event_name != 'pull_request' ||
+             (github.event.pull_request.head.repo.full_name == github.repository &&
+              github.event.pull_request.user.login != 'dependabot[bot]')) }}
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         # Partial reruns can reuse the successful reference job from an earlier attempt.
         name: backend-coverage-node22-mysql8-${{ github.run_id }}
         overwrite: true
-        path: reports/coverage/
-        retention-days: 90
+        path: |
+          reports/coverage/lcov.info
+          reports/coverage/analysis.json
+        retention-days: ${{ (inputs.release_candidate == true || github.ref_type == 'tag') && 7 || 3 }}
         if-no-files-found: error
 
   sonar:
@@ -587,6 +586,8 @@ jobs:
             github.event.pull_request.user.login != 'dependabot[bot]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      evidence: ${{ steps.evidence.outputs.json }}
     steps:
       - name: Checkout tested revision
         uses: actions/checkout@v4
@@ -636,21 +637,22 @@ jobs:
             const { recordEvidence } = require("./scripts/sonar-analysis.cjs");
             recordEvidence(JSON.parse(fs.readFileSync("reports/sonar/context.json", "utf8")), process.env.SCAN_OUTCOME);
           '
-      - name: Upload aggregate SonarQube evidence
-        if: ${{ always() && steps.scan.outcome != 'skipped' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: backend-sonarqube-${{ github.run_id }}-${{ github.run_attempt }}
-          path: reports/sonar/metadata.json
-          retention-days: 90
-          if-no-files-found: error
-
+      - name: Collect the native Sonar task
+        id: evidence
+        if: ${{ inputs.release_candidate == true }}
+        run: |
+          data=$(jq -ce 'select(.qualityGate == "PASSED" and (.ceTaskId | type == "string")) |
+            {result: .qualityGate, task: .ceTaskId, scannerVersion, coverageRunAttempt, coverageReportSha256}' \
+            reports/sonar/metadata.json)
+          printf 'json=%s\n' "$data" >> "$GITHUB_OUTPUT"
   backend-ci:
     name: backend-ci
     if: ${{ always() }}
     needs: [quality, test, secrets, sca, dast, sonar]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      evidence: ${{ steps.evidence.outputs.json }}
     steps:
       - name: Require all checks to succeed
         env:
@@ -677,3 +679,19 @@ jobs:
             test "$SONAR_RESULT" = skipped
             echo 'SonarQube omitted: this fork/Dependabot run has no analysis token.' >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Collect checks required for candidate evidence
+        id: evidence
+        if: ${{ inputs.release_candidate == true }}
+        env:
+          DEPENDENCIES: ${{ needs.sca.outputs.evidence }}
+          HTTP: ${{ needs.dast.outputs.evidence }}
+          SONAR: ${{ needs.sonar.outputs.evidence }}
+        run: |
+          data=$(jq -cen --argjson dependencies "$DEPENDENCIES" --argjson http "$HTTP" \
+            --argjson sonar "$SONAR" '
+            select($dependencies.packageCount > 0 and $http.authenticatedOperations > 0
+                   and ($sonar.task | length) > 0) |
+            {quality: "passed", secrets: {tool: "Gitleaks 8.30.1", result: "passed"},
+             tests: {result: "passed", node: ["20","22","24"], database: ["mysql","mysql8","mariadb"]},
+             dependencies: $dependencies, http: $http, sonar: $sonar}')
+          printf 'json=%s\n' "$data" >> "$GITHUB_OUTPUT"
