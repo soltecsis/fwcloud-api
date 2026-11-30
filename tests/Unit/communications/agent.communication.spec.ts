@@ -162,9 +162,15 @@ describe(AgentCommunication.name, () => {
     it('reports that no previous policy was backed up', async () => {
       sinon.stub(agent as any, 'createWebSocket').resolves('ws-id');
       sinon.stub(axios, 'post').resolves({ data: { backup_name: null, script_path: null } });
-      expect(await agent.installCoordinatedFirewallPolicy(__filename, 'fwcloud-20261116123045.sh'))
-        .to.be.null;
+
+      const result = await agent.installCoordinatedFirewallPolicy(
+        __filename,
+        'fwcloud-20261116123045.sh',
+      );
+
+      expect(result).to.equal(null);
     });
+
     it('should retrieve the policy script history from the agent', async () => {
       const history = [
         {

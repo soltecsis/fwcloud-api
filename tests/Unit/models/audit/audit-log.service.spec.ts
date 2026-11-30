@@ -517,7 +517,9 @@ describe(describeName('AuditLogService unit suite'), () => {
         'null',
       ];
       for (const payload of examples) {
-        expect(service['extractDurationMsFromSerializedData'](payload), String(payload)).to.be.null;
+        expect(service['extractDurationMsFromSerializedData'](payload), String(payload)).to.equal(
+          null,
+        );
       }
     });
 
