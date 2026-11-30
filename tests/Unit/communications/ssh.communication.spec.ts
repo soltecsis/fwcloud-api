@@ -241,6 +241,7 @@ describe(SSHCommunication.name, () => {
     });
 
     it('identifies each policy execution with a separate phase', async () => {
+      runCommand.resolves('');
       const events = new EventEmitter();
       const phases: Array<{ phase: string; phase_id: string }> = [];
       events.on('policy_phase_start', (phase) => phases.push(phase));
@@ -370,6 +371,26 @@ describe(SSHCommunication.name, () => {
       expect(runCommand.getCall(4).args[1]).to.contain(`'${standardScriptPath}' start`);
     });
 
+    it('reports restoration only after the restored policy loads', async () => {
+      const events = new EventEmitter();
+      const messages: Array<{ message: string }> = [];
+      events.on('message', (message) => messages.push(message));
+      runCommand.onCall(0).resolves('');
+      runCommand.onCall(1).rejects(new Error('restored policy failed'));
+      await expect(
+        ssh.recoverFirewallPolicy(
+          {
+            backupName: 'fwcloud-20261116123045.sh',
+            scriptPath: standardScriptPath,
+          },
+          events,
+        ),
+      ).to.be.rejectedWith('restored policy failed');
+      expect(messages.map((message) => message.message)).to.deep.equal([
+        'Restoring previous firewall policy.',
+      ]);
+    });
+
     it('waits one second after reporting a loading failure before rollback', async () => {
       const clock = sinon.useFakeTimers();
       const loadingError = new Error('loading failed');
@@ -388,18 +409,17 @@ describe(SSHCommunication.name, () => {
 
       await clock.tickAsync(999);
       expect(runCommand.callCount).to.equal(3);
-      expect(messages.some((message) => message.message === 'Restoring previous firewall script.'))
+      expect(messages.some((message) => message.message === 'Restoring previous firewall policy.'))
         .to.be.false;
       await clock.tickAsync(1);
       await result;
 
       const failureIndex = messages.findIndex(
         (message) =>
-          message.message ===
-          'Firewall policy policy loading failed. Restoring previous firewall script.',
+          message.message === 'Firewall policy loading failed. Restoring previous firewall script.',
       );
       const restoreIndex = messages.findIndex(
-        (message) => message.message === 'Restoring previous firewall script.',
+        (message) => message.message === 'Restoring previous firewall policy.',
       );
       expect(messages[failureIndex].type).to.equal('error');
       expect(messages[restoreIndex].type).to.equal('info');

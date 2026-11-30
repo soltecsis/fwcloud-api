@@ -237,7 +237,7 @@ export class SSHCommunication extends Communication<SSHConnectionData> {
 
       sudo = this.connectionData.username === 'root' ? '' : 'sudo';
 
-      eventEmitter.emit('message', new ProgressInfoPayload('Checking previous firewall script.'));
+      eventEmitter.emit('message', new ProgressInfoPayload('Checking previous firewall script'));
       const backupCommand = `
 if [ -f ${shellQuote(standardScriptPath)} ]; then
   installed_script_path=${shellQuote(standardScriptPath)}
@@ -275,13 +275,10 @@ printf '${backupPathOutputMarker}%s\\n' "$backup_path"
       backupChecked = true;
       if (backupPath) {
         installedScriptPath = path.posix.join(path.posix.dirname(backupPath), scriptName);
-        eventEmitter.emit(
-          'message',
-          new ProgressInfoPayload('Previous firewall script backed up.'),
-        );
+        eventEmitter.emit('message', new ProgressInfoPayload('Previous firewall script backed up'));
       }
 
-      eventEmitter.emit('message', new ProgressInfoPayload('Installing firewall script.'));
+      eventEmitter.emit('message', new ProgressInfoPayload('Installing firewall script'));
       await this.policyPhase(
         'install',
         eventEmitter,
@@ -294,8 +291,8 @@ printf '${backupPathOutputMarker}%s\\n' "$backup_path"
         false,
       );
 
-      eventEmitter.emit('message', new ProgressInfoPayload('Loading firewall policy.'));
-      failedAction = 'policy loading';
+      eventEmitter.emit('message', new ProgressInfoPayload('Loading firewall policy'));
+      failedAction = 'loading';
       const cmd = `${sudo} sh ${shDebug} -c ${shellQuote(`if [ -f ${shellQuote(standardScriptPath)} ]; then
   sh ${shDebug} ${shellQuote(standardScriptPath)} start
 else
@@ -318,10 +315,6 @@ fi`)}`;
             ),
           );
           await new Promise<void>((resolve) => setTimeout(resolve, 1000));
-          eventEmitter.emit(
-            'message',
-            new ProgressInfoPayload('Restoring previous firewall script.'),
-          );
           const restoreCommand = [
             `rm -f ${shellQuote(`./${config.get('policy').script_name}`)} ${shellQuote(installedScriptPath)}`,
             `mv ${shellQuote(backupPath)} ${shellQuote(installedScriptPath)}`,
@@ -337,6 +330,10 @@ fi`)}`;
               ),
             false,
           );
+          eventEmitter.emit(
+            'message',
+            new ProgressInfoPayload('Restoring previous firewall policy.'),
+          );
           await this.policyPhase('restore_start', eventEmitter, (phaseEvents) =>
             sshTools.runCommand(
               this.connectionData,
@@ -344,6 +341,7 @@ fi`)}`;
               phaseEvents,
             ),
           );
+          eventEmitter.emit('message', new ProgressInfoPayload('Previous policy restored.'));
         } catch (recoveryError) {
           throw new PolicyInstallationError(
             `Firewall policy installation failed and the previous policy could not be restored: ${recoveryError.message}`,
@@ -393,6 +391,7 @@ fi`)}`;
         ),
       false,
     );
+    eventEmitter.emit('message', new ProgressInfoPayload('Restoring previous firewall policy.'));
     await this.policyPhase('restore_start', eventEmitter, (phaseEvents) =>
       sshTools.runCommand(
         this.connectionData,
@@ -400,6 +399,7 @@ fi`)}`;
         phaseEvents,
       ),
     );
+    eventEmitter.emit('message', new ProgressInfoPayload('Previous policy restored.'));
   }
 
   async getFirewallPolicyScriptHistory(): Promise<PolicyScriptHistoryEntry[]> {

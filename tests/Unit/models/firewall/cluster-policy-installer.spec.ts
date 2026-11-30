@@ -46,11 +46,11 @@ describe('cluster policy installation', () => {
       await clock.tickAsync(499);
       expect(first.install.calledOnce).to.be.true;
       expect(second.install.called).to.be.false;
-      expect(messages.some((message) => message.message.includes('node 2'))).to.be.false;
+      expect(messages.some((message) => message.message.includes("node '2'"))).to.be.false;
       await clock.tickAsync(1);
       await installation;
       expect(second.install.calledOnce).to.be.true;
-      expect(messages.some((message) => message.message.includes('node 2'))).to.be.true;
+      expect(messages.some((message) => message.message.includes("node '2'"))).to.be.true;
     } finally {
       clock.restore();
     }
@@ -62,7 +62,29 @@ describe('cluster policy installation', () => {
     const messages: Array<{ message: string }> = [];
     events.on('message', (message) => messages.push(message));
     await installClusterPolicy([first], '/tmp/fwcloud.sh', events);
-    expect(messages[0].message).to.equal('Installing firewall policy on node Node Alpha.');
+    expect(messages[0].message).to.equal("Installing firewall policy on node 'Node Alpha'");
+  });
+
+  it('reports success after node output and preserves node identity', async () => {
+    const first = { ...node(42), firewallName: 'Node Alpha' };
+    const events = new EventEmitter();
+    const messages: Array<{ type: string; message: string; firewall_id: number }> = [];
+    events.on('message', (message) => messages.push(message));
+    let finish: (value: typeof backup) => void;
+    first.install.callsFake((_script, _name, nodeEvents: EventEmitter) => {
+      nodeEvents.emit('message', { type: 'ssh_cmd_output', message: 'last line' });
+      return new Promise((resolve) => (finish = resolve));
+    });
+    const installation = installClusterPolicy([first], '/tmp/fwcloud.sh', events);
+    expect(messages.some((message) => message.type === 'success')).to.be.false;
+    finish(backup);
+    await installation;
+    expect(messages.map((message) => message.firewall_id)).to.deep.equal([42, 42, 42]);
+    expect(messages[1].message).to.equal('last line');
+    expect(messages[2].type).to.equal('success');
+    expect(messages[2].message).to.equal(
+      "Firewall policy for cluster node 'Node Alpha' installed successfully",
+    );
   });
 
   it('preserves an arbitrary supplied order and waits for each node before starting the next', async () => {
@@ -139,7 +161,9 @@ describe('cluster policy installation', () => {
       await clock.tickAsync(500);
       await clock.tickAsync(999);
       expect(
-        messages.some((message) => message.type === 'error' && message.message.includes('node 2')),
+        messages.some(
+          (message) => message.type === 'error' && message.message.includes("node '2'"),
+        ),
       ).to.be.true;
       expect(first.recover.called).to.be.false;
       expect(messages.some((message) => message.message.includes('Restoring previous'))).to.be
@@ -149,7 +173,7 @@ describe('cluster policy installation', () => {
       await installation;
       expect(first.recover.calledOnce).to.be.true;
       const failureIndex = messages.findIndex(
-        (message) => message.type === 'error' && message.message.includes('node 2'),
+        (message) => message.type === 'error' && message.message.includes("node '2'"),
       );
       const recoveryIndex = messages.findIndex((message) =>
         message.message.includes('Restoring previous'),
