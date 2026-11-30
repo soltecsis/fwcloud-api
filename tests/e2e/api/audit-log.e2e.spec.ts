@@ -266,6 +266,100 @@ describe(describeName('AuditLog API E2E suite'), () => {
       });
   });
 
+  describe('resource name or ID search', () => {
+    const searchAuditLogs = (sessionId: string, query: Record<string, unknown>) =>
+      request(app.express)
+        .get(_URL().getURL('auditlogs.list'))
+        .set('Cookie', [attachSession(sessionId)])
+        .query(query)
+        .expect(200);
+
+    it('combines name and ID matches for FWClouds before counting, sorting and pagination', async () => {
+      const byName = await persistAuditLog({
+        fwCloudId: 9,
+        fwCloudName: '2',
+        startedAt: new Date('2024-02-01T12:00:00Z'),
+      });
+      const byId = await persistAuditLog({
+        fwCloudId: 2,
+        fwCloudName: '0',
+        startedAt: new Date('2024-02-02T12:00:00Z'),
+      });
+      const byBoth = await persistAuditLog({
+        fwCloudId: 2,
+        fwCloudName: '2',
+        startedAt: new Date('2024-02-03T12:00:00Z'),
+      });
+
+      const filters = { fwcloud_search: '2', limit: 2, sort_order: 'asc' };
+      const first = (await searchAuditLogs(adminSessionToken, filters)).body.data;
+      const second = (await searchAuditLogs(adminSessionToken, { ...filters, page: 2 })).body.data;
+      const cursor = `${first.auditLogs[1].startedAt}:${first.auditLogs[1].id}`;
+      const next = (await searchAuditLogs(adminSessionToken, { ...filters, cursor })).body.data;
+
+      expect(first.total).to.equal(3);
+      expect(first.auditLogs.map(({ id }) => id)).to.deep.equal([byName.id, byId.id]);
+      expect(second.total).to.equal(3);
+      expect(second.auditLogs.map(({ id }) => id)).to.deep.equal([byBoth.id]);
+      expect(next.total).to.equal(1);
+      expect(next.auditLogs.map(({ id }) => id)).to.deep.equal([byBoth.id]);
+
+      const zero = (await searchAuditLogs(adminSessionToken, { fwcloud_search: '0' })).body.data;
+      expect(zero.total).to.equal(1);
+      expect(zero.auditLogs.map(({ id }) => id)).to.deep.equal([byId.id]);
+    });
+
+    it('combines firewall and cluster search with fixed FWCloud and user restrictions', async () => {
+      const byFirewallName = await persistAuditLog({
+        userId: regularUser.id,
+        fwCloudId: 101,
+        firewallId: 8,
+        firewallName: 'Firewall 002',
+        clusterId: 7,
+        clusterName: 'Old cluster name',
+      });
+      const byClusterName = await persistAuditLog({
+        userId: regularUser.id,
+        fwCloudId: 101,
+        firewallId: 2,
+        firewallName: 'Old firewall name',
+        clusterId: 8,
+        clusterName: 'Cluster 007',
+      });
+      await persistAuditLog({
+        userId: regularUser.id,
+        fwCloudId: 102,
+        firewallId: 2,
+        clusterId: 7,
+      });
+      await persistAuditLog({ userId: 9999, fwCloudId: 101, firewallId: 2, clusterId: 7 });
+      await persistAuditLog({
+        userId: regularUser.id,
+        fwCloudId: 101,
+        firewallId: 2,
+        clusterId: 9,
+      });
+      await persistAuditLog({
+        userId: regularUser.id,
+        fwCloudId: 101,
+        firewallId: 8,
+        firewallName: 'Firewall 2',
+        clusterId: 7,
+      });
+
+      const { body } = await searchAuditLogs(regularSessionToken, {
+        fwcloud_id: 101,
+        firewall_search: '002',
+        cluster_search: '007',
+      });
+      expect(body.data.total).to.equal(2);
+      expect(body.data.auditLogs.map(({ id }) => id)).to.have.members([
+        byFirewallName.id,
+        byClusterName.id,
+      ]);
+    });
+  });
+
   it('filters administrative listings by explicit session identifier', async () => {
     await listAuditLogs(adminSessionToken, {
       session_id: regularSessionNumeric.toString(),

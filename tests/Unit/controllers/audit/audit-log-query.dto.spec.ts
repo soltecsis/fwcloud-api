@@ -61,3 +61,44 @@ describe('Audit confirmation token controller options', () => {
     });
   }
 });
+
+describe('Audit resource search query', () => {
+  it('trims and forwards search terms while preserving zeros and the fixed FWCloud ID', async () => {
+    const query = {
+      fwcloud_id: '101',
+      fwcloud_search: ' 0 ',
+      firewall_search: ' 002 ',
+      cluster_search: 'Stage',
+    };
+    const dto = plainToInstance(AuditLogListQueryDto, query, { enableImplicitConversion: true });
+    expect(await validate(dto)).to.have.length(0);
+    expect(dto).to.include({
+      fwcloud_id: 101,
+      fwcloud_search: '0',
+      firewall_search: '002',
+      cluster_search: 'Stage',
+    });
+
+    const controller = new AuditLogController(null);
+    const options = controller['buildOptions']({ query } as unknown as Request, null);
+    expect(options).to.include({
+      fwCloudId: 101,
+      fwCloudSearch: '0',
+      firewallSearch: '002',
+      clusterSearch: 'Stage',
+    });
+  });
+
+  for (const value of ['', '   ', ['2', '3'], { value: '2' }]) {
+    it(`rejects a malformed resource search ${JSON.stringify(value)}`, async () => {
+      const dto = plainToInstance(
+        AuditLogListQueryDto,
+        { fwcloud_search: value },
+        { enableImplicitConversion: true },
+      );
+      expect((await validate(dto)).map(({ property }) => property)).to.deep.equal([
+        'fwcloud_search',
+      ]);
+    });
+  }
+});
