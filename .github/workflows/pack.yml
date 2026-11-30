@@ -1,4 +1,4 @@
-name: Build DEB and RPM candidates
+name: Build the release packages
 
 on:
   workflow_call:
@@ -128,7 +128,7 @@ jobs:
           pattern: '*-package'
           path: packages
           merge-multiple: true
-      - name: Identify the exact packages to test and promote
+      - name: Identify the exact packages to publish
         id: hashes
         run: |
           shopt -s nullglob

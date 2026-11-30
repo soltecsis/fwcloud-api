@@ -90,9 +90,9 @@ See [ZAP and HTTP security checks](docs/ZAP.md) for coverage, credential-free ev
 GitHub Actions runs the pinned official Trivy CLI directly, scans runtime and
 development dependencies, and generates a CycloneDX SBOM. HIGH/CRITICAL findings
 and invalid or incomplete evidence block `backend-ci`.
-Native reports are used within the job; routine runs do not upload them. A release
-candidate exports aggregate, public-safe results and hashes for manual archiving.
-See the [release evidence procedure](.github/CI-BACKEND.md#preparar-archivar-y-promover-una-release).
+Native reports are used within the job; routine runs do not upload them. A tagged
+publication exports one public-safe record with aggregate results and hashes.
+See the [release evidence procedure](.github/CI-BACKEND.md#descargar-y-archivar-la-publicación).
 
 There are no project-specific local Trivy launchers or `security:*` npm commands.
 For optional local analysis, install the official CLI and use the commands in

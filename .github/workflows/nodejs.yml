@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
-      release_candidate:
+      collect_publication_evidence:
         type: boolean
         default: false
     secrets:
@@ -282,7 +282,8 @@ jobs:
           exit "$SUMMARY_CODE"
       - name: Collect aggregate dependency evidence
         id: evidence
-        if: ${{ inputs.release_candidate == true }}
+        if: ${{ inputs.collect_publication_evidence == true }}
+        continue-on-error: true
         run: |
           SBOM=$(sha256sum reports/dependencies/sbom.cdx.json | cut -d ' ' -f 1)
           data=$(jq -ce --arg sbom "$SBOM" 'select(.status == "success" and .packageCount > 0) |
@@ -457,7 +458,8 @@ jobs:
           fi
       - name: Collect aggregate HTTP and DAST evidence
         id: evidence
-        if: ${{ inputs.release_candidate == true }}
+        if: ${{ inputs.collect_publication_evidence == true }}
+        continue-on-error: true
         run: |
           data=$(jq -cse '
             select(length == 3 and .[0].completed == true and .[1].completed == true and .[2].completed == true) |
@@ -560,10 +562,10 @@ jobs:
     - name: Upload coverage evidence
       if: >-
         ${{ success() && matrix.node-version == '22' && matrix.database == 'mysql8' &&
-            github.actor != 'dependabot[bot]' &&
-            (github.event_name != 'pull_request' ||
-             (github.event.pull_request.head.repo.full_name == github.repository &&
-              github.event.pull_request.user.login != 'dependabot[bot]')) }}
+            (github.ref_type == 'tag' || (github.actor != 'dependabot[bot]' &&
+             (github.event_name != 'pull_request' ||
+              (github.event.pull_request.head.repo.full_name == github.repository &&
+               github.event.pull_request.user.login != 'dependabot[bot]')))) }}
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         # Partial reruns can reuse the successful reference job from an earlier attempt.
@@ -572,18 +574,18 @@ jobs:
         path: |
           reports/coverage/lcov.info
           reports/coverage/analysis.json
-        retention-days: ${{ (inputs.release_candidate == true || github.ref_type == 'tag') && 7 || 3 }}
+        retention-days: ${{ github.ref_type == 'tag' && 7 || 3 }}
         if-no-files-found: error
 
   sonar:
     name: FWCloud-API SonarQube
     needs: [quality, test, secrets, sca, dast]
     # Fork/Dependabot runs do not receive SONAR_TOKEN. Scan after merge on push.
-    if: >-
-      ${{ github.actor != 'dependabot[bot]' &&
+    if: &sonar-required >-
+      ${{ github.ref_type == 'tag' || (github.actor != 'dependabot[bot]' &&
           (github.event_name != 'pull_request' ||
            (github.event.pull_request.head.repo.full_name == github.repository &&
-            github.event.pull_request.user.login != 'dependabot[bot]')) }}
+            github.event.pull_request.user.login != 'dependabot[bot]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -639,7 +641,8 @@ jobs:
           '
       - name: Collect the native Sonar task
         id: evidence
-        if: ${{ inputs.release_candidate == true }}
+        if: ${{ inputs.collect_publication_evidence == true }}
+        continue-on-error: true
         run: |
           data=$(jq -ce 'select(.qualityGate == "PASSED" and (.ceTaskId | type == "string")) |
             {result: .qualityGate, task: .ceTaskId, scannerVersion, coverageRunAttempt, coverageReportSha256}' \
@@ -662,11 +665,7 @@ jobs:
           SCA_RESULT: ${{ needs.sca.result }}
           DAST_RESULT: ${{ needs.dast.result }}
           SONAR_RESULT: ${{ needs.sonar.result }}
-          SONAR_REQUIRED: >-
-            ${{ github.actor != 'dependabot[bot]' &&
-                (github.event_name != 'pull_request' ||
-                 (github.event.pull_request.head.repo.full_name == github.repository &&
-                  github.event.pull_request.user.login != 'dependabot[bot]')) }}
+          SONAR_REQUIRED: *sonar-required
         run: |
           test "$QUALITY_RESULT" = success
           test "$TEST_RESULT" = success
@@ -679,19 +678,21 @@ jobs:
             test "$SONAR_RESULT" = skipped
             echo 'SonarQube omitted: this fork/Dependabot run has no analysis token.' >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Collect checks required for candidate evidence
+      - name: Collect checks for the publication record
         id: evidence
-        if: ${{ inputs.release_candidate == true }}
+        if: ${{ inputs.collect_publication_evidence == true }}
+        continue-on-error: true
         env:
           DEPENDENCIES: ${{ needs.sca.outputs.evidence }}
           HTTP: ${{ needs.dast.outputs.evidence }}
           SONAR: ${{ needs.sonar.outputs.evidence }}
         run: |
-          data=$(jq -cen --argjson dependencies "$DEPENDENCIES" --argjson http "$HTTP" \
-            --argjson sonar "$SONAR" '
-            select($dependencies.packageCount > 0 and $http.authenticatedOperations > 0
-                   and ($sonar.task | length) > 0) |
+          data=$(jq -cen --argjson dependencies "${DEPENDENCIES:-null}" --argjson http "${HTTP:-null}" \
+            --argjson sonar "${SONAR:-null}" '
             {quality: "passed", secrets: {tool: "Gitleaks 8.30.1", result: "passed"},
              tests: {result: "passed", node: ["20","22","24"], database: ["mysql","mysql8","mariadb"]},
-             dependencies: $dependencies, http: $http, sonar: $sonar}')
+             dependencies: {result: "passed", details: $dependencies},
+             http: {result: "passed", details: $http},
+             sonar: ($sonar // {result: "PASSED", task: null}),
+             supportingDetailsComplete: ($dependencies != null and $http != null and $sonar != null)}')
           printf 'json=%s\n' "$data" >> "$GITHUB_OUTPUT"

@@ -1,4 +1,4 @@
-name: Build OCI candidate
+name: Build the release image
 
 on:
   workflow_call:
@@ -39,12 +39,12 @@ jobs:
           context: ${{ runner.temp }}/fwcloud-source
           file: ${{ runner.temp }}/fwcloud-source/docker/Dockerfile
           platforms: linux/amd64
-          tags: soltecsis/fwcloud-api:candidate-${{ github.run_id }}
+          tags: soltecsis/fwcloud-api:build-${{ github.run_id }}
           labels: org.opencontainers.image.revision=${{ github.sha }}
           outputs: type=oci,dest=./fwcloud-api.oci.tar
           provenance: false
           sbom: false
-      - name: Identify the candidate archive and OCI manifest
+      - name: Identify the release archive and OCI manifest
         id: identify
         run: |
           sudo apt-get update -qq
@@ -55,10 +55,10 @@ jobs:
             printf 'sha256=%s\n' "$sha"
             printf 'digest=sha256:%s\n' "$digest"
           } >> "$GITHUB_OUTPUT"
-      - name: Store the exact image for preproduction and promotion
+      - name: Transfer the exact image to the publisher
         uses: actions/upload-artifact@v4
         with:
-          name: backend-oci-candidate
+          name: backend-oci-transfer
           path: fwcloud-api.oci.tar
           compression-level: 0
           if-no-files-found: error
