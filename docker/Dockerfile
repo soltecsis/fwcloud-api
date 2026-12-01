@@ -1,17 +1,20 @@
-FROM node:22.23.3-bookworm@sha256:69a5713e7f4997e96d579aafd78734810e0dac0dd5ee4621d72c27a2891a4088
+FROM node:22
 
-RUN apt-get update && apt-get install -y default-mysql-client && rm -rf /var/lib/apt/lists/*
+RUN apt update && apt install -y default-mysql-client
+RUN wget -c -O /tmp/fwcloud-api.zip https://github.com/soltecsis/fwcloud-api/archive/refs/heads/main.zip
+
+WORKDIR /tmp
+RUN unzip fwcloud-api.zip && rm -f fwcloud-api.zip
+RUN mkdir -p /opt/fwcloud
+RUN mv fwcloud-api-main /opt/fwcloud/api
 
 WORKDIR /opt/fwcloud/api
-COPY package.json package-lock.json ./
-RUN npm ci --ignore-scripts
-COPY . .
-RUN npm run build
+RUN npm install && npm run build
 RUN rm -rf .github .gitignore .DS_Store .vscode tests
 
-COPY docker/env.default .env.default
-COPY docker/run.sh run.sh
-COPY docker/wait-for-it/wait-for-it.sh wait-for-it.sh
+COPY env.default .env.default
+COPY run.sh run.sh
+COPY wait-for-it/wait-for-it.sh wait-for-it.sh
 RUN chmod u+x run.sh && chmod u+x wait-for-it.sh
 
 CMD ["sh", "-c", "./run.sh"]
