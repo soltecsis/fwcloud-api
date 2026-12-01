@@ -43,8 +43,11 @@ import { AuditEventType, parseAuditEventTypes } from '../../models/audit/audit-e
 const TEXT_FILTER_OPTIONS = [
   ['user_name', 'userName'],
   ['fwcloud_name', 'fwCloudName'],
+  ['fwcloud_search', 'fwCloudSearch'],
   ['firewall_name', 'firewallName'],
+  ['firewall_search', 'firewallSearch'],
   ['cluster_name', 'clusterName'],
+  ['cluster_search', 'clusterSearch'],
   ['source_ip', 'sourceIp'],
 ] as const;
 

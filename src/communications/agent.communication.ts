@@ -60,9 +60,10 @@ import axios, { AxiosRequestConfig, AxiosResponse, CancelTokenSource } from 'axi
 import {
   ProgressErrorPayload,
   ProgressInfoPayload,
-  ProgressNoticePayload,
+  ProgressSuccessPayload,
   ProgressPayload,
   ProgressSSHCmdPayload,
+  ProgressWarningPayload,
 } from '../sockets/messages/socket-message';
 import * as fs from 'fs';
 import FormData from 'form-data';
@@ -72,6 +73,116 @@ import { HttpException } from '../fonaments/exceptions/http/http-exception';
 import { ErrorPayload } from '../fonaments/http/response-builder';
 import { app } from '../fonaments/abstract-application';
 import WebSocket from 'ws';
+import { validate as isUuid } from 'uuid';
+
+interface PolicyAgentProgress {
+  id: string;
+  waitForCompletion(): Promise<boolean>;
+}
+
+/** Tracks one policy request; completion never implies that the HTTP operation succeeded. */
+export function openPolicyAgentProgress(
+  socket: WebSocket,
+  events: EventEmitter,
+  timeoutMs: number,
+): Promise<PolicyAgentProgress> {
+  return new Promise((resolve, reject) => {
+    let streamId: string;
+    let settled = false;
+    let resolveCompletion: (confirmed: boolean) => void;
+    const completion = new Promise<boolean>((complete) => (resolveCompletion = complete));
+    const handshakeTimer = setTimeout(() => {
+      socket.terminate();
+      reject(new Error('Agent policy progress connection timed out'));
+    }, timeoutMs);
+    const finish = (confirmed: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolveCompletion(confirmed);
+    };
+
+    socket.on('message', (data) => {
+      const message = Buffer.isBuffer(data)
+        ? data.toString('utf8')
+        : Array.isArray(data)
+          ? Buffer.concat(data).toString('utf8')
+          : Buffer.from(data).toString('utf8');
+      if (!streamId) {
+        if (!isUuid(message)) {
+          clearTimeout(handshakeTimer);
+          socket.terminate();
+          reject(new Error('Invalid agent policy progress stream identifier'));
+          return;
+        }
+        streamId = message;
+        clearTimeout(handshakeTimer);
+        resolve({
+          id: streamId,
+          waitForCompletion: async () => {
+            let timer: NodeJS.Timeout;
+            const confirmed = await Promise.race([
+              completion,
+              new Promise<boolean>((complete) => {
+                timer = setTimeout(() => complete(false), timeoutMs);
+              }),
+            ]);
+            clearTimeout(timer);
+            if (!confirmed) socket.terminate();
+            return confirmed;
+          },
+        });
+        return;
+      }
+      if (settled) return;
+      try {
+        const frame = JSON.parse(message);
+        if (frame?.fwcloud_policy_progress !== true || frame.stream_id !== streamId) {
+          finish(false);
+          return;
+        }
+        if (frame.kind === 'stream_end') {
+          finish(true);
+        } else if (typeof frame.message === 'string') {
+          const payload =
+            frame.kind === 'output'
+              ? new ProgressSSHCmdPayload(frame.message)
+              : frame.kind === 'info'
+                ? new ProgressInfoPayload(frame.message)
+                : frame.kind === 'success'
+                  ? new ProgressSuccessPayload(frame.message)
+                  : frame.kind === 'warning'
+                    ? new ProgressWarningPayload(frame.message)
+                    : frame.kind === 'error'
+                      ? new ProgressErrorPayload(frame.message)
+                      : undefined;
+          if (payload) {
+            events.emit(
+              'message',
+              Object.assign(payload, {
+                stream_id: streamId,
+                phase_id: frame.phase_id,
+                phase: frame.phase,
+              }),
+            );
+          }
+        }
+      } catch {
+        finish(false);
+      }
+    });
+    socket.on('close', () => {
+      clearTimeout(handshakeTimer);
+      if (!streamId)
+        reject(new Error('Agent policy progress connection closed before identification'));
+      finish(false);
+    });
+    socket.on('error', (error) => {
+      clearTimeout(handshakeTimer);
+      if (!streamId) reject(error);
+      finish(false);
+    });
+  });
+}
 
 type AgentCommunicationData = {
   protocol: 'https' | 'http';
@@ -430,6 +541,32 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
     return this.url;
   }
 
+  protected createPolicyWebSocket(eventEmitter: EventEmitter): Promise<PolicyAgentProgress> {
+    const socket = new WebSocket(`${this.ws_url}/api/v1/ws`, {
+      headers: { 'X-API-Key': this.connectionData.apikey },
+      rejectUnauthorized: false,
+    });
+    return openPolicyAgentProgress(socket, eventEmitter, app().config.get('openvpn.agent.timeout'));
+  }
+
+  private async withPolicyProgress<T>(
+    eventEmitter: EventEmitter,
+    request: (streamId: string) => Promise<T>,
+  ): Promise<T> {
+    const stream = await this.createPolicyWebSocket(eventEmitter);
+    try {
+      return await request(stream.id);
+    } finally {
+      if (!(await stream.waitForCompletion())) {
+        eventEmitter.emit('policy_stream_unconfirmed');
+        eventEmitter.emit(
+          'message',
+          new ProgressWarningPayload('Policy progress output could not be confirmed'),
+        );
+      }
+    }
+  }
+
   async installFirewallPolicy(
     scriptPath: string,
     eventEmitter: EventEmitter = new EventEmitter(),
@@ -446,24 +583,24 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
       if (crowdSecBackend !== undefined) {
         form.append('crowdsec_backend', crowdSecBackend);
       }
-
-      eventEmitter.emit(
-        'message',
-        new ProgressNoticePayload(`Uploading firewall policy (${this.connectionData.host})`),
-      );
-
-      const config: AxiosRequestConfig = Object.assign({}, this.config);
-
-      // Disable timeout and manage it from the WebSocket events.
-      config.timeout = 0;
-
-      config.headers = Object.assign({}, config.headers, form.getHeaders());
-
-      const response: AxiosResponse<string> = await axios.post(pathUrl, form, config);
-
-      response.data
-        .split('\n')
-        .forEach((item) => eventEmitter.emit('message', new ProgressSSHCmdPayload(item)));
+      await this.withPolicyProgress(eventEmitter, async (streamId) => {
+        form.append('ws_id', streamId);
+        eventEmitter.emit(
+          'message',
+          new ProgressInfoPayload(`Uploading firewall policy (${this.connectionData.host})`),
+        );
+        const config: AxiosRequestConfig = {
+          ...this.config,
+          timeout: 0,
+          headers: { ...this.config.headers, ...form.getHeaders() },
+        };
+        const response: AxiosResponse<string> = await axios.post(pathUrl, form, config);
+        if (typeof response.data === 'string' && response.data) {
+          response.data
+            .split('\n')
+            .forEach((item) => eventEmitter.emit('message', new ProgressSSHCmdPayload(item)));
+        }
+      });
 
       return 'DONE';
     } catch (error) {
@@ -480,6 +617,7 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
     scriptPath: string,
     backupName: string,
     eventEmitter: EventEmitter = new EventEmitter(),
+    crowdSecBackend?: CrowdSecFirewallBackend,
   ): Promise<PolicyInstallationBackup | null> {
     if (!/^fwcloud-[0-9]{14}\.sh$/.test(backupName)) {
       throw new Error('Invalid policy backup name');
@@ -489,18 +627,21 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
       form.append('dst_dir', './tmp');
       form.append('perms', 700);
       form.append('backup_name', backupName);
+      if (crowdSecBackend !== undefined) form.append('crowdsec_backend', crowdSecBackend);
       form.append('upload', fs.createReadStream(scriptPath));
-      form.append('ws_id', await this.createWebSocket(eventEmitter, true));
-      eventEmitter.emit(
-        'message',
-        new ProgressInfoPayload(`Uploading firewall policy (${this.connectionData.host})`),
-      );
-      const config: AxiosRequestConfig = {
-        ...this.config,
-        timeout: 0,
-        headers: { ...this.config.headers, ...form.getHeaders() },
-      };
-      const response = await axios.post(`${this.url}/api/v1/fwcloud_script/upload`, form, config);
+      const response = await this.withPolicyProgress(eventEmitter, async (streamId) => {
+        form.append('ws_id', streamId);
+        eventEmitter.emit(
+          'message',
+          new ProgressInfoPayload(`Uploading firewall policy (${this.connectionData.host})`),
+        );
+        const config: AxiosRequestConfig = {
+          ...this.config,
+          timeout: 0,
+          headers: { ...this.config.headers, ...form.getHeaders() },
+        };
+        return axios.post(`${this.url}/api/v1/fwcloud_script/upload`, form, config);
+      });
       const result = response.data;
       if (result?.backup_name === null && result?.script_path === null) return null;
       if (result?.backup_name !== backupName || typeof result?.script_path !== 'string') {
@@ -522,13 +663,16 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
     eventEmitter: EventEmitter = new EventEmitter(),
   ): Promise<void> {
     try {
-      const response = await axios.post(
-        `${this.url}/api/v1/fwcloud_script/recover`,
-        {
-          backup_name: backup.backupName,
-          script_path: backup.scriptPath,
-        },
-        { ...this.config, timeout: 0 },
+      const response = await this.withPolicyProgress(eventEmitter, (streamId) =>
+        axios.post(
+          `${this.url}/api/v1/fwcloud_script/recover`,
+          {
+            backup_name: backup.backupName,
+            script_path: backup.scriptPath,
+            ws_id: streamId,
+          },
+          { ...this.config, timeout: 0 },
+        ),
       );
       if (typeof response.data === 'string' && response.data) {
         response.data

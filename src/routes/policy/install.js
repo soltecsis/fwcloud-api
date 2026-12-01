@@ -56,8 +56,7 @@ var router = express.Router();
 import { Firewall } from '../../models/firewall/Firewall';
 import { CrowdSecInstallationRepository } from '../../models/system/crowdsec/crowdsec.repository';
 import { AgentCommunication } from '../../communications/agent.communication';
-import { Channel } from '../../sockets/channels/channel';
-import { ProgressPayload } from '../../sockets/messages/socket-message';
+import { Channel, PolicyProgress } from '../../sockets/channels/channel';
 import { logger } from '../../fonaments/abstract-application';
 var config = require('../../config/config');
 import * as path from 'path';
@@ -67,7 +66,11 @@ import db from '../../database/database-manager';
 
 /*----------------------------------------------------------------------------------------------------------------------*/
 router.post('/', async (req, res, next) => {
+  let progress;
+  let completed = false;
   try {
+    const channel = await Channel.fromRequest(req);
+    progress = new PolicyProgress(channel, req.query.operation_id);
     const firewall = await db.getSource().manager.getRepository(Firewall).findOneOrFail({where: {id: req.body.firewall}});
     let nodeId = firewall.id;
     if (firewall.clusterId && firewall.clusterId > 0) {
@@ -78,8 +81,6 @@ router.post('/', async (req, res, next) => {
 
       nodeId = masterNode.id;
     }
-    const channel = await Channel.fromRequest(req);
-    
     let communication = await firewall.getCommunication({sshuser: req.body.sshuser, sshpassword: req.body.sshpass});
 
     const policyPath = path.join(
@@ -93,21 +94,17 @@ router.post('/', async (req, res, next) => {
         db.getSource().manager,
       ).findByFirewallId(nodeId);
       const backend = crowdSecInstallation?.localRemediation
-        ? await Firewall.getCrowdSecFirewallBouncerBackend(req.body.fwcloud, nodeId)
+        ? (await Firewall.getCrowdSecFirewallBouncerBackend(req.body.fwcloud, nodeId)) ?? undefined
         : undefined;
-      await communication.installFirewallPolicy(policyPath, channel, backend);
+      await communication.installFirewallPolicy(policyPath, progress, backend);
     } else {
-      await communication.installFirewallPolicy(policyPath, channel);
+      await communication.installFirewallPolicy(policyPath, progress);
     }
     await Firewall.updateFirewallStatus(req.body.fwcloud,req.body.firewall,"&~2");
     await Firewall.updateFirewallInstallDate(req.body.fwcloud,req.body.firewall);
     
-    // This is a patch for the issue: https://github.com/soltecsis/fwcloud-ui-src/issues/592
-    // With this pause we give time for avoid sending the end message before other messages in the channel.
-    setInterval(() => {
-      channel.emit('message', new ProgressPayload('end', false, 'Firewall installed'));
-      res.status(204).end();
-    },500);
+    completed = true;
+    res.status(204).end();
 	} catch(error) {
     logger().error(`Installing policy script${error.message ? ': '+error.message : JSON.stringify(error)}`);
 
@@ -123,6 +120,8 @@ router.post('/', async (req, res, next) => {
       res.status(400).json({message: error.message});
     else
       res.status(400).json(error);
+  } finally {
+    if (progress) progress.finish(completed);
   }
 });
 /*----------------------------------------------------------------------------------------------------------------------*/

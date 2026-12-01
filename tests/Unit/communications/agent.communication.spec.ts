@@ -24,17 +24,105 @@ import {
   AgentCommunication,
   crowdSecProgressPayload,
   crowdSecAgentErrorToHttpException,
+  openPolicyAgentProgress,
   parseAgentProgressMessage,
   parseCrowdSecProgressMessage,
   sanitizeCrowdSecProgressMessage,
 } from '../../../src/communications/agent.communication';
 import axios from 'axios';
-import { EventEmitter } from 'events';
 import FormData from 'form-data';
 import sinon from 'sinon';
 import { CCDHash } from '../../../src/communications/communication';
 import { expect } from '../../mocha/global-setup';
 import * as https from 'https';
+import { strict as assert } from 'node:assert';
+import { EventEmitter } from 'node:events';
+import WebSocket from 'ws';
+
+describe('agent policy progress stream', () => {
+  const streamId = '22a4669f-12f9-4c8c-8790-654a746cf581';
+  function setup(timeout = 1000) {
+    const socket = Object.assign(new EventEmitter(), { terminate: () => {} });
+    const events = new EventEmitter();
+    const messages: Array<{ type: string; message: string }> = [];
+    events.on('message', (message) => messages.push(message));
+    const connected = openPolicyAgentProgress(socket as unknown as WebSocket, events, timeout);
+    socket.emit('message', Buffer.from(streamId));
+    const send = (kind: string, message?: string) =>
+      socket.emit(
+        'message',
+        Buffer.from(
+          JSON.stringify({
+            fwcloud_policy_progress: true,
+            stream_id: streamId,
+            kind,
+            message,
+          }),
+        ),
+      );
+    return { socket, messages, connected, send };
+  }
+
+  it('forwards output and recovery messages in order before confirming completion', async () => {
+    const { connected, send, messages } = setup();
+    const stream = await connected;
+    send('phase_start');
+    send('output', 'last output');
+    send('error', 'installation failed');
+    send('info', 'Previous policy restored.');
+    send('phase_end');
+    send('stream_end');
+    assert.equal(await stream.waitForCompletion(), true);
+    assert.deepEqual(
+      messages.map(({ type, message }) => [type, message]),
+      [
+        ['ssh_cmd_output', 'last output'],
+        ['error', 'installation failed'],
+        ['info', 'Previous policy restored.'],
+      ],
+    );
+  });
+
+  it('forwards CrowdSec success and warning policy frames', async () => {
+    const { connected, send, messages } = setup();
+    const stream = await connected;
+    send('success', 'Bouncer ready');
+    send('warning', 'Bouncer warning');
+    send('stream_end');
+    assert.equal(await stream.waitForCompletion(), true);
+    assert.deepEqual(
+      messages.map(({ type, message }) => [type, message]),
+      [
+        ['success', 'Bouncer ready'],
+        ['warning', 'Bouncer warning'],
+      ],
+    );
+  });
+
+  it('does not confirm an unexpected disconnect or a missing stream end', async () => {
+    const disconnected = setup();
+    const stream = await disconnected.connected;
+    disconnected.socket.emit('close');
+    assert.equal(await stream.waitForCompletion(), false);
+    const stalled = setup(5);
+    assert.equal(await (await stalled.connected).waitForCompletion(), false);
+  });
+
+  it('rejects frames from another stream without displaying them', async () => {
+    const { connected, socket, messages } = setup();
+    const stream = await connected;
+    socket.emit(
+      'message',
+      JSON.stringify({
+        fwcloud_policy_progress: true,
+        stream_id: 'other',
+        kind: 'stream_end',
+      }),
+    );
+    assert.equal(await stream.waitForCompletion(), false);
+    assert.deepEqual(messages, []);
+  });
+});
 
 describe(AgentCommunication.name, () => {
   let agent: AgentCommunication;
@@ -87,8 +175,64 @@ describe(AgentCommunication.name, () => {
   });
 
   describe('agent policy recovery progress', () => {
+    it('waits for delayed stream output after the HTTP result', async () => {
+      let finish: (confirmed: boolean) => void;
+      const completed = new Promise<boolean>((resolve) => (finish = resolve));
+      sinon
+        .stub(agent as any, 'createPolicyWebSocket')
+        .resolves({ id: 'ws-id', waitForCompletion: () => completed });
+      sinon.stub(axios, 'post').resolves({ data: '' });
+      let settled = false;
+      const installation = agent.installFirewallPolicy(__filename).then((result) => {
+        settled = true;
+        return result;
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).to.equal(false);
+      finish(true);
+      expect(await installation).to.equal('DONE');
+    });
+
+    it('preserves the recovery error after the stream finishes', async () => {
+      let finish: (confirmed: boolean) => void;
+      const completed = new Promise<boolean>((resolve) => (finish = resolve));
+      sinon
+        .stub(agent as any, 'createPolicyWebSocket')
+        .resolves({ id: 'ws-id', waitForCompletion: () => completed });
+      const failure = new Error('Backup not found');
+      sinon.stub(axios, 'post').rejects(failure);
+      let settled = false;
+      const recovery = agent
+        .recoverFirewallPolicy({
+          backupName: 'fwcloud-20261116123045.sh',
+          scriptPath: '/etc/fwcloud/fwcloud.sh',
+        })
+        .catch((error) => {
+          settled = true;
+          return error;
+        });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).to.equal(false);
+      finish(true);
+      expect(await recovery).to.equal(failure);
+    });
+
+    it('reports unconfirmed output without replacing a successful HTTP outcome', async () => {
+      sinon
+        .stub(agent as any, 'createPolicyWebSocket')
+        .resolves({ id: 'ws-id', waitForCompletion: async () => false });
+      sinon.stub(axios, 'post').resolves({ data: '' });
+      const events = new (require('events').EventEmitter)();
+      const unconfirmed = sinon.spy();
+      events.on('policy_stream_unconfirmed', unconfirmed);
+      expect(await agent.installFirewallPolicy(__filename, events)).to.equal('DONE');
+      expect(unconfirmed.calledOnce).to.equal(true);
+    });
+
     it('propagates the recovery status of a failed individual installation', async () => {
-      sinon.stub(agent as any, 'createWebSocket').resolves('ws-id');
+      sinon
+        .stub(agent as any, 'createPolicyWebSocket')
+        .resolves({ id: 'ws-id', waitForCompletion: async () => true });
       sinon.stub(axios, 'post').rejects({
         isAxiosError: true,
         message: 'Request failed',
@@ -148,7 +292,9 @@ describe(AgentCommunication.name, () => {
 
   describe('policy script history', () => {
     it('returns the backup reported by a coordinated installation', async () => {
-      sinon.stub(agent as any, 'createWebSocket').resolves('ws-id');
+      sinon
+        .stub(agent as any, 'createPolicyWebSocket')
+        .resolves({ id: 'ws-id', waitForCompletion: async () => true });
       sinon.stub(axios, 'post').resolves({
         data: {
           backup_name: 'fwcloud-20261116123045.sh',
@@ -166,6 +312,9 @@ describe(AgentCommunication.name, () => {
     });
 
     it('requests recovery of the exact backup from the agent', async () => {
+      sinon
+        .stub(agent as any, 'createPolicyWebSocket')
+        .resolves({ id: 'ws-id', waitForCompletion: async () => true });
       const stub = sinon.stub(axios, 'post').resolves({ data: '' });
       await agent.recoverFirewallPolicy({
         backupName: 'fwcloud-20261116123045.sh',
@@ -175,15 +324,24 @@ describe(AgentCommunication.name, () => {
       expect(stub.firstCall.args[1]).to.deep.equal({
         backup_name: 'fwcloud-20261116123045.sh',
         script_path: '/etc/fwcloud/fwcloud.sh',
+        ws_id: 'ws-id',
       });
     });
 
     it('reports that no previous policy was backed up', async () => {
-      sinon.stub(agent as any, 'createWebSocket').resolves('ws-id');
+      sinon
+        .stub(agent as any, 'createPolicyWebSocket')
+        .resolves({ id: 'ws-id', waitForCompletion: async () => true });
       sinon.stub(axios, 'post').resolves({ data: { backup_name: null, script_path: null } });
-      expect(await agent.installCoordinatedFirewallPolicy(__filename, 'fwcloud-20261116123045.sh'))
-        .to.be.null;
+
+      const result = await agent.installCoordinatedFirewallPolicy(
+        __filename,
+        'fwcloud-20261116123045.sh',
+      );
+
+      expect(result).to.equal(null);
     });
+
     it('should retrieve the policy script history from the agent', async () => {
       const history = [
         {

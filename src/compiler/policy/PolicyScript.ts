@@ -100,7 +100,7 @@ export class PolicyScript {
   private greetingMessage(): Promise<void> {
     this.stream.write(
       'greeting_msg() {\n' +
-        `  log "FWCloud.net - Loading firewall policy generated: ${Date()} "\n` +
+        '  log "FWCloud.net - Loading firewall policy compiled at $FWCLOUD_COMPILATION_DATE (UTC: $FWCLOUD_COMPILATION_DATE_UTC)"\n' +
         '}\n',
     );
     return;
@@ -1104,7 +1104,7 @@ export class PolicyScript {
       this.stream.write('$IP route flush cache\n');
       this.stream.write('T=1\n');
       this.stream.write('while [ $T -lt 251 ]; do\n');
-      this.stream.write('  $IP route flush table $T 2>/dev/null\n');
+      this.stream.write('  $IP route flush table $T 2>/dev/null || true\n');
       this.stream.write('  T=`expr $T + 1`\n');
       this.stream.write('done\n');
       this.stream.write('$IP rule flush\n');

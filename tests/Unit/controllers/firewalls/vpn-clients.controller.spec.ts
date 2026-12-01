@@ -5,14 +5,17 @@ import db from '../../../../src/database/database-manager';
 import { VPNClientsController } from '../../../../src/controllers/firewalls/vpn-clients.controller';
 import { ResponseBuilder } from '../../../../src/fonaments/http/response-builder';
 
-describe('VPN client download authorization', () => {
+describe('VPN client list and download', () => {
   afterEach(() => sinon.restore());
 
-  function setup(role: number, fwClouds: { id: number }[]) {
+  function setup(
+    role: number,
+    fwClouds: { id: number }[],
+    clients: { id: number; cn: string; address: string | null }[] = [],
+  ) {
     const query = sinon.stub();
-    query.onCall(0).resolves([{ id: 10, name: 'server' }]);
-    query.onCall(1).resolves([]);
-    query.onCall(2).resolves([]);
+    query.withArgs(sinon.match('VPN.id = ?')).resolves([{ id: 10, name: 'server' }]);
+    query.withArgs(sinon.match('SELECT VPN.id, CRT.cn')).resolves(clients);
     sinon.stub(db, 'getSource').returns({
       query,
       manager: {
@@ -21,6 +24,7 @@ describe('VPN client download authorization', () => {
     } as any);
     const response = {
       status: sinon.stub().returnsThis(),
+      body: sinon.stub().returnsThis(),
       downloadContent: sinon.stub().returnsThis(),
     };
     sinon.stub(ResponseBuilder, 'buildResponse').returns(response as any);
@@ -36,34 +40,45 @@ describe('VPN client download authorization', () => {
 
   it('denies users outside the FWCloud before reading VPN data', async () => {
     const { controller, query } = setup(0, [{ id: 99 }]);
+    await assert.rejects(controller.index(request()), (error: any) => error.status === 401);
     await assert.rejects(controller.download(request()), (error: any) => error.status === 401);
     sinon.assert.notCalled(query);
   });
 
   for (const protocol of ['openvpn', 'wireguard', 'ipsec']) {
-    it(`${protocol}: allows members and downloads a CSV attachment`, async () => {
+    it(`${protocol}: allows members to view and download an empty list`, async () => {
       const { controller, response } = setup(0, [{ id: 1 }]);
-      await controller.download(request(protocol));
+      await controller.index(request(protocol));
       sinon.assert.calledWithExactly(response.status, 200);
+      sinon.assert.calledWithExactly(response.body, []);
+
+      await controller.download(request(protocol));
+      sinon.assert.calledTwice(response.status);
       const [content, filename, contentType] = response.downloadContent.firstCall.args;
-      assert.equal(content, '\uFEFF"Cliente";"IP asociada";"Grupos"\r\n');
+      assert.equal(content, '\uFEFF"CN","IP"\r\n');
       assert.equal(filename, `server-clients(${protocol}).csv`);
       assert.equal(contentType, 'text/csv; charset=utf-8');
     });
   }
 
-  it('downloads client names, addresses and group names as CSV rows', async () => {
-    const { controller, response, query } = setup(1, []);
-    query.onCall(1).resolves([
-      { id: 11, name: 'Oficina', address: '10.0.0.2', group_id: 3, group_name: 'Personal' },
-      { id: 12, name: 'Invitado', address: null, group_id: null, group_name: null },
+  it('uses the same certificate CNs and IPs in JSON and CSV', async () => {
+    const { controller, response } = setup(
+      1,
+      [],
+      [
+        { id: 11, cn: 'Oficina[Lab]-01', address: '10.0.0.2' },
+        { id: 12, cn: 'Invitado', address: null },
+      ],
+    );
+    await controller.index(request());
+    assert.deepEqual(response.body.firstCall.args[0], [
+      { cn: 'Oficina[Lab]-01', addresses: ['10.0.0.2'] },
+      { cn: 'Invitado', addresses: [] },
     ]);
     await controller.download(request());
     assert.equal(
       response.downloadContent.firstCall.args[0],
-      '\uFEFF"Cliente";"IP asociada";"Grupos"\r\n' +
-        '"Oficina";"10.0.0.2";"Personal"\r\n' +
-        '"Invitado";"";""\r\n',
+      '\uFEFF"CN","IP"\r\n' + '"Oficina[Lab]-01","10.0.0.2"\r\n' + '"Invitado",""\r\n',
     );
   });
 
