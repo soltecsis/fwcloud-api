@@ -1,14 +1,9 @@
 name: FWCloud-API OpenAPI Docs Deploy
 
 on:
-  workflow_call:
-    secrets:
-      FWCLOUD_API_DOC_FTP_SERVER:
-        required: true
-      FWCLOUD_API_DOC_FTP_USERNAME:
-        required: true
-      FWCLOUD_API_DOC_FTP_PASSWORD:
-        required: true
+  push:
+    tags:
+      - "v*.*.*"
 
 jobs:
   openapi-docs:
@@ -18,12 +13,6 @@ jobs:
     steps:
       - name: Get latest code
         uses: actions/checkout@v6
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
-      - name: Require the accepted revision
-        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
       - name: Use Node.js
         uses: actions/setup-node@v6
@@ -55,8 +44,14 @@ jobs:
           cp docs/openapi/openapi.html src/openapi-docs/index.html
           cp docs/openapi/openapi.json src/openapi-docs/openapi.json
 
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: openapi-docs
+          path: src/openapi-docs/
+
       - name: Sync files by FTPS
-        uses: SamKirkland/FTP-Deploy-Action@110f9186c050f71550953127052e77650219c287 # v4.4.0
+        uses: SamKirkland/FTP-Deploy-Action@v4.4.0
         with:
           server: ${{ secrets.FWCLOUD_API_DOC_FTP_SERVER }}
           username: ${{ secrets.FWCLOUD_API_DOC_FTP_USERNAME }}

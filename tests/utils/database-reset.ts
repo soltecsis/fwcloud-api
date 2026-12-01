@@ -1,4 +1,3 @@
-import { performance } from 'node:perf_hooks';
 import { escapeId } from 'mysql2';
 import type { DatabaseService } from '../../src/database/database.service';
 
@@ -9,55 +8,20 @@ interface TableSnapshot {
   autoIncrement: string | null;
 }
 
-interface ResetTiming {
-  calls: number;
-  totalMs: number;
-  maxMs: number;
-}
-
 /** Keeps the migrated and seeded state in memory, outside the cleared playground. */
 export class DatabaseReset {
   private snapshot: TableSnapshot[] | null = null;
-  private timings: Record<string, ResetTiming> = {};
 
   public async reset(service: DatabaseService, rebuildSchema = false): Promise<void> {
     if (rebuildSchema || !this.snapshot) {
       // Never retain a baseline from a partially completed rebuild.
       this.snapshot = null;
-      await this.measure('rebuild', async () => {
-        await this.measure('drop', () => service.resetMigrations());
-        await this.measure('migrate', () => service.runMigrations());
-        await this.measure('seed', () => service.feedDefaultData());
-        await this.measure('snapshot', () => this.capture(service));
-      });
+      await service.resetMigrations();
+      await service.runMigrations();
+      await service.feedDefaultData();
+      await this.capture(service);
     } else {
-      await this.measure('restore', () => this.restore(service));
-    }
-  }
-
-  public getTimings(): Record<string, ResetTiming> {
-    return Object.fromEntries(
-      Object.entries(this.timings).map(([phase, timing]) => [
-        phase,
-        {
-          calls: timing.calls,
-          totalMs: Math.round(timing.totalMs),
-          maxMs: Math.round(timing.maxMs),
-        },
-      ]),
-    );
-  }
-
-  private async measure<T>(phase: string, action: () => Promise<T>): Promise<T> {
-    const start = performance.now();
-    try {
-      return await action();
-    } finally {
-      const elapsed = performance.now() - start;
-      const timing = (this.timings[phase] ??= { calls: 0, totalMs: 0, maxMs: 0 });
-      timing.calls++;
-      timing.totalMs += elapsed;
-      timing.maxMs = Math.max(timing.maxMs, elapsed);
+      await this.restore(service);
     }
   }
 
