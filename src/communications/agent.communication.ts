@@ -579,7 +579,6 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
       form.append('dst_dir', './tmp');
       form.append('perms', 700);
       form.append('upload', fs.createReadStream(scriptPath));
-      form.append('ws_id', await this.createWebSocket(eventEmitter, true));
       if (crowdSecBackend !== undefined) {
         form.append('crowdsec_backend', crowdSecBackend);
       }
