@@ -1087,7 +1087,11 @@ describe(AgentCommunication.name, () => {
     it('should forward the CrowdSec backend in the agent upload form', async () => {
       const append = sinon.spy(FormData.prototype, 'append');
       sinon.stub(axios, 'post').resolves({ status: 200, data: '' });
-      sinon.stub(agent as any, 'createWebSocket').resolves('policy-ws-id');
+      const legacyWebSocket = sinon.stub(agent as any, 'createWebSocket');
+      const policyWebSocket = sinon.stub(agent as any, 'createPolicyWebSocket').resolves({
+        id: 'policy-ws-id',
+        waitForCompletion: async () => true,
+      });
 
       await agent.installFirewallPolicy(
         'src/communications/communication.ts',
@@ -1096,6 +1100,11 @@ describe(AgentCommunication.name, () => {
       );
 
       expect(append.calledWith('crowdsec_backend', 'nftables')).to.be.true;
+      expect(policyWebSocket.calledOnce).to.be.true;
+      expect(legacyWebSocket.notCalled).to.be.true;
+      const websocketFields = append.getCalls().filter((call) => call.args[0] === 'ws_id');
+      expect(websocketFields).to.have.lengthOf(1);
+      expect(websocketFields[0].args[1]).to.equal('policy-ws-id');
     });
   });
 
