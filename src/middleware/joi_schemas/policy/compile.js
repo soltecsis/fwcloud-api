@@ -25,6 +25,7 @@ var schema = {};
 module.exports = schema;
 
 const Joi = require('joi');
+const { validate: validateUuid } = require('uuid');
 const sharedSch = require('../shared');
 const fwcError = require('../../../utils/error_table');
  
@@ -37,11 +38,11 @@ schema.validate = req => {
     
     if (req.method==='PUT') {
       if (req.path==='/policy/compile') {
-        if (Object.keys(req.query).length > 1) {
+        if (Object.keys(req.query).some(key => key !== 'channel_id' && key !== 'operation_id')) {
           return reject(fwcError.BAD_API_CALL);
         }
 
-        if (Object.keys(req.query).length === 1 && Object.keys(req.query)[0] !== 'channel_id') {
+        if (req.query.operation_id !== undefined && !validateUuid(req.query.operation_id)) {
           return reject(fwcError.BAD_API_CALL);
         }
         
