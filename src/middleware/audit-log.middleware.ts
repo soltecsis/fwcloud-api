@@ -468,18 +468,13 @@ export class AuditLogMiddleware extends Middleware {
     Object.assign(auditLog, AuditLogHelper.getRequestIdentity(req));
     auditLog.sourceIp = AuditLogHelper.normalizeSourceIp(this.getClientIp(req));
 
-    const fwCloudId = this.extractIdentifier(req, [
-      'fwcloud',
-      'fwcloud_id',
-      'fwcloudId',
-      'fwCloudId',
-    ]);
-    const firewallId = this.extractIdentifier(req, [
-      'firewall',
-      'firewall_id',
-      'id_firewall',
-      'firewallId',
-    ]);
+    // A creation request cannot name the resource it creates, so its route reports it in res.locals.
+    const fwCloudId =
+      this.extractIdentifier(req, ['fwcloud', 'fwcloud_id', 'fwcloudId', 'fwCloudId']) ??
+      this.getAuditLogLocalId(res, '__auditLogFwCloudId');
+    const firewallId =
+      this.extractIdentifier(req, ['firewall', 'firewall_id', 'id_firewall', 'firewallId']) ??
+      this.getAuditLogLocalId(res, '__auditLogFirewallId');
     const clusterId = this.extractIdentifier(req, ['cluster', 'cluster_id', 'clusterId']);
 
     auditLog.fwCloudId = this.keepValue(fwCloudId, auditLog.fwCloudId, preserveExistingValues);
@@ -494,7 +489,7 @@ export class AuditLogMiddleware extends Middleware {
     const resolvedClusterId =
       auditLog.clusterId ??
       AuditLogHelper.getPositiveNumeric(firewall?.clusterId) ??
-      AuditLogHelper.getPositiveNumeric(res?.locals?.__auditLogClusterId);
+      this.getAuditLogLocalId(res, '__auditLogClusterId');
 
     if (resolvedClusterId != null) {
       auditLog.clusterId = resolvedClusterId;
@@ -526,6 +521,10 @@ export class AuditLogMiddleware extends Middleware {
 
   private getAuditLogLocalString(res: Response, key: string): string | null {
     return AuditLogHelper.getTrimmedString(res?.locals?.[key]);
+  }
+
+  private getAuditLogLocalId(res: Response, key: string): number | null {
+    return AuditLogHelper.getPositiveNumeric(res?.locals?.[key]);
   }
 
   private keepValue<T>(value: T | null, current: T | null, keepCurrent: boolean): T | null {

@@ -309,6 +309,9 @@ export class Routes extends RouteCollection {
               router.prefix('/openvpns', (router: RouterParser) => {
                 router.prefix('/:openvpn', (router: RouterParser) => {
                   router
+                    .get('/clients', VPNClientsController, 'index')
+                    .name('fwclouds.firewalls.openvpns.clients.index');
+                  router
                     .get('/clients/download', VPNClientsController, 'download')
                     .name('fwclouds.firewalls.openvpns.clients.download');
                   router
@@ -334,6 +337,9 @@ export class Routes extends RouteCollection {
               router.prefix('/wireguards', (router: RouterParser) => {
                 router.prefix('/:wireguard', (router: RouterParser) => {
                   router
+                    .get('/clients', VPNClientsController, 'index')
+                    .name('fwclouds.firewalls.wireguards.clients.index');
+                  router
                     .get('/clients/download', VPNClientsController, 'download')
                     .name('fwclouds.firewalls.wireguards.clients.download');
                   router
@@ -350,6 +356,9 @@ export class Routes extends RouteCollection {
 
               router.prefix('/ipsecs', (router: RouterParser) => {
                 router.prefix('/:ipsec', (router: RouterParser) => {
+                  router
+                    .get('/clients', VPNClientsController, 'index')
+                    .name('fwclouds.firewalls.ipsecs.clients.index');
                   router
                     .get('/clients/download', VPNClientsController, 'download')
                     .name('fwclouds.firewalls.ipsecs.clients.download');
