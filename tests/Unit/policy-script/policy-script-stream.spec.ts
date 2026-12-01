@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { spawnSync } from 'node:child_process';
 import fs from 'fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -106,6 +107,12 @@ describe('PolicyScript stream completion', () => {
     assert.equal(stream.writableFinished, true);
     assert.match(content, /FWCLOUD_COMPILATION_DATE="\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}"/);
     assert.match(content, /FWCLOUD_COMPILATION_DATE_UTC="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"/);
+    assert.ok(
+      content.includes(
+        'log "FWCloud.net - Loading firewall policy compiled at $FWCLOUD_COMPILATION_DATE (UTC: $FWCLOUD_COMPILATION_DATE_UTC)"',
+      ),
+    );
+    assert.ok(content.indexOf('FWCLOUD_COMPILATION_DATE_UTC=') < content.indexOf('greeting_msg()'));
     assert.ok(content.includes('FWCLOUD_INSTALLATION_DATE=""'));
     assert.ok(content.includes('FWCLOUD_INSTALLATION_DATE_UTC=""'));
     assert.ok(content.endsWith('# end of script\n'));
@@ -149,6 +156,35 @@ describe('PolicyScript stream completion', () => {
     );
     assert.ok(footer.indexOf(recording) < footer.indexOf('chmod 700 "$0"'));
     assert.ok(footer.indexOf(utcRecording) < footer.indexOf('chmod 700 "$0"'));
+  });
+
+  it('ignores routing table flush failures but propagates other routing errors', () => {
+    const source = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/compiler/policy/PolicyScript.ts'),
+      'utf8',
+    );
+    const flush = source.match(/this\.stream\.write\(' {2}(\$IP route flush table [^']*)\\n'\)/);
+    assert.ok(flush);
+    assert.equal(flush[1], '$IP route flush table $T 2>/dev/null || true');
+    const shell = `set -eu
+IP=mock_ip
+T=1
+mock_ip() {
+  if [ "$1 $2" = "route flush" ]; then return 1; fi
+  if [ "${'${FAIL_RULE:-0}'}" = 1 ]; then return 1; fi
+}
+${flush[1]}
+$IP rule flush
+echo continued`;
+    const successful = spawnSync('sh', ['-c', shell], { encoding: 'utf8' });
+    assert.equal(successful.status, 0);
+    assert.match(successful.stdout, /continued/);
+    const failed = spawnSync('sh', ['-c', shell], {
+      encoding: 'utf8',
+      env: { ...process.env, FAIL_RULE: '1' },
+    });
+    assert.notEqual(failed.status, 0);
+    assert.doesNotMatch(failed.stdout, /continued/);
   });
 
   it('enables strict mode only in the standard policy header', () => {

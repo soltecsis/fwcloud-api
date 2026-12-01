@@ -23,6 +23,7 @@
 const logger = require('../fonaments/abstract-application').logger;
 import { EventEmitter } from 'typeorm/platform/PlatformTools';
 import { ProgressSSHCmdPayload } from '../sockets/messages/socket-message';
+import { StringDecoder } from 'string_decoder';
 
 function isSudoPasswordPrompt(output: string): boolean {
   if (/\[sudo(?:: authenticate)?\]\s+(?:password|contraseña):/i.test(output)) return true;
@@ -129,6 +130,8 @@ export default class sshTools {
             if (err) return reject(err);
 
             let prevStr = '';
+            const stdoutDecoder = new StringDecoder('utf8');
+            const stderrDecoder = new StringDecoder('utf8');
             const emitOutput = (str: string) => {
               if (!str) return;
               stdout_log += str;
@@ -144,6 +147,16 @@ export default class sshTools {
             stream
               .on('close', (code, signal) => {
                 //console.log('Stream :: close :: code: ' + code + ', signal: ' + signal);
+                if (code === null || code === undefined) {
+                  eventEmitter?.emit('policy_stream_unconfirmed');
+                }
+                const stdoutRemainder = stdoutDecoder.end();
+                const stderrRemainder = stderrDecoder.end();
+                if (stdoutRemainder) emitOutput(stdoutRemainder);
+                if (stderrRemainder) {
+                  stderr_log += stderrRemainder;
+                  eventEmitter?.emit('message', new ProgressSSHCmdPayload(stderrRemainder));
+                }
                 if (waitingForSudoFeedback && !sudoFeedback.includes('\b'))
                   emitOutput(sudoFeedback);
                 conn.end();
@@ -152,7 +165,8 @@ export default class sshTools {
               })
               .on('data', (data) => {
                 //console.log('STDOUT: ' + data);
-                const str = '' + data;
+                const str = stdoutDecoder.write(data);
+                if (!str) return;
 
                 if (!sudo_pass_sent && isSudoPasswordPrompt(str)) {
                   stream.write(SSHconn.password + '\n');
@@ -178,11 +192,14 @@ export default class sshTools {
               })
               .stderr.on('data', (data) => {
                 //console.log('STDERR: ' + data);
-                stderr_log += data;
+                const str = stderrDecoder.write(data);
+                stderr_log += str;
+                if (str) eventEmitter?.emit('message', new ProgressSSHCmdPayload(str));
               });
           });
         })
         .on('error', (error) => {
+          eventEmitter?.emit('policy_stream_unconfirmed');
           if (error.message) error.message = `SSH_ERROR(${error.level}): ${error.message}`;
           reject(error);
         })
