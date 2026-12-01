@@ -179,8 +179,9 @@ export default class sshTools {
                     if (outputIndex === -1) return;
                     const prefix = sudoFeedback.slice(0, outputIndex);
                     emitOutput(
-                      (prefix.includes('\b') ? prefix.replace(/[\x08*]/g, '') : prefix) +
-                        sudoFeedback.slice(outputIndex),
+                      (prefix.includes('\b')
+                        ? prefix.replaceAll('\b', '').replaceAll('*', '')
+                        : prefix) + sudoFeedback.slice(outputIndex),
                     );
                     sudoFeedback = '';
                     waitingForSudoFeedback = false;

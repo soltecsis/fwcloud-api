@@ -234,6 +234,8 @@ router.post('/', async (req, res) => {
 			}
 		}
 		await Tree.insertFwc_Tree_New_cluster(req.body.fwcloud, req.body.node_id, clusterId);
+		// Attributes the creation audit log to the new cluster.
+		res.locals.__auditLogClusterId = clusterId;
 		res.status(200).json({ "insertId": clusterId, "loData": loData });
 	} catch (error) { 
 		logger().error('Error creating a new cluster: ' + JSON.stringify(error));

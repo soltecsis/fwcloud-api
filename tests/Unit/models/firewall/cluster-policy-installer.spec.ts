@@ -28,9 +28,11 @@ describe('cluster policy installation', () => {
     const first = node(1);
     const second = node(2);
     const result = await installClusterPolicy([first, second], '/tmp/fwcloud.sh');
-    expect(result.success).to.be.true;
-    expect(first.install.calledBefore(second.install)).to.be.true;
-    expect(first.recover.called || second.recover.called).to.be.false;
+
+    expect(result.success).to.equal(true);
+    expect(first.install.calledBefore(second.install)).to.equal(true);
+    expect(first.recover.called).to.equal(false);
+    expect(second.recover.called).to.equal(false);
   });
 
   it('waits half a second between nodes before announcing and starting the next installation', async () => {
@@ -40,17 +42,20 @@ describe('cluster policy installation', () => {
       const second = node(2);
       const events = new EventEmitter();
       const messages: Array<{ message: string }> = [];
+
       events.on('message', (message) => messages.push(message));
       const installation = installClusterPolicy([first, second], '/tmp/fwcloud.sh', events);
 
       await clock.tickAsync(499);
-      expect(first.install.calledOnce).to.be.true;
-      expect(second.install.called).to.be.false;
-      expect(messages.some((message) => message.message.includes("node '2'"))).to.be.false;
+      expect(first.install.calledOnce).to.equal(true);
+      expect(second.install.called).to.equal(false);
+      expect(messages.some((message) => message.message.includes("node '2'"))).to.equal(false);
+
       await clock.tickAsync(1);
       await installation;
-      expect(second.install.calledOnce).to.be.true;
-      expect(messages.some((message) => message.message.includes("node '2'"))).to.be.true;
+
+      expect(second.install.calledOnce).to.equal(true);
+      expect(messages.some((message) => message.message.includes("node '2'"))).to.equal(true);
     } finally {
       clock.restore();
     }
@@ -220,7 +225,9 @@ describe('cluster policy installation', () => {
     const last = node(3);
     last.install.rejects(new PolicyInstallationError('failed', 'restored', new Error('failed')));
     await installClusterPolicy([first, second, last], '/tmp/fwcloud.sh');
-    expect(first.recover.calledOnce && second.recover.calledOnce).to.be.true;
-    expect(last.recover.called).to.be.false;
+
+    expect(first.recover.calledOnce).to.equal(true);
+    expect(second.recover.calledOnce).to.equal(true);
+    expect(last.recover.called).to.equal(false);
   });
 });

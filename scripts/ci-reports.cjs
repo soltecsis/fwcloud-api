@@ -86,6 +86,6 @@ if (metadata.coverage) {
     summary.push(`| ${key} | ${metadata.coverage[key].pct} |`);
   }
 }
-if (errors.length) summary.push('', 'See the test step and metadata artifact for failure details.');
+if (errors.length) summary.push('', 'See the test step for failure details.');
 publishSummary(summary);
 if (errors.length) process.exitCode = 1;

@@ -14,10 +14,28 @@ import {
 
 export class VPNClientsController extends Controller {
   @Validate()
+  public async index(req: Request): Promise<ResponseBuilder> {
+    const { clients } = await this.loadClients(req);
+    return ResponseBuilder.buildResponse().status(200).body(clients);
+  }
+
+  @Validate()
   public async download(req: Request): Promise<ResponseBuilder> {
+    const { clients, server, protocol } = await this.loadClients(req);
+    return ResponseBuilder.buildResponse()
+      .status(200)
+      .downloadContent(
+        vpnClientsToCSV(clients),
+        `${server.name}-clients(${protocol}).csv`,
+        'text/csv; charset=utf-8',
+      );
+  }
+
+  private async loadClients(req: Request) {
     const protocol = (['openvpn', 'wireguard', 'ipsec'] as VPNProtocol[]).find(
       (name) => req.params[name] !== undefined,
     );
+    if (!protocol) throw new NotFoundException();
     const fwcloud = Number(req.params.fwcloud);
     const firewall = Number(req.params.firewall);
     const serverId = Number(req.params[protocol]);
@@ -34,13 +52,6 @@ export class VPNClientsController extends Controller {
       : Authorization.revoke()
     ).authorize();
 
-    const result = await exportVPNClients(source, protocol, fwcloud, firewall, serverId);
-    return ResponseBuilder.buildResponse()
-      .status(200)
-      .downloadContent(
-        vpnClientsToCSV(result.clients),
-        `${result.server.name}-clients(${protocol}).csv`,
-        'text/csv; charset=utf-8',
-      );
+    return exportVPNClients(source, protocol, fwcloud, firewall, serverId);
   }
 }
