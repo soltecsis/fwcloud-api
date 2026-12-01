@@ -17,28 +17,10 @@ jobs:
     runs-on: ubuntu-latest
 
     services:
-      mysql:
-        image: mysql:5.7
+      database:
+        image: ${{ matrix.image }}
         ports:
-          - 8888:3306
-        env:
-          MYSQL_RANDOM_ROOT_PASSWORD: "yes"
-          MYSQL_USER: "fwcdbusr"
-          MYSQL_PASSWORD: "fwcdbusr"
-          MYSQL_DATABASE: "fwcloud"
-      mysql8:
-        image: mysql:8.0
-        ports:
-          - 8890:3306
-        env:
-          MYSQL_RANDOM_ROOT_PASSWORD: "yes"
-          MYSQL_USER: "fwcdbusr"
-          MYSQL_PASSWORD: "fwcdbusr"
-          MYSQL_DATABASE: "fwcloud"
-      mariadb:
-        image: mariadb:10.1
-        ports:
-          - 8889:3306
+          - ${{ matrix.port }}:3306
         env:
           MYSQL_RANDOM_ROOT_PASSWORD: "yes"
           MYSQL_USER: "fwcdbusr"
@@ -51,10 +33,13 @@ jobs:
         database: [mysql, mysql8, mariadb]
         include:
           - database: mysql
+            image: mysql:5.7
             port: 8888
           - database: mysql8
+            image: mysql:8.0
             port: 8890
           - database: mariadb
+            image: mariadb:10.1
             port: 8889
 
     steps:
