@@ -41,7 +41,6 @@ export const playgroundPath: string = path.join(process.cwd(), 'tests', 'playgro
 export class TestSuite {
   public app: Application;
   private databaseReset = new DatabaseReset();
-  private resetCount = 0;
 
   public async runApplication(): Promise<Application> {
     if (this.app) {
@@ -63,14 +62,6 @@ export class TestSuite {
       );
 
       await this.databaseReset.reset(dbService, options.rebuildSchema);
-      if (++this.resetCount % 50 === 0) this.reportDatabaseResetTimings();
-    }
-  }
-
-  public reportDatabaseResetTimings(): void {
-    const timings = this.databaseReset.getTimings();
-    if (process.env.CI === 'true') {
-      fse.outputJsonSync('reports/tests/database-reset.json', timings, { spaces: 2 });
     }
   }
 
@@ -132,9 +123,5 @@ beforeEach(async () => {
 });
 
 after(async () => {
-  try {
-    await testSuite.closeApplication();
-  } finally {
-    testSuite.reportDatabaseResetTimings();
-  }
+  await testSuite.closeApplication();
 });
