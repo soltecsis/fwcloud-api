@@ -58,7 +58,7 @@ router.post('/', async(req, res) => {
 
 		res.status(200).json({insertId: id});
 	} catch(error) {
-		logger().error('Error creating a certificate: ' + JSON.stringify(error));
+		logger().error('Error creating a certificate: ' + (error.message ?? JSON.stringify(error)));
 		res.status(400).json(error);
 	}
 });
