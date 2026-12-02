@@ -27,6 +27,7 @@ import { CCDHash } from '../../../src/communications/communication';
 import { expect, testSuite } from '../../mocha/global-setup';
 import {
   SSHCommunication,
+  buildPolicyScriptCleanupCommand,
   validatePolicyScriptDates,
 } from '../../../src/communications/ssh.communication';
 import sshTools from '../../../src/utils/ssh';
@@ -440,6 +441,138 @@ describe(SSHCommunication.name, () => {
 
       expect(runCommand.getCall(2).args[1]).to.contain(backupPath);
       expect(runCommand.getCall(2).args[1]).to.not.contain(passwordMasking);
+    });
+  });
+
+  describe('Firewall policy script cleanup', () => {
+    let runCommand: sinon.SinonStub;
+
+    beforeEach(() => {
+      testSuite.app.config.set('firewall_communication.ssh_enable', true);
+      runCommand = sinon.stub(sshTools, 'runCommand');
+    });
+
+    it('sends a UTC cutoff and returns the count reported by the firewall', async () => {
+      runCommand.resolves('notice\r\n__FWCLOUD_POLICY_CLEANUP__=3\r\n');
+      expect(
+        await ssh.cleanupFirewallPolicyScripts(new Date('2026-01-01T14:00:00.987+02:00')),
+      ).to.equal(3);
+      const command = runCommand.firstCall.args[1];
+      expect(command).to.contain('/etc/fwcloud');
+      expect(command).to.contain('/config/scripts/post-config.d');
+      expect(command).to.contain('20260101120000');
+      expect(command).to.contain('sudo sh -c');
+    });
+
+    it('returns zero and rejects invalid output and dates', async () => {
+      runCommand.resolves('__FWCLOUD_POLICY_CLEANUP__=0\n');
+      expect(await ssh.cleanupFirewallPolicyScripts(new Date('2026-01-01T00:00:00Z'))).to.equal(0);
+      for (const output of [
+        '',
+        '__FWCLOUD_POLICY_CLEANUP__=-1\n',
+        '__FWCLOUD_POLICY_CLEANUP__=1.5\n',
+        '__FWCLOUD_POLICY_CLEANUP__=1\n__FWCLOUD_POLICY_CLEANUP__=2\n',
+      ]) {
+        runCommand.resolves(output);
+        await expect(
+          ssh.cleanupFirewallPolicyScripts(new Date('2026-01-01T00:00:00Z')),
+        ).to.be.rejectedWith('Unexpected policy script cleanup response');
+      }
+      runCommand.resetHistory();
+      await expect(ssh.cleanupFirewallPolicyScripts(new Date(NaN))).to.be.rejectedWith(
+        'Invalid policy script cleanup cutoff',
+      );
+      expect(runCommand.notCalled).to.equal(true);
+    });
+
+    it('propagates SSH failures', async () => {
+      runCommand.rejects(new Error('SSH connection failed'));
+      await expect(
+        ssh.cleanupFirewallPolicyScripts(new Date('2026-01-01T00:00:00Z')),
+      ).to.be.rejectedWith('SSH connection failed');
+    });
+
+    it('cleans only older valid backups in both directories and preserves active files and links', () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fwcloud-policy-cleanup-'));
+      const first = path.join(root, 'first');
+      const second = path.join(root, 'second');
+      fs.mkdirSync(first);
+      fs.mkdirSync(second);
+      const activeName = 'fwcloud-20240101120000.sh';
+      const names = [
+        activeName,
+        'fwcloud-20250101120000.sh',
+        'fwcloud-20260101120000.sh',
+        'fwcloud-20270101120000.sh',
+        'fwcloud-20250230120000.sh',
+        'other.txt',
+      ];
+      try {
+        for (const directory of [first, second]) {
+          for (const name of names) fs.writeFileSync(path.join(directory, name), 'script');
+          fs.symlinkSync(
+            path.join(directory, 'other.txt'),
+            path.join(directory, 'fwcloud-20230101120000.sh'),
+          );
+        }
+        const command = buildPolicyScriptCleanupCommand(
+          [first, second],
+          activeName,
+          '20260101120000',
+        );
+        const result = spawnSync('sh', ['-c', command], { encoding: 'utf8' });
+        expect(result.status).to.equal(0);
+        expect(result.stdout).to.equal('__FWCLOUD_POLICY_CLEANUP__=2\n');
+        for (const directory of [first, second]) {
+          expect(fs.existsSync(path.join(directory, 'fwcloud-20250101120000.sh'))).to.equal(false);
+          for (const name of [
+            activeName,
+            'fwcloud-20260101120000.sh',
+            'fwcloud-20270101120000.sh',
+            'fwcloud-20250230120000.sh',
+            'other.txt',
+            'fwcloud-20230101120000.sh',
+          ]) {
+            expect(fs.existsSync(path.join(directory, name))).to.equal(true);
+          }
+        }
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('continues when a file cannot be deleted and reports the number removed', () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fwcloud-policy-cleanup-'));
+      const bin = path.join(root, 'bin');
+      const directory = path.join(root, 'scripts');
+      fs.mkdirSync(bin);
+      fs.mkdirSync(directory);
+      const failed = path.join(directory, 'fwcloud-20240101120000.sh');
+      const removed = path.join(directory, 'fwcloud-20250101120000.sh');
+      try {
+        fs.writeFileSync(failed, 'script');
+        fs.writeFileSync(removed, 'script');
+        fs.writeFileSync(
+          path.join(bin, 'rm'),
+          '#!/bin/sh\ncase "$*" in *20240101120000*) exit 1 ;; esac\nexec /bin/rm "$@"\n',
+          { mode: 0o755 },
+        );
+        const command = buildPolicyScriptCleanupCommand(
+          [directory],
+          'fwcloud.sh',
+          '20260101120000',
+        );
+        const result = spawnSync('sh', ['-c', command], {
+          encoding: 'utf8',
+          env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        });
+        expect(result.status).to.equal(0);
+        expect(result.stdout).to.equal('__FWCLOUD_POLICY_CLEANUP__=1\n');
+        expect(fs.existsSync(failed)).to.equal(true);
+        expect(fs.existsSync(removed)).to.equal(false);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
     });
   });
 
