@@ -66,6 +66,7 @@ import { AIassistantController } from '../controllers/ai-assistant/ai-assistant.
 import { AuditLogController } from '../controllers/audit/audit-log.controller';
 import { AuditLogArchiveConfigController } from '../controllers/audit/audit-log-archive-config.controller';
 import { AuditLogArchiveController } from '../controllers/audit/audit-log-archive.controller';
+import { PolicyScriptRetentionConfigController } from '../controllers/firewalls/policy-script-retention-config.controller';
 
 import { consultationOperation, sessionOperation } from '../authorization/operation-policy';
 
@@ -74,6 +75,14 @@ export class Routes extends RouteCollection {
     router.gates([isLoggedIn], (router) => {
       //Admin routes
       router.gates([isAdmin], (router) => {
+        router.prefix('/policy-script-retention/config', (router: RouterParser) => {
+          router
+            .get('/', PolicyScriptRetentionConfigController, 'show')
+            .name('policyScriptRetention.config.show');
+          router
+            .put('/', PolicyScriptRetentionConfigController, 'update')
+            .name('policyScriptRetention.config.update');
+        });
         router.prefix('/backups', (router: RouterParser) => {
           //Backups
           router.get('/', BackupController, 'index').name('backups.index');

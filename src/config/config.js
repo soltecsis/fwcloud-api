@@ -282,6 +282,14 @@ const config = convict({
 
   // Policy configuration.
   policy: {
+    script_retention: {
+      data_dir: {
+        doc: 'Directory for the policy script retention configuration.',
+        format: String,
+        default: './DATA/policy-script-retention',
+        env: 'POLICY_SCRIPT_RETENTION_DATA_DIR'
+      }
+    },
     data_dir: {
       doc: 'Directory for the policy compilation scripts.',
       format: String,

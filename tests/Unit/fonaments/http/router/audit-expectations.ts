@@ -206,6 +206,7 @@ export const auditRouteExpectationManifest: AuditRouteExpectationManifest = {
   'PUT /iptables-save/export': { audited: true },
   'PUT /iptables-save/import': { audited: true },
   'PUT /openvpnarchives/config': { audited: true },
+  'PUT /policy-script-retention/config': { audited: true },
   'PUT /updates/api': { audited: false, notes: 'Read-style operation over a mutating HTTP verb.' },
   'PUT /updates/ui': { audited: false, notes: 'Read-style operation over a mutating HTTP verb.' },
   'PUT /updates/updater': { audited: true },
