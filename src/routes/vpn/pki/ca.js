@@ -53,6 +53,10 @@ router.post('/', async(req, res) => {
 		Ca.runEasyRsaCmd(req, 'gen-dh')
 			.then(() => {
 				req.dbCon.query(`update ca set status=0 where id=${req.caId}`, async (error, result) => {
+					if (error) {
+						logger().error(`Error updating DH status for CA ${req.caId}: ${error.message}`);
+						return;
+					}
 					try {
 						const webSocketService = await app().getService(WebSocketService.name);
 
@@ -62,14 +66,15 @@ router.post('/', async(req, res) => {
 						}
 					} catch (error) { logger().error('Error sending ca created notification: ' + JSON.stringify(error)); }
 				});
-			});
+			})
+			.catch(error => logger().error(`Error generating DH parameters: ${error.message}`));
 
 		// Create new CA tree node.
 		const nodeId = await Tree.newNode(req.dbCon, req.body.fwcloud, req.body.cn, req.body.node_id, 'CA', req.caId, 300);
 
 		res.status(200).json({insertId: req.caId, TreeinsertId: nodeId});
 	} catch(error) {
-		logger().error('Error creating a ca: ' + JSON.stringify(error));
+		logger().error('Error creating a ca: ' + (error.message ?? JSON.stringify(error)));
 		res.status(400).json(error);
 	}
 });

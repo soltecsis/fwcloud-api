@@ -118,7 +118,7 @@
   "overrides": {
     "@sinonjs/fake-timers": "15.5.0",
     "child-process-promise": {
-      "cross-spawn": "8.0.0"
+      "cross-spawn": "7.1.2"
     },
     "glob": "15.0.0",
     "minimatch@>=7.0.0 <=11.0.9": "11.0.10",
