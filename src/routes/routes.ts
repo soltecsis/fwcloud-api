@@ -154,6 +154,8 @@ export class Routes extends RouteCollection {
 
       //VPN routes
       router.prefix('/vpn', (router: RouterParser) => {
+        router.put('/client/block', VPNClientsController, 'setBlocked').name('vpn.client.block');
+
         router.prefix('/wireguard', (router: RouterParser) => {
           router.post('/', WireGuardController, 'store').name('vpn.wireguard.store');
           router.put('/', WireGuardController, 'update').name('vpn.wireguard.update');

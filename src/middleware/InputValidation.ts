@@ -29,6 +29,7 @@ import Joi from 'joi';
 // VPN routes normally validate inside their controllers, after the global cloud access checks.
 // For these reads, validate the resource and cloud IDs before either is used by AccessControl.
 const vpnWherePath = /^\/vpn\/(openvpn|wireguard|ipsec)(\/prefix)?\/where\/?$/i;
+const vpnClientBlockPath = /^\/vpn\/client\/block\/?$/i;
 const id = Joi.number().integer().positive().required();
 
 export class InputValidation extends Middleware {
@@ -62,6 +63,24 @@ export class InputValidation extends Middleware {
     if (vpnWhere) {
       const key = vpnWhere[2] ? 'prefix' : vpnWhere[1].toLowerCase();
       const { error } = Joi.object({ fwcloud: id, [key]: id })
+        .required()
+        .strict()
+        .validate(req.body);
+      if (error) res.status(400).json(fwcError.other(error.message));
+      else next();
+      return;
+    }
+
+    if (req.method === 'PUT' && vpnClientBlockPath.test(req.path)) {
+      const { error } = Joi.object({
+        fwcloud: id,
+        client: id,
+        firewall: id,
+        protocol: Joi.string().valid('openvpn', 'wireguard', 'ipsec').required(),
+        blocked: Joi.boolean().required(),
+        sshuser: Joi.string().allow(null).max(8192),
+        sshpass: Joi.string().allow(null).max(8192),
+      })
         .required()
         .strict()
         .validate(req.body);

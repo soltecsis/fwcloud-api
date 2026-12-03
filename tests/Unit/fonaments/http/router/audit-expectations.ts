@@ -216,6 +216,7 @@ export const auditRouteExpectationManifest: AuditRouteExpectationManifest = {
     audited: false,
     notes: 'Read-style operation over a mutating HTTP verb.',
   },
+  'PUT /vpn/client/block': { audited: true },
   'PUT /vpn/ipsec': { audited: true },
   'PUT /vpn/ipsec/client/options/get': {
     audited: false,
