@@ -1095,6 +1095,31 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
     }
   }
 
+  async checkVPNReloadSupport(): Promise<void> {
+    try {
+      const { status } = await axios.get(`${this.url}/api/v1/systemctl/vpn/reload`, this.config);
+      if (status !== 204) throw new HttpException('Checked VPN reload is unavailable', 501);
+    } catch (error) {
+      if (axios.isAxiosError(error) && [404, 405].includes(error.response?.status)) {
+        throw new HttpException('Checked VPN reload is unavailable', 501);
+      }
+      this.handleRequestException(error);
+    }
+  }
+
+  async reloadVPNService(service: string): Promise<void> {
+    try {
+      const { status } = await axios.post(
+        `${this.url}/api/v1/systemctl/vpn/reload`,
+        { service },
+        this.config,
+      );
+      if (status !== 204) throw new Error('Unconfirmed VPN reload response');
+    } catch (error) {
+      this.handleRequestException(error);
+    }
+  }
+
   protected handleRequestException(error: Error, eventEmitter?: EventEmitter) {
     if (axios.isAxiosError(error)) {
       if (error.code === 'ECONNABORTED' && new RegExp(/timeout/).test(error.message)) {
