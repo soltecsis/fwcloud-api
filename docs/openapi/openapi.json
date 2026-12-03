@@ -6145,6 +6145,253 @@
           }
         }
       }
+    },
+    "/fwclouds/{fwcloud}/clusters/{cluster}/policyScripts/cleanup": {
+      "post": {
+        "operationId": "cleanupClusterPolicyScripts",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "response",
+                    "message",
+                    "data"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "integer"
+                    },
+                    "response": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "nodes"
+                      ],
+                      "properties": {
+                        "nodes": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "firewallId",
+                              "status",
+                              "deleted_count"
+                            ],
+                            "properties": {
+                              "firewallId": {
+                                "type": "integer"
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "completed",
+                                  "connection_failed",
+                                  "failed"
+                                ]
+                              },
+                              "deleted_count": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "nullable": true
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "status": 200,
+                      "response": "OK",
+                      "message": "",
+                      "data": {
+                        "nodes": [
+                          {
+                            "firewallId": 1,
+                            "status": "completed",
+                            "deleted_count": 2
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Policy script cleanup is already running"
+          }
+        },
+        "tags": [
+          "cluster"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fwcloud",
+            "required": true,
+            "schema": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          {
+            "in": "path",
+            "name": "cluster",
+            "required": true,
+            "schema": {
+              "format": "double",
+              "type": "number"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClusterPolicyInstallDto"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/fwclouds/{fwcloud}/firewalls/{firewall}/policyScripts/cleanup": {
+      "post": {
+        "operationId": "cleanupFirewallPolicyScripts",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "response",
+                    "message",
+                    "data"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "integer"
+                    },
+                    "response": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "firewallId",
+                        "status",
+                        "deleted_count"
+                      ],
+                      "properties": {
+                        "firewallId": {
+                          "type": "integer"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "completed",
+                            "connection_failed",
+                            "failed"
+                          ]
+                        },
+                        "deleted_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "nullable": true
+                        }
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "status": 200,
+                      "response": "OK",
+                      "message": "",
+                      "data": {
+                        "firewallId": 1,
+                        "status": "completed",
+                        "deleted_count": 2
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Policy script cleanup is already running"
+          }
+        },
+        "tags": [
+          "firewall"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fwcloud",
+            "required": true,
+            "schema": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          {
+            "in": "path",
+            "name": "firewall",
+            "required": true,
+            "schema": {
+              "format": "double",
+              "type": "number"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PolicyScriptCredentialsDto"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "servers": [

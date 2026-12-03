@@ -273,9 +273,14 @@ export class Routes extends RouteCollection {
               });
             });
           });
-          router
-            .post('/clusters/:cluster/policy/install', ClusterController, 'installClusterPolicy')
-            .name('fwclouds.clusters.policy.install');
+          router.prefix('/clusters/:cluster', (router: RouterParser) => {
+            router
+              .post('/policy/install', ClusterController, 'installClusterPolicy')
+              .name('fwclouds.clusters.policy.install');
+            router
+              .post('/policyScripts/cleanup', ClusterController, 'cleanupPolicyScripts')
+              .name('fwclouds.clusters.policyScripts.cleanup');
+          });
           router.prefix('/firewalls', (router: RouterParser) => {
             router
               .post('/communication/ping', FirewallController, 'pingCommunication')
@@ -288,6 +293,9 @@ export class Routes extends RouteCollection {
               .name('fwcloud.firewalls.communication.installPlugin');
             router.prefix('/:firewall', (router: RouterParser) => {
               router.prefix('/policyScripts', (router: RouterParser) => {
+                router
+                  .post('/cleanup', FirewallController, 'cleanupPolicyScripts')
+                  .name('fwclouds.firewalls.policyScripts.cleanup');
                 router
                   .get('/history', FirewallController, 'getPolicyScriptHistory')
                   .name('fwclouds.firewalls.policyScripts.history');

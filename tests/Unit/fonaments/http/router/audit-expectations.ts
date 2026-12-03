@@ -73,6 +73,8 @@ export const auditRouteExpectationManifest: AuditRouteExpectationManifest = {
   'POST /fwclouds': { audited: true },
   'POST /fwclouds/:fwcloud/export': { audited: true },
   'POST /fwclouds/:fwcloud/clusters/:cluster/policy/install': { audited: true },
+  'POST /fwclouds/:fwcloud/clusters/:cluster/policyScripts/cleanup': { audited: true },
+  'POST /fwclouds/:fwcloud/firewalls/:firewall/policyScripts/cleanup': { audited: true },
   'POST /fwclouds/:fwcloud/firewalls/:firewall/AIassistant': {
     audited: false,
     notes: 'Read-style operation over a mutating HTTP verb.',
