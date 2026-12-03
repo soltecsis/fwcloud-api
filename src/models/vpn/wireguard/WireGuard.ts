@@ -710,8 +710,19 @@ export class WireGuard extends Model {
     });
   }
 
-  public static dumpCfg(dbCon: Query, wireGuard: number) {
+  public static dumpCfg(
+    dbCon: Query,
+    wireGuard: number,
+    block?: { clientId: number; blocked: boolean },
+  ) {
     return new Promise((resolve, reject) => {
+      const readConfig = (sql: string, handler: (rows: any[]) => void | Promise<void>) =>
+        dbCon.query(sql, (error, rows) => {
+          if (error) return reject(error);
+          Promise.resolve()
+            .then(() => handler(rows))
+            .catch(reject);
+        });
       // First obtain the CN of the certificate.
       const sqlCN = `select CRT.cn, CRT.ca, CRT.type, FW.name as fw_name, CL.name as cl_name,
                 VPN.install_name as srv_config1, VPNSRV.install_name as srv_config2 from crt CRT
@@ -721,8 +732,8 @@ export class WireGuard extends Model {
                 LEFT JOIN cluster CL ON CL.id=FW.cluster
               WHERE VPN.id=${wireGuard}`;
 
-      dbCon.query(sqlCN, async (error, result) => {
-        if (error) return reject(error);
+      readConfig(sqlCN, (result) => {
+        if (!result.length) return reject(new Error('WireGuard configuration not found'));
 
         // Header description.
         let wg_cfg = '# FWCloud.net - Developed by SOLTECSIS (https://soltecsis.com)\n';
@@ -743,8 +754,7 @@ export class WireGuard extends Model {
                   LEFT JOIN firewall FW ON FW.id = WG.firewall
                   LEFT JOIN cluster CL ON CL.id=FW.cluster
                   WHERE WG.id=${wireGuard}`;
-        dbCon.query(sql, async (error, result) => {
-          if (error) return reject(error);
+        readConfig(sql, async (result) => {
           if (!result || result.length === 0)
             return reject(new Error('WireGuard configuration not found'));
           const wgRow = result[0];
@@ -758,8 +768,7 @@ export class WireGuard extends Model {
                         AND OPT.name IN ('Address', 'ListenPort', 'DNS', 'MTU', 'Table', 'PreUp', 'PostUp', 'PreDown', 'PostDown', 'SaveConfig', 'FwMark')
                         ORDER BY OPT.order`;
 
-          dbCon.query(sqlOpts, (optError, optResult) => {
-            if (optError) return reject(optError);
+          readConfig(sqlOpts, (optResult) => {
             const interfaceLines = optResult.map((opt: WireGuardOption) => {
               const commentLines = opt.comment ? opt.comment.replace(/\n/g, '\n# ') : '';
               const formattedComment = commentLines ? `#${commentLines}\n` : '';
@@ -768,8 +777,7 @@ export class WireGuard extends Model {
             wg_cfg += interfaceLines.length ? interfaceLines.join('\n') + '\n\n' : '\n';
 
             const sqlCheckIsClient = `SELECT wireguard FROM wireguard WHERE id=${wireGuard}`;
-            dbCon.query(sqlCheckIsClient, (error, result) => {
-              if (error) return reject(error);
+            readConfig(sqlCheckIsClient, (result) => {
               if (result.length === 0)
                 return reject(new Error('WireGuard configuration not found'));
               const isClient = result[0].wireguard !== null;
@@ -787,8 +795,7 @@ export class WireGuard extends Model {
                 WHERE PEER.wireguard=${wireGuard} AND OPT.name IN ('Address', 'PresharedKey', '<<disable>>', 'PersistentKeepalive')
                 ORDER BY OPT.name`;
 
-              dbCon.query(sqlPeers, async (peerError, peerResult) => {
-                if (peerError) return reject(peerError);
+              readConfig(sqlPeers, async (peerResult) => {
                 const peerGroups = peerResult.reduce((groups: any, peer: any) => {
                   if (!groups[peer.id]) {
                     groups[peer.id] = { ...peer, options: [] };
@@ -801,6 +808,10 @@ export class WireGuard extends Model {
                   });
                   return groups;
                 }, {});
+
+                if (block && !Object.prototype.hasOwnProperty.call(peerGroups, block.clientId)) {
+                  return reject(new Error('WireGuard client not found in the configuration'));
+                }
 
                 for (const peerId in peerGroups) {
                   const peer = peerGroups[peerId];
@@ -823,9 +834,10 @@ export class WireGuard extends Model {
                     });
                   }
 
-                  const disableOption = peer.options.find(
-                    (option: any) => option.option_name === '<<disable>>',
-                  );
+                  const blocked =
+                    block?.clientId === Number(peerId)
+                      ? block.blocked
+                      : peer.options.some((option: any) => option.option_name === '<<disable>>');
                   const addressOption = peer.options.find(
                     (option: any) => option.option_name === 'Address',
                   )?.option_value;
@@ -926,7 +938,7 @@ export class WireGuard extends Model {
                     return section + '\n';
                   };
 
-                  wg_cfg += await formatPeerSection(peer, !!disableOption);
+                  wg_cfg += await formatPeerSection(peer, blocked);
                 }
                 resolve({ cfg: wg_cfg });
               });

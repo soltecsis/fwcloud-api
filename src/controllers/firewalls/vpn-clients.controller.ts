@@ -1,11 +1,17 @@
 import { Request } from 'express';
+import { validate as validateUUID } from 'uuid';
 import db from '../../database/database-manager';
 import { Validate } from '../../decorators/validate.decorator';
 import { Authorization } from '../../fonaments/authorization/policy';
 import { NotFoundException } from '../../fonaments/exceptions/not-found-exception';
+import { HttpException } from '../../fonaments/exceptions/http/http-exception';
 import { Controller } from '../../fonaments/http/controller';
 import { ResponseBuilder } from '../../fonaments/http/response-builder';
 import { User } from '../../models/user/User';
+import { VPNClientBlockService } from '../../models/vpn/vpn-client-block';
+import { Channel } from '../../sockets/channels/channel';
+import { ProgressPayload } from '../../sockets/messages/socket-message';
+import fwcError from '../../utils/error_table';
 import {
   exportVPNClients,
   vpnClientsToCSV,
@@ -13,6 +19,34 @@ import {
 } from '../../models/vpn/vpn-clients-export';
 
 export class VPNClientsController extends Controller {
+  private static readonly clientBlock = new VPNClientBlockService();
+
+  @Validate()
+  public async setBlocked(req: Request): Promise<ResponseBuilder> {
+    const operationId = req.query.channel_id;
+    if (typeof operationId !== 'string' || !validateUUID(operationId)) {
+      throw new HttpException('Invalid VPN operation identifier', 400);
+    }
+    try {
+      const channel = await Channel.fromRequest(req);
+      const action = req.body.blocked ? 'Blocking VPN client' : 'Unblocking VPN client';
+      channel.emit('message', new ProgressPayload('start', false, action));
+      const confirmed = await VPNClientsController.clientBlock.apply(
+        db.getSource(),
+        req.body,
+        { sessionId: req.sessionID, operationId, pgp: req.session.pgp },
+        channel,
+      );
+      channel.emit('message', new ProgressPayload('end', false, action));
+      return ResponseBuilder.buildResponse().status(200).body({ confirmed });
+    } catch (error) {
+      if (!(error instanceof HttpException)) throw error;
+      return ResponseBuilder.buildResponse()
+        .status(error.status)
+        .body(fwcError.other(error.message));
+    }
+  }
+
   @Validate()
   public async index(req: Request): Promise<ResponseBuilder> {
     const { clients } = await this.loadClients(req);
