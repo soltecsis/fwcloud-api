@@ -23,6 +23,7 @@
 import { EventEmitter } from 'events';
 import sinon from 'sinon';
 import { expect, testSuite } from '../../../mocha/global-setup';
+import { HttpException } from '../../../../src/fonaments/exceptions/http/http-exception';
 import {
   PolicyScriptRetentionService,
   policyScriptCleanupCutoff,
@@ -123,6 +124,30 @@ describe('Policy script retention cleanup', () => {
         .filter((message) => message.type === 'warning')
         .map((message) => message.firewall_id),
     ).to.deep.equal([2]);
+  });
+
+  it('reports an agent timeout as a connection warning', async () => {
+    const cleanup = sinon.stub().rejects(new HttpException('ECONNABORTED: Timeout', 400));
+    const events = new EventEmitter();
+    const messages: any[] = [];
+    events.on('message', (message) => messages.push(message));
+
+    expect(
+      await service.cleanup(
+        [
+          {
+            firewallId: 1,
+            firewallName: 'node',
+            communication: { cleanupFirewallPolicyScripts: cleanup } as any,
+          },
+        ],
+        events,
+        false,
+      ),
+    ).to.deep.equal([{ firewallId: 1, status: 'connection_failed', deleted_count: null }]);
+    expect(
+      messages.filter((message) => message.type === 'warning').map((message) => message.message),
+    ).to.deep.equal(["Could not connect to 'node' for policy script cleanup"]);
   });
 
   it('rejects concurrent cleanup and releases the guard when it finishes', async () => {

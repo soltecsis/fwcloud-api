@@ -48,7 +48,9 @@ function isConnectionFailure(error: unknown): boolean {
     /^(ECONN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|ERR_NETWORK)/.test(
       candidate?.code || '',
     ) ||
-    /^(SSH_ERROR\(|ECONNREFUSED:|ECONNRESET:|ETIMEDOUT:|EPROTO:)/.test(candidate?.message || '')
+    /^(SSH_ERROR\(|ECONNABORTED:|ECONNREFUSED:|ECONNRESET:|ETIMEDOUT:|EPROTO:)/.test(
+      candidate?.message || '',
+    )
   );
 }
 
