@@ -68,6 +68,7 @@ export function openPolicyAgentProgress(
   return new Promise((resolve, reject) => {
     let streamId: string;
     let settled = false;
+    let protocol: 'unknown' | 'legacy' | 'structured' = 'unknown';
     let resolveCompletion: (confirmed: boolean) => void;
     const completion = new Promise<boolean>((complete) => (resolveCompletion = complete));
     const handshakeTimer = setTimeout(() => {
@@ -113,12 +114,18 @@ export function openPolicyAgentProgress(
         return;
       }
       if (settled) return;
+      let frame: any;
       try {
-        const frame = JSON.parse(message);
-        if (frame?.fwcloud_policy_progress !== true || frame.stream_id !== streamId) {
+        frame = JSON.parse(message);
+      } catch {
+        frame = undefined;
+      }
+      if (frame?.fwcloud_policy_progress === true) {
+        if (protocol === 'legacy' || frame.stream_id !== streamId) {
           finish(false);
           return;
         }
+        protocol = 'structured';
         if (frame.kind === 'stream_end') {
           finish(true);
         } else if (typeof frame.message === 'string') {
@@ -141,15 +148,18 @@ export function openPolicyAgentProgress(
             );
           }
         }
-      } catch {
+      } else if (protocol === 'structured') {
         finish(false);
+      } else {
+        protocol = 'legacy';
+        events.emit('message', parseAgentProgressMessage(message));
       }
     });
     socket.on('close', () => {
       clearTimeout(handshakeTimer);
       if (!streamId)
         reject(new Error('Agent policy progress connection closed before identification'));
-      finish(false);
+      finish(protocol !== 'structured');
     });
     socket.on('error', (error) => {
       clearTimeout(handshakeTimer);
@@ -273,7 +283,11 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
         const config: AxiosRequestConfig = {
           ...this.config,
           timeout: 0,
-          headers: { ...this.config.headers, ...form.getHeaders() },
+          headers: {
+            ...this.config.headers,
+            ...form.getHeaders(),
+            'X-FWCloud-Policy-Progress': 'structured',
+          },
         };
         const response: AxiosResponse<string> = await axios.post(pathUrl, form, config);
         if (typeof response.data === 'string' && response.data) {
@@ -317,7 +331,11 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
         const config: AxiosRequestConfig = {
           ...this.config,
           timeout: 0,
-          headers: { ...this.config.headers, ...form.getHeaders() },
+          headers: {
+            ...this.config.headers,
+            ...form.getHeaders(),
+            'X-FWCloud-Policy-Progress': 'structured',
+          },
         };
         return axios.post(`${this.url}/api/v1/fwcloud_script/upload`, form, config);
       });
@@ -350,7 +368,11 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
             script_path: backup.scriptPath,
             ws_id: streamId,
           },
-          { ...this.config, timeout: 0 },
+          {
+            ...this.config,
+            timeout: 0,
+            headers: { ...this.config.headers, 'X-FWCloud-Policy-Progress': 'structured' },
+          },
         ),
       );
       if (typeof response.data === 'string' && response.data) {

@@ -81,10 +81,42 @@ describe('agent policy progress stream', () => {
   it('does not confirm an unexpected disconnect or a missing stream end', async () => {
     const disconnected = setup();
     const stream = await disconnected.connected;
+    disconnected.send('phase_start');
     disconnected.socket.emit('close');
     assert.equal(await stream.waitForCompletion(), false);
     const stalled = setup(5);
     assert.equal(await (await stalled.connected).waitForCompletion(), false);
+  });
+
+  it('forwards legacy output and progress in order and completes on close', async () => {
+    const { connected, socket, messages } = setup();
+    const stream = await connected;
+    socket.emit('message', 'script output.');
+    socket.emit(
+      'message',
+      JSON.stringify({ fwcloud_agent_progress: true, type: 'error', message: 'Failure' }),
+    );
+    socket.emit(
+      'message',
+      JSON.stringify({ fwcloud_agent_progress: true, type: 'info', message: 'Restored' }),
+    );
+    socket.emit('close');
+    assert.equal(await stream.waitForCompletion(), true);
+    assert.deepEqual(
+      messages.map(({ type, message }) => [type, message]),
+      [
+        ['ssh_cmd_output', 'script output.'],
+        ['error', 'Failure'],
+        ['info', 'Restored'],
+      ],
+    );
+  });
+
+  it('accepts empty legacy streams on close', async () => {
+    const { connected, socket } = setup();
+    const stream = await connected;
+    socket.emit('close');
+    assert.equal(await stream.waitForCompletion(), true);
   });
 
   it('rejects frames from another stream without displaying them', async () => {
@@ -154,6 +186,24 @@ describe(AgentCommunication.name, () => {
   });
 
   describe('agent policy recovery progress', () => {
+    it('requests structured progress for individual and coordinated installations and recovery', async () => {
+      sinon
+        .stub(agent as any, 'createPolicyWebSocket')
+        .resolves({ id: 'ws-id', waitForCompletion: async () => true });
+      const post = sinon.stub(axios, 'post');
+      post.onFirstCall().resolves({ data: '' });
+      post.onSecondCall().resolves({ data: { backup_name: null, script_path: null } });
+      post.onThirdCall().resolves({ data: '' });
+      await agent.installFirewallPolicy(__filename);
+      await agent.installCoordinatedFirewallPolicy(__filename, 'fwcloud-20261116123045.sh');
+      await agent.recoverFirewallPolicy({
+        backupName: 'fwcloud-20261116123045.sh',
+        scriptPath: '/etc/fwcloud/fwcloud.sh',
+      });
+      for (const call of post.getCalls()) {
+        expect(call.args[2].headers['X-FWCloud-Policy-Progress']).to.equal('structured');
+      }
+    });
     it('waits for delayed stream output after the HTTP result', async () => {
       let finish: (confirmed: boolean) => void;
       const completed = new Promise<boolean>((resolve) => (finish = resolve));
