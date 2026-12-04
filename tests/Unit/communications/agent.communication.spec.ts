@@ -189,6 +189,102 @@ describe(AgentCommunication.name, () => {
   });
 
   describe('agent policy recovery progress', () => {
+    it('reports a confirmed command failure on legacy retry separately from unavailable recovery', async () => {
+      sinon
+        .stub(agent as any, 'createPolicyWebSocket')
+        .resolves({ id: 'stream', cancel: sinon.spy(), waitForCompletion: async () => true });
+      const post = sinon.stub(axios, 'post');
+      post.onFirstCall().rejects({
+        isAxiosError: true,
+        response: { status: 400, data: { message: 'Not allowed parameter in request' } },
+      });
+      post.onSecondCall().rejects({
+        isAxiosError: true,
+        response: { status: 500, data: { message: 'Command exit status not 0' } },
+      });
+      try {
+        await agent.installCoordinatedFirewallPolicy(__filename, 'fwcloud-20261116123045.sh');
+        expect.fail('Expected installation to fail');
+      } catch (error) {
+        expect(error.installationStatus).to.equal('failed');
+        expect(error.recoveryStatus).to.equal('unavailable');
+        expect(error.message).to.equal('Command exit status not 0');
+      }
+      expect(post.calledTwice).to.equal(true);
+    });
+    it('retries a rejected backup parameter once using a new stream and form', async () => {
+      const cancel = sinon.spy();
+      const firstWait = sinon.spy(async () => true);
+      const sockets = sinon.stub(agent as any, 'createPolicyWebSocket');
+      sockets.onFirstCall().resolves({ id: 'first', cancel, waitForCompletion: firstWait });
+      sockets
+        .onSecondCall()
+        .resolves({ id: 'second', cancel: sinon.spy(), waitForCompletion: async () => true });
+      const post = sinon.stub(axios, 'post');
+      post.onFirstCall().rejects({
+        isAxiosError: true,
+        response: { status: 400, data: { message: 'Not allowed parameter in request' } },
+      });
+      post.onSecondCall().resolves({ data: '' });
+      const events = new EventEmitter();
+      const legacy = sinon.spy();
+      events.on('policy_legacy_installation', legacy);
+      expect(
+        await agent.installCoordinatedFirewallPolicy(
+          __filename,
+          'fwcloud-20261116123045.sh',
+          events,
+        ),
+      ).to.equal(null);
+      expect(cancel.calledOnce).to.equal(true);
+      expect(firstWait.called).to.equal(false);
+      expect(sockets.calledTwice && post.calledTwice && legacy.calledOnce).to.equal(true);
+      const firstForm = post.firstCall.args[1] as any;
+      const secondForm = post.secondCall.args[1] as any;
+      expect(firstForm).not.to.equal(secondForm);
+      expect(
+        firstForm._streams.some(
+          (part: unknown) => typeof part === 'string' && part.includes('name="backup_name"'),
+        ),
+      ).to.equal(true);
+      expect(
+        secondForm._streams.some(
+          (part: unknown) => typeof part === 'string' && part.includes('name="backup_name"'),
+        ),
+      ).to.equal(false);
+    });
+
+    it('does not retry unrelated errors or retry a second time after failure', async () => {
+      const sockets = sinon
+        .stub(agent as any, 'createPolicyWebSocket')
+        .resolves({ id: 'stream', cancel: sinon.spy(), waitForCompletion: async () => true });
+      const post = sinon.stub(axios, 'post');
+      post.rejects({
+        isAxiosError: true,
+        message: 'forbidden',
+        response: { status: 403, data: { message: 'Invalid API key' } },
+      });
+      await assert.rejects(
+        agent.installCoordinatedFirewallPolicy(__filename, 'fwcloud-20261116123045.sh'),
+      );
+      expect(post.calledOnce).to.equal(true);
+      post.reset();
+      sockets.resetHistory();
+      post.onFirstCall().rejects({
+        isAxiosError: true,
+        message: 'rejected',
+        response: { status: 400, data: { message: 'Not allowed parameter in request' } },
+      });
+      post.onSecondCall().rejects(new Error('retry failed'));
+      await assert.rejects(
+        agent.installCoordinatedFirewallPolicy(__filename, 'fwcloud-20261116123045.sh'),
+        (error: any) =>
+          error.message === 'retry failed' &&
+          error.recoveryStatus === 'unknown' &&
+          error.installationStatus === undefined,
+      );
+      expect(post.calledTwice && sockets.calledTwice).to.equal(true);
+    });
     it('requests structured progress for individual and coordinated installations and recovery', async () => {
       sinon
         .stub(agent as any, 'createPolicyWebSocket')

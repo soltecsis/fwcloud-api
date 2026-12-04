@@ -49,6 +49,7 @@ export class PolicyInstallationError extends Error {
     message: string,
     public readonly recoveryStatus: PolicyRecoveryStatus,
     cause: unknown,
+    public readonly installationStatus?: 'failed' | 'unknown',
   ) {
     super(message);
     this.name = 'PolicyInstallationError';

@@ -9,6 +9,7 @@ import {
   ProgressErrorPayload,
   ProgressInfoPayload,
   ProgressSuccessPayload,
+  ProgressWarningPayload,
 } from '../../sockets/messages/socket-message';
 
 export type ClusterPolicyNode = {
@@ -97,6 +98,14 @@ export async function installClusterPolicy(
     const result = results[index];
     const nodeEvents = nodeProgress(events, node.firewallId);
     const nodeName = node.firewallName || String(node.firewallId);
+    nodeEvents.on('policy_legacy_installation', () => {
+      nodeEvents.emit(
+        'message',
+        new ProgressWarningPayload(
+          `Automatic policy recovery is unavailable on node '${nodeName}' with this agent version`,
+        ),
+      );
+    });
     let installationReported = false;
     let recoveryStarted = false;
     nodeEvents.on('policy_phase_start', (phase) => {
@@ -139,8 +148,9 @@ export async function installClusterPolicy(
       );
     } catch (error) {
       result.installation =
-        error instanceof PolicyInstallationError && error.recoveryStatus !== 'unknown'
-          ? 'failed'
+        error instanceof PolicyInstallationError
+          ? (error.installationStatus ??
+            (error.recoveryStatus !== 'unknown' ? 'failed' : 'unknown'))
           : 'unknown';
       result.recovery = error instanceof PolicyInstallationError ? error.recoveryStatus : 'unknown';
       if (!installationReported)

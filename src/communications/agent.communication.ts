@@ -58,6 +58,15 @@ import { validate as isUuid } from 'uuid';
 interface PolicyAgentProgress {
   id: string;
   waitForCompletion(): Promise<boolean>;
+  cancel(): void;
+}
+
+function rejectsCoordinatedBackup(error: unknown): boolean {
+  return (
+    axios.isAxiosError(error) &&
+    error.response?.status === 400 &&
+    error.response?.data?.message === 'Not allowed parameter in request'
+  );
 }
 
 function policyProgressText(message: string): string {
@@ -103,6 +112,7 @@ export function openPolicyAgentProgress(
         clearTimeout(handshakeTimer);
         resolve({
           id: streamId,
+          cancel: () => socket.terminate(),
           waitForCompletion: async () => {
             let timer: NodeJS.Timeout;
             const confirmed = await Promise.race([
@@ -268,12 +278,18 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
   private async withPolicyProgress<T>(
     eventEmitter: EventEmitter,
     request: (streamId: string) => Promise<T>,
+    skipRejectedBackup = false,
   ): Promise<T> {
     const stream = await this.createPolicyWebSocket(eventEmitter);
+    let rejectedBackup = false;
     try {
       return await request(stream.id);
+    } catch (error) {
+      rejectedBackup = skipRejectedBackup && rejectsCoordinatedBackup(error);
+      if (rejectedBackup) stream.cancel();
+      throw error;
     } finally {
-      if (!(await stream.waitForCompletion())) {
+      if (!rejectedBackup && !(await stream.waitForCompletion())) {
         eventEmitter.emit('policy_stream_unconfirmed');
         eventEmitter.emit(
           'message',
@@ -337,28 +353,58 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
       throw new Error('Invalid policy backup name');
     }
     try {
-      const form = new FormData();
-      form.append('dst_dir', './tmp');
-      form.append('perms', 700);
-      form.append('backup_name', backupName);
-      form.append('upload', fs.createReadStream(scriptPath));
-      const response = await this.withPolicyProgress(eventEmitter, async (streamId) => {
-        form.append('ws_id', streamId);
-        eventEmitter.emit(
-          'message',
-          new ProgressInfoPayload(`Uploading firewall policy (${this.connectionData.host})`),
-        );
-        const config: AxiosRequestConfig = {
-          ...this.config,
-          timeout: 0,
-          headers: {
-            ...this.config.headers,
-            ...form.getHeaders(),
-            'X-FWCloud-Policy-Progress': 'structured',
+      const upload = (coordinated: boolean) =>
+        this.withPolicyProgress(
+          eventEmitter,
+          async (streamId) => {
+            const form = new FormData();
+            form.append('dst_dir', './tmp');
+            form.append('perms', 700);
+            if (coordinated) form.append('backup_name', backupName);
+            form.append('upload', fs.createReadStream(scriptPath));
+            form.append('ws_id', streamId);
+            eventEmitter.emit(
+              'message',
+              new ProgressInfoPayload(`Uploading firewall policy (${this.connectionData.host})`),
+            );
+            const config: AxiosRequestConfig = {
+              ...this.config,
+              timeout: 0,
+              headers: {
+                ...this.config.headers,
+                ...form.getHeaders(),
+                'X-FWCloud-Policy-Progress': 'structured',
+              },
+            };
+            return axios.post(`${this.url}/api/v1/fwcloud_script/upload`, form, config);
           },
-        };
-        return axios.post(`${this.url}/api/v1/fwcloud_script/upload`, form, config);
-      });
+          coordinated,
+        );
+      let response: AxiosResponse;
+      try {
+        response = await upload(true);
+      } catch (error) {
+        if (!rejectsCoordinatedBackup(error)) throw error;
+        try {
+          await upload(false);
+        } catch (retryError) {
+          if (
+            axios.isAxiosError(retryError) &&
+            retryError.response?.status === 500 &&
+            retryError.response?.data?.message === 'Command exit status not 0'
+          ) {
+            throw new PolicyInstallationError(
+              retryError.response.data.message,
+              'unavailable',
+              retryError,
+              'failed',
+            );
+          }
+          throw retryError;
+        }
+        eventEmitter.emit('policy_legacy_installation');
+        return null;
+      }
       const result = response.data;
       if (result?.backup_name === null && result?.script_path === null) return null;
       if (result?.backup_name !== backupName || typeof result?.script_path !== 'string') {
@@ -366,6 +412,7 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
       }
       return { backupName, scriptPath: result.script_path };
     } catch (error) {
+      if (error instanceof PolicyInstallationError) throw error;
       const status = axios.isAxiosError(error) ? error.response?.data?.recovery_status : undefined;
       const recoveryStatus =
         status === 'restored' || status === 'failed' || status === 'unavailable'

@@ -152,6 +152,67 @@ describe('cluster policy installation', () => {
     ]);
   });
 
+  it('distinguishes confirmed legacy installation failure from unknown recovery outcomes', async () => {
+    const failing = node(1);
+    const pending = node(2);
+    const events = new EventEmitter();
+    const states: any[] = [];
+    events.on('policy_node_state', (state) => states.push(state));
+    failing.install.rejects(
+      new PolicyInstallationError(
+        'Command exit status not 0',
+        'unavailable',
+        new Error('failed'),
+        'failed',
+      ),
+    );
+    const result = await installClusterPolicy([failing, pending], '/tmp/fwcloud.sh', events);
+    expect(result.nodes[0]).to.include({ installation: 'failed', recovery: 'unavailable' });
+    expect(states).to.deep.include({
+      firewall_id: 1,
+      action: 'installation',
+      state: 'finished',
+      outcome: 'failed',
+    });
+    expect(states).to.deep.include({
+      firewall_id: 1,
+      action: 'recovery',
+      state: 'finished',
+      outcome: 'unavailable',
+    });
+    expect(pending.install.called).to.equal(false);
+  });
+
+  it('warns for an installed legacy node and reports its recovery unavailable after a later failure', async () => {
+    const legacy = { ...node(1), firewallName: 'legacy' };
+    const failing = node(2);
+    const pending = node(3);
+    const events = new EventEmitter();
+    const messages: any[] = [];
+    events.on('message', (message) => messages.push(message));
+    legacy.install.callsFake(async (_script, _name, nodeEvents: EventEmitter) => {
+      nodeEvents.emit('policy_legacy_installation');
+      return null;
+    });
+    failing.install.rejects(new PolicyInstallationError('failed', 'restored', new Error('failed')));
+    const result = await installClusterPolicy(
+      [legacy, failing, pending],
+      '/tmp/fwcloud.sh',
+      events,
+    );
+    expect(
+      messages.some(
+        (message) =>
+          message.type === 'warning' &&
+          message.firewall_id === 1 &&
+          message.message.includes("'legacy'"),
+      ),
+    ).to.equal(true);
+    expect(result.success).to.equal(false);
+    expect(result.nodes[0]).to.include({ installation: 'installed', recovery: 'unavailable' });
+    expect(legacy.recover.called || pending.install.called).to.equal(false);
+  });
+
   it('emits ordered node state transitions during installation and recovery', async () => {
     const first = node(1);
     const failing = node(2);
