@@ -152,6 +152,32 @@ describe('cluster policy installation', () => {
     ]);
   });
 
+  it('emits ordered node state transitions during installation and recovery', async () => {
+    const first = node(1);
+    const failing = node(2);
+    const pending = node(3);
+    const events = new EventEmitter();
+    const states: any[] = [];
+    events.on('policy_node_state', (state) => states.push(state));
+    failing.install.callsFake(async (_script, _name, nodeEvents: EventEmitter) => {
+      nodeEvents.emit('policy_phase_start', { phase: 'restore' });
+      nodeEvents.emit('policy_phase_start', { phase: 'restore_start' });
+      throw new PolicyInstallationError('failed', 'restored', new Error('failed'));
+    });
+    await installClusterPolicy([first, failing, pending], '/tmp/fwcloud.sh', events);
+    expect(states).to.deep.equal([
+      { firewall_id: 1, action: 'installation', state: 'started' },
+      { firewall_id: 1, action: 'installation', state: 'finished', outcome: 'installed' },
+      { firewall_id: 2, action: 'installation', state: 'started' },
+      { firewall_id: 2, action: 'installation', state: 'finished', outcome: 'failed' },
+      { firewall_id: 2, action: 'recovery', state: 'started' },
+      { firewall_id: 2, action: 'recovery', state: 'finished', outcome: 'restored' },
+      { firewall_id: 1, action: 'recovery', state: 'started' },
+      { firewall_id: 1, action: 'recovery', state: 'finished', outcome: 'restored' },
+    ]);
+    expect(pending.install.called).to.be.false;
+  });
+
   it('filters only the redundant recovery message for previously installed nodes', async () => {
     const first = { ...node(1), firewallName: 'Node Alpha' };
     const failing = node(2);

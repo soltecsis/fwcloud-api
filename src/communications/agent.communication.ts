@@ -127,6 +127,13 @@ export function openPolicyAgentProgress(
           return;
         }
         protocol = 'structured';
+        if (frame.kind === 'phase_start' || frame.kind === 'phase_end') {
+          events.emit(`policy_${frame.kind}`, {
+            phase: frame.phase,
+            phase_id: frame.phase_id,
+            status: frame.status,
+          });
+        }
         if (frame.kind === 'stream_end') {
           finish(true);
         } else if (typeof frame.message === 'string') {

@@ -83,6 +83,14 @@ export class PolicyProgress extends EventEmitter {
       this.confirmed = false;
       return true;
     }
+    if (event === 'policy_node_state') {
+      if (this.finished) return false;
+      return this.channel.emit('message', {
+        type: 'policy_node_state',
+        ...args[0],
+        operation_id: this.operationId,
+      });
+    }
     if (event === 'message') {
       if (this.finished || args[0]?.type === 'end') return false;
       return this.channel.emit('message', {
