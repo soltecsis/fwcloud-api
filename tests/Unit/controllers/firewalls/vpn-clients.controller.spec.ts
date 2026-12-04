@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import sinon from 'sinon';
-import { Request } from 'express';
+import express, { Request } from 'express';
 import db from '../../../../src/database/database-manager';
 import { VPNClientsController } from '../../../../src/controllers/firewalls/vpn-clients.controller';
 import { ResponseBuilder } from '../../../../src/fonaments/http/response-builder';
@@ -43,11 +43,12 @@ describe('VPN client list and download', () => {
     return { query, response, controller: new VPNClientsController(null) };
   }
 
-  function request(protocol = 'openvpn', server = '10'): Request {
-    return {
+  function request(protocol = 'openvpn', server = '10', acceptLanguage?: string): Request {
+    return Object.assign(Object.create(express.request), {
+      headers: { 'accept-language': acceptLanguage },
       params: { fwcloud: '1', firewall: '2', [protocol]: server },
       session: { user: { id: 5 } },
-    } as unknown as Request;
+    });
   }
 
   it('denies users outside the FWCloud before reading VPN data', async () => {
@@ -141,6 +142,18 @@ describe('VPN client list and download', () => {
     const { controller, response } = setup(1, []);
     await controller.download(request());
     sinon.assert.calledOnce(response.downloadContent);
+  });
+
+  it('uses the preferred supported language for CSV column labels', async () => {
+    const { controller, response } = setup(0, [{ id: 1 }]);
+    await controller.download(request('openvpn', '10', 'en;q=0.5, es-ES'));
+    assert.equal(
+      response.downloadContent.firstCall.args[0],
+      '\uFEFFID,CN,IP,2FA,Habilitado,Creado,Modificado,Último acceso\r\n',
+    );
+
+    await controller.download(request('openvpn', '10', 'fr'));
+    assert.equal(response.downloadContent.secondCall.args[0], csvHeader);
   });
 
   it('rejects malformed identifiers without querying', async () => {

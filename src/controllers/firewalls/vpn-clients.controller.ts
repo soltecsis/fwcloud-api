@@ -56,10 +56,11 @@ export class VPNClientsController extends Controller {
   @Validate()
   public async download(req: Request): Promise<ResponseBuilder> {
     const { clients, server, protocol } = await this.loadClients(req);
+    const language = req.acceptsLanguages('en', 'es') === 'es' ? 'es' : 'en';
     return ResponseBuilder.buildResponse()
       .status(200)
       .downloadContent(
-        vpnClientsToCSV(clients),
+        vpnClientsToCSV(clients, language),
         `${server.name}-clients(${protocol}).csv`,
         'text/csv; charset=utf-8',
       );
