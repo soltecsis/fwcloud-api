@@ -188,6 +188,7 @@ describe('cluster policy installation', () => {
     events.on('policy_phase_start', (phase) => phases.push(phase));
     first.recover.callsFake(async (_backup, nodeEvents: EventEmitter) => {
       nodeEvents.emit('message', { type: 'info', message: 'Restoring previous firewall policy.' });
+      nodeEvents.emit('message', { type: 'info', message: 'Restoring previous firewall policy' });
       nodeEvents.emit('policy_phase_start', { phase: 'restore_start' });
       nodeEvents.emit('message', { type: 'ssh_cmd_output', message: 'policy output' });
       nodeEvents.emit('message', { type: 'info', message: 'Previous policy restored.' });
@@ -201,6 +202,8 @@ describe('cluster policy installation', () => {
     const result = await installClusterPolicy([first, failing], '/tmp/fwcloud.sh', events);
 
     expect(result.nodes[0].recovery).to.equal('restored');
+    expect(messages.some((message) => message.message === 'Restoring previous firewall policy')).to
+      .be.false;
     expect(
       messages.filter((message) => message.message === 'Restoring previous firewall policy.'),
     ).to.deep.equal([

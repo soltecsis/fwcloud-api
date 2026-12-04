@@ -76,7 +76,7 @@ describe('agent policy progress stream', () => {
       [
         ['ssh_cmd_output', 'last output'],
         ['error', 'installation failed'],
-        ['info', 'Previous policy restored.'],
+        ['info', 'Previous policy restored'],
       ],
     );
   });
@@ -97,7 +97,7 @@ describe('agent policy progress stream', () => {
     socket.emit('message', 'script output.');
     socket.emit(
       'message',
-      JSON.stringify({ fwcloud_agent_progress: true, type: 'error', message: 'Failure' }),
+      JSON.stringify({ fwcloud_agent_progress: true, type: 'error', message: 'Failure.' }),
     );
     socket.emit(
       'message',

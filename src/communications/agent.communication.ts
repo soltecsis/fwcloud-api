@@ -60,6 +60,10 @@ interface PolicyAgentProgress {
   waitForCompletion(): Promise<boolean>;
 }
 
+function policyProgressText(message: string): string {
+  return message.replace(/\.(\s*)$/, '$1');
+}
+
 /** Tracks one policy request; completion never implies that the HTTP operation succeeded. */
 export function openPolicyAgentProgress(
   socket: WebSocket,
@@ -141,9 +145,9 @@ export function openPolicyAgentProgress(
             frame.kind === 'output'
               ? new ProgressSSHCmdPayload(frame.message)
               : frame.kind === 'info'
-                ? new ProgressInfoPayload(frame.message)
+                ? new ProgressInfoPayload(policyProgressText(frame.message))
                 : frame.kind === 'error'
-                  ? new ProgressErrorPayload(frame.message)
+                  ? new ProgressErrorPayload(policyProgressText(frame.message))
                   : undefined;
           if (payload) {
             events.emit(
@@ -160,7 +164,15 @@ export function openPolicyAgentProgress(
         finish(false);
       } else {
         protocol = 'legacy';
-        events.emit('message', parseAgentProgressMessage(message));
+        const payload = parseAgentProgressMessage(message);
+        if (payload.type === 'info' || payload.type === 'error') {
+          events.emit('message', {
+            ...payload,
+            message: policyProgressText(payload.message),
+          });
+        } else {
+          events.emit('message', payload);
+        }
       }
     });
     socket.on('close', () => {

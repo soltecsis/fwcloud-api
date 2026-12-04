@@ -57,7 +57,8 @@ function nodeProgress(
     if (
       filterRecoveryMessage &&
       message.type === 'info' &&
-      message.message === 'Restoring previous firewall policy.'
+      (message.message === 'Restoring previous firewall policy.' ||
+        message.message === 'Restoring previous firewall policy')
     )
       return;
     events.emit('message', { ...message, firewall_id: firewallId });
@@ -157,7 +158,7 @@ export async function installClusterPolicy(
       });
       nodeEvents.emit(
         'message',
-        new ProgressErrorPayload(`Firewall policy installation failed on node '${nodeName}'.`),
+        new ProgressErrorPayload(`Firewall policy installation failed on node '${nodeName}'`),
       );
 
       if (installed.some((previous) => previous.backup)) {
@@ -206,7 +207,7 @@ export async function installClusterPolicy(
           previousEvents.emit(
             'message',
             new ProgressErrorPayload(
-              `Firewall policy recovery could not be confirmed on node '${previousName}'.`,
+              `Firewall policy recovery could not be confirmed on node '${previousName}'`,
             ),
           );
         }

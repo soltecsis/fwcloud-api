@@ -388,7 +388,7 @@ describe(SSHCommunication.name, () => {
         ),
       ).to.be.rejectedWith('restored policy failed');
       expect(messages.map((message) => message.message)).to.deep.equal([
-        'Restoring previous firewall policy.',
+        'Restoring previous firewall policy',
       ]);
     });
 
@@ -410,17 +410,17 @@ describe(SSHCommunication.name, () => {
 
       await clock.tickAsync(999);
       expect(runCommand.callCount).to.equal(3);
-      expect(messages.some((message) => message.message === 'Restoring previous firewall policy.'))
+      expect(messages.some((message) => message.message === 'Restoring previous firewall policy'))
         .to.be.false;
       await clock.tickAsync(1);
       await result;
 
       const failureIndex = messages.findIndex(
         (message) =>
-          message.message === 'Firewall policy loading failed. Restoring previous firewall script.',
+          message.message === 'Firewall policy loading failed. Restoring previous firewall script',
       );
       const restoreIndex = messages.findIndex(
-        (message) => message.message === 'Restoring previous firewall policy.',
+        (message) => message.message === 'Restoring previous firewall policy',
       );
       expect(messages[failureIndex].type).to.equal('error');
       expect(messages[restoreIndex].type).to.equal('info');
