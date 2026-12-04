@@ -27,7 +27,10 @@ import {
 } from '../../../src/communications/agent.communication';
 import axios from 'axios';
 import sinon from 'sinon';
-import { CCDHash } from '../../../src/communications/communication';
+import {
+  CCDHash,
+  PolicyScriptCleanupUnavailableError,
+} from '../../../src/communications/communication';
 import { expect } from '../../mocha/global-setup';
 import * as https from 'https';
 import { strict as assert } from 'node:assert';
@@ -73,7 +76,7 @@ describe('agent policy progress stream', () => {
       [
         ['ssh_cmd_output', 'last output'],
         ['error', 'installation failed'],
-        ['info', 'Previous policy restored.'],
+        ['info', 'Previous policy restored'],
       ],
     );
   });
@@ -81,10 +84,42 @@ describe('agent policy progress stream', () => {
   it('does not confirm an unexpected disconnect or a missing stream end', async () => {
     const disconnected = setup();
     const stream = await disconnected.connected;
+    disconnected.send('phase_start');
     disconnected.socket.emit('close');
     assert.equal(await stream.waitForCompletion(), false);
     const stalled = setup(5);
     assert.equal(await (await stalled.connected).waitForCompletion(), false);
+  });
+
+  it('forwards legacy output and progress in order and completes on close', async () => {
+    const { connected, socket, messages } = setup();
+    const stream = await connected;
+    socket.emit('message', 'script output.');
+    socket.emit(
+      'message',
+      JSON.stringify({ fwcloud_agent_progress: true, type: 'error', message: 'Failure.' }),
+    );
+    socket.emit(
+      'message',
+      JSON.stringify({ fwcloud_agent_progress: true, type: 'info', message: 'Restored' }),
+    );
+    socket.emit('close');
+    assert.equal(await stream.waitForCompletion(), true);
+    assert.deepEqual(
+      messages.map(({ type, message }) => [type, message]),
+      [
+        ['ssh_cmd_output', 'script output.'],
+        ['error', 'Failure'],
+        ['info', 'Restored'],
+      ],
+    );
+  });
+
+  it('accepts empty legacy streams on close', async () => {
+    const { connected, socket } = setup();
+    const stream = await connected;
+    socket.emit('close');
+    assert.equal(await stream.waitForCompletion(), true);
   });
 
   it('rejects frames from another stream without displaying them', async () => {
@@ -154,6 +189,120 @@ describe(AgentCommunication.name, () => {
   });
 
   describe('agent policy recovery progress', () => {
+    it('reports a confirmed command failure on legacy retry separately from unavailable recovery', async () => {
+      sinon
+        .stub(agent as any, 'createPolicyWebSocket')
+        .resolves({ id: 'stream', cancel: sinon.spy(), waitForCompletion: async () => true });
+      const post = sinon.stub(axios, 'post');
+      post.onFirstCall().rejects({
+        isAxiosError: true,
+        response: { status: 400, data: { message: 'Not allowed parameter in request' } },
+      });
+      post.onSecondCall().rejects({
+        isAxiosError: true,
+        response: { status: 500, data: { message: 'Command exit status not 0' } },
+      });
+      try {
+        await agent.installCoordinatedFirewallPolicy(__filename, 'fwcloud-20261116123045.sh');
+        expect.fail('Expected installation to fail');
+      } catch (error) {
+        expect(error.installationStatus).to.equal('failed');
+        expect(error.recoveryStatus).to.equal('unavailable');
+        expect(error.message).to.equal('Command exit status not 0');
+      }
+      expect(post.calledTwice).to.equal(true);
+    });
+    it('retries a rejected backup parameter once using a new stream and form', async () => {
+      const cancel = sinon.spy();
+      const firstWait = sinon.spy(async () => true);
+      const sockets = sinon.stub(agent as any, 'createPolicyWebSocket');
+      sockets.onFirstCall().resolves({ id: 'first', cancel, waitForCompletion: firstWait });
+      sockets
+        .onSecondCall()
+        .resolves({ id: 'second', cancel: sinon.spy(), waitForCompletion: async () => true });
+      const post = sinon.stub(axios, 'post');
+      post.onFirstCall().rejects({
+        isAxiosError: true,
+        response: { status: 400, data: { message: 'Not allowed parameter in request' } },
+      });
+      post.onSecondCall().resolves({ data: '' });
+      const events = new EventEmitter();
+      const legacy = sinon.spy();
+      events.on('policy_legacy_installation', legacy);
+      expect(
+        await agent.installCoordinatedFirewallPolicy(
+          __filename,
+          'fwcloud-20261116123045.sh',
+          events,
+        ),
+      ).to.equal(null);
+      expect(cancel.calledOnce).to.equal(true);
+      expect(firstWait.called).to.equal(false);
+      expect(sockets.calledTwice && post.calledTwice && legacy.calledOnce).to.equal(true);
+      const firstForm = post.firstCall.args[1] as any;
+      const secondForm = post.secondCall.args[1] as any;
+      expect(firstForm).not.to.equal(secondForm);
+      expect(
+        firstForm._streams.some(
+          (part: unknown) => typeof part === 'string' && part.includes('name="backup_name"'),
+        ),
+      ).to.equal(true);
+      expect(
+        secondForm._streams.some(
+          (part: unknown) => typeof part === 'string' && part.includes('name="backup_name"'),
+        ),
+      ).to.equal(false);
+    });
+
+    it('does not retry unrelated errors or retry a second time after failure', async () => {
+      const sockets = sinon
+        .stub(agent as any, 'createPolicyWebSocket')
+        .resolves({ id: 'stream', cancel: sinon.spy(), waitForCompletion: async () => true });
+      const post = sinon.stub(axios, 'post');
+      post.rejects({
+        isAxiosError: true,
+        message: 'forbidden',
+        response: { status: 403, data: { message: 'Invalid API key' } },
+      });
+      await assert.rejects(
+        agent.installCoordinatedFirewallPolicy(__filename, 'fwcloud-20261116123045.sh'),
+      );
+      expect(post.calledOnce).to.equal(true);
+      post.reset();
+      sockets.resetHistory();
+      post.onFirstCall().rejects({
+        isAxiosError: true,
+        message: 'rejected',
+        response: { status: 400, data: { message: 'Not allowed parameter in request' } },
+      });
+      post.onSecondCall().rejects(new Error('retry failed'));
+      await assert.rejects(
+        agent.installCoordinatedFirewallPolicy(__filename, 'fwcloud-20261116123045.sh'),
+        (error: any) =>
+          error.message === 'retry failed' &&
+          error.recoveryStatus === 'unknown' &&
+          error.installationStatus === undefined,
+      );
+      expect(post.calledTwice && sockets.calledTwice).to.equal(true);
+    });
+    it('requests structured progress for individual and coordinated installations and recovery', async () => {
+      sinon
+        .stub(agent as any, 'createPolicyWebSocket')
+        .resolves({ id: 'ws-id', waitForCompletion: async () => true });
+      const post = sinon.stub(axios, 'post');
+      post.onFirstCall().resolves({ data: '' });
+      post.onSecondCall().resolves({ data: { backup_name: null, script_path: null } });
+      post.onThirdCall().resolves({ data: '' });
+      await agent.installFirewallPolicy(__filename);
+      await agent.installCoordinatedFirewallPolicy(__filename, 'fwcloud-20261116123045.sh');
+      await agent.recoverFirewallPolicy({
+        backupName: 'fwcloud-20261116123045.sh',
+        scriptPath: '/etc/fwcloud/fwcloud.sh',
+      });
+      for (const call of post.getCalls()) {
+        expect(call.args[2].headers['X-FWCloud-Policy-Progress']).to.equal('structured');
+      }
+    });
     it('waits for delayed stream output after the HTTP result', async () => {
       let finish: (confirmed: boolean) => void;
       const completed = new Promise<boolean>((resolve) => (finish = resolve));
@@ -257,6 +406,24 @@ describe(AgentCommunication.name, () => {
   });
 
   describe('policy script cleanup', () => {
+    it('identifies only an HTTP 404 as an unavailable cleanup endpoint', async () => {
+      const post = sinon.stub(axios, 'post');
+      const notFound = { isAxiosError: true, response: { status: 404, data: '' } };
+      post.rejects(notFound);
+      await assert.rejects(
+        agent.cleanupFirewallPolicyScripts(new Date('2026-01-01T00:00:00Z')),
+        PolicyScriptCleanupUnavailableError,
+      );
+      const forbidden = {
+        isAxiosError: true,
+        response: { status: 403, data: { message: 'Invalid API key' } },
+      };
+      post.rejects(forbidden);
+      await assert.rejects(
+        agent.cleanupFirewallPolicyScripts(new Date('2026-01-01T00:00:00Z')),
+        (error) => !(error instanceof PolicyScriptCleanupUnavailableError),
+      );
+    });
     it('sends the cutoff in UTC with second precision and returns the deleted count', async () => {
       agent = new AgentCommunication({
         protocol: 'http',

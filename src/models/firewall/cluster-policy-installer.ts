@@ -9,6 +9,7 @@ import {
   ProgressErrorPayload,
   ProgressInfoPayload,
   ProgressSuccessPayload,
+  ProgressWarningPayload,
 } from '../../sockets/messages/socket-message';
 
 export type ClusterPolicyNode = {
@@ -28,6 +29,17 @@ export type ClusterPolicyResult = {
   nodes: ClusterPolicyNodeResult[];
 };
 
+type NodeStateEvent = {
+  firewall_id: number;
+  action: 'installation' | 'recovery';
+  state: 'started' | 'finished';
+  outcome?: 'installed' | 'failed' | 'restored' | 'unavailable' | 'unknown';
+};
+
+function nodeState(events: EventEmitter, state: NodeStateEvent): void {
+  events.emit('policy_node_state', state);
+}
+
 function backupName(): string {
   const timestamp = new Date()
     .toISOString()
@@ -46,7 +58,8 @@ function nodeProgress(
     if (
       filterRecoveryMessage &&
       message.type === 'info' &&
-      message.message === 'Restoring previous firewall policy.'
+      (message.message === 'Restoring previous firewall policy.' ||
+        message.message === 'Restoring previous firewall policy')
     )
       return;
     events.emit('message', { ...message, firewall_id: firewallId });
@@ -85,6 +98,30 @@ export async function installClusterPolicy(
     const result = results[index];
     const nodeEvents = nodeProgress(events, node.firewallId);
     const nodeName = node.firewallName || String(node.firewallId);
+    nodeEvents.on('policy_legacy_installation', () => {
+      nodeEvents.emit(
+        'message',
+        new ProgressWarningPayload(
+          `Automatic policy recovery is unavailable on node '${nodeName}' with this agent version`,
+        ),
+      );
+    });
+    let installationReported = false;
+    let recoveryStarted = false;
+    nodeEvents.on('policy_phase_start', (phase) => {
+      if (!recoveryStarted && (phase.phase === 'restore' || phase.phase === 'restore_start')) {
+        installationReported = true;
+        recoveryStarted = true;
+        nodeState(events, {
+          firewall_id: node.firewallId,
+          action: 'installation',
+          state: 'finished',
+          outcome: 'failed',
+        });
+        nodeState(events, { firewall_id: node.firewallId, action: 'recovery', state: 'started' });
+      }
+    });
+    nodeState(events, { firewall_id: node.firewallId, action: 'installation', state: 'started' });
     nodeEvents.emit(
       'message',
       new ProgressInfoPayload(`Installing firewall policy on node '${nodeName}'`),
@@ -96,6 +133,12 @@ export async function installClusterPolicy(
         nodeEvents,
       );
       result.installation = 'installed';
+      nodeState(events, {
+        firewall_id: node.firewallId,
+        action: 'installation',
+        state: 'finished',
+        outcome: 'installed',
+      });
       installed.push({ node, result, backup });
       nodeEvents.emit(
         'message',
@@ -105,13 +148,27 @@ export async function installClusterPolicy(
       );
     } catch (error) {
       result.installation =
-        error instanceof PolicyInstallationError && error.recoveryStatus !== 'unknown'
-          ? 'failed'
+        error instanceof PolicyInstallationError
+          ? (error.installationStatus ??
+            (error.recoveryStatus !== 'unknown' ? 'failed' : 'unknown'))
           : 'unknown';
       result.recovery = error instanceof PolicyInstallationError ? error.recoveryStatus : 'unknown';
+      if (!installationReported)
+        nodeState(events, {
+          firewall_id: node.firewallId,
+          action: 'installation',
+          state: 'finished',
+          outcome: result.installation,
+        });
+      nodeState(events, {
+        firewall_id: node.firewallId,
+        action: 'recovery',
+        state: 'finished',
+        outcome: result.recovery,
+      });
       nodeEvents.emit(
         'message',
-        new ProgressErrorPayload(`Firewall policy installation failed on node '${nodeName}'.`),
+        new ProgressErrorPayload(`Firewall policy installation failed on node '${nodeName}'`),
       );
 
       if (installed.some((previous) => previous.backup)) {
@@ -121,10 +178,21 @@ export async function installClusterPolicy(
       for (const previous of installed) {
         if (!previous.backup) {
           previous.result.recovery = 'unavailable';
+          nodeState(events, {
+            firewall_id: previous.node.firewallId,
+            action: 'recovery',
+            state: 'finished',
+            outcome: 'unavailable',
+          });
           continue;
         }
         const previousEvents = nodeProgress(events, previous.node.firewallId, true);
         const previousName = previous.node.firewallName || String(previous.node.firewallId);
+        nodeState(events, {
+          firewall_id: previous.node.firewallId,
+          action: 'recovery',
+          state: 'started',
+        });
         previousEvents.emit(
           'message',
           new ProgressInfoPayload(`Restoring previous firewall policy on node '${previousName}'`),
@@ -132,12 +200,24 @@ export async function installClusterPolicy(
         try {
           await previous.node.communication.recoverFirewallPolicy(previous.backup, previousEvents);
           previous.result.recovery = 'restored';
+          nodeState(events, {
+            firewall_id: previous.node.firewallId,
+            action: 'recovery',
+            state: 'finished',
+            outcome: 'restored',
+          });
         } catch {
           previous.result.recovery = 'unknown';
+          nodeState(events, {
+            firewall_id: previous.node.firewallId,
+            action: 'recovery',
+            state: 'finished',
+            outcome: 'unknown',
+          });
           previousEvents.emit(
             'message',
             new ProgressErrorPayload(
-              `Firewall policy recovery could not be confirmed on node '${previousName}'.`,
+              `Firewall policy recovery could not be confirmed on node '${previousName}'`,
             ),
           );
         }
