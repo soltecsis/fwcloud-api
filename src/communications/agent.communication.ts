@@ -683,6 +683,34 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
     }
   }
 
+  async cleanupFirewallPolicyScripts(cutoff: Date): Promise<number> {
+    if (!(cutoff instanceof Date) || !Number.isFinite(cutoff.getTime())) {
+      throw new Error('Invalid policy script cleanup cutoff');
+    }
+    const formattedCutoff = cutoff.toISOString().replace(/\.\d{3}Z$/, 'Z');
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(formattedCutoff)) {
+      throw new Error('Invalid policy script cleanup cutoff');
+    }
+
+    try {
+      const response: AxiosResponse<{ deleted_count: number }> = await axios.post(
+        `${this.url}/api/v1/fwcloud_script/cleanup`,
+        { cutoff: formattedCutoff },
+        this.config,
+      );
+      if (
+        response.status !== 200 ||
+        !Number.isSafeInteger(response.data?.deleted_count) ||
+        response.data.deleted_count < 0
+      ) {
+        throw new Error('Unexpected policy script cleanup response');
+      }
+      return response.data.deleted_count;
+    } catch (error) {
+      this.handleRequestException(error);
+    }
+  }
+
   async getFirewallPolicyScriptHistory(): Promise<PolicyScriptHistoryEntry[]> {
     try {
       const pathUrl: string = this.url + '/api/v1/fwcloud_script/history';
@@ -2290,6 +2318,31 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
     eventEmitter?.emit('message', new ProgressErrorPayload(`ERROR: ${exception.message}\n`));
 
     throw exception;
+  }
+
+  async checkVPNReloadSupport(): Promise<void> {
+    try {
+      const { status } = await axios.get(`${this.url}/api/v1/systemctl/vpn/reload`, this.config);
+      if (status !== 204) throw new HttpException('Checked VPN reload is unavailable', 501);
+    } catch (error) {
+      if (axios.isAxiosError(error) && [404, 405].includes(error.response?.status)) {
+        throw new HttpException('Checked VPN reload is unavailable', 501);
+      }
+      this.handleRequestException(error);
+    }
+  }
+
+  async reloadVPNService(service: string): Promise<void> {
+    try {
+      const { status } = await axios.post(
+        `${this.url}/api/v1/systemctl/vpn/reload`,
+        { service },
+        this.config,
+      );
+      if (status !== 204) throw new Error('Unconfirmed VPN reload response');
+    } catch (error) {
+      this.handleRequestException(error);
+    }
   }
 
   protected handleRequestException(error: Error, eventEmitter?: EventEmitter) {

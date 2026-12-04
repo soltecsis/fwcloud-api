@@ -85,6 +85,41 @@ try {
     };
   }
 
+  const cleanupResult = {
+    type: 'object',
+    required: ['firewallId', 'status', 'deleted_count'],
+    properties: {
+      firewallId: { type: 'integer' },
+      status: { type: 'string', enum: ['completed', 'connection_failed', 'failed'] },
+      deleted_count: { type: 'integer', minimum: 0, nullable: true },
+    },
+  };
+  for (const [route, cluster] of [
+    ['/fwclouds/{fwcloud}/firewalls/{firewall}/policyScripts/cleanup', false],
+    ['/fwclouds/{fwcloud}/clusters/{cluster}/policyScripts/cleanup', true],
+  ]) {
+    const operation = spec.paths?.[route]?.post;
+    const json = operation?.responses?.['200']?.content?.['application/json'];
+    if (!json) continue;
+    json.schema = {
+      type: 'object',
+      required: ['status', 'response', 'message', 'data'],
+      properties: {
+        status: { type: 'integer' },
+        response: { type: 'string' },
+        message: { type: 'string' },
+        data: cluster
+          ? {
+              type: 'object',
+              required: ['nodes'],
+              properties: { nodes: { type: 'array', items: cleanupResult } },
+            }
+          : cleanupResult,
+      },
+    };
+    operation.responses['409'] = { description: 'Policy script cleanup is already running' };
+  }
+
   fs.writeFileSync(specFile, JSON.stringify(spec, null, 2) + '\n');
 } catch (error) {
   console.error(error);

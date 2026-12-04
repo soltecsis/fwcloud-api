@@ -4,8 +4,14 @@ import { NotFoundException } from '../../fonaments/exceptions/not-found-exceptio
 export type VPNProtocol = 'openvpn' | 'wireguard' | 'ipsec';
 
 export interface VPNClient {
+  id: number;
   cn: string;
   addresses: string[];
+  twoFactorEnabled: boolean | null;
+  enabled: boolean;
+  createdAt: string;
+  modifiedAt: string;
+  lastAccessAt: string | null;
 }
 
 export function vpnClientsToCSV(clients: VPNClient[]): string {
@@ -14,7 +20,25 @@ export function vpnClientsToCSV(clients: VPNClient[]): string {
     const text = /^[\s]*[=+@-]/.test(value) ? `'${value}` : value;
     return `"${text.replace(/"/g, '""')}"`;
   };
-  const rows = [['CN', 'IP'], ...clients.map((client) => [client.cn, client.addresses.join(', ')])];
+  const formatFlag = (value: boolean | null): string => {
+    if (value === null) return '';
+    return value ? 'Yes' : 'No';
+  };
+  const formatDate = (value: string | null): string =>
+    value?.replace('T', ' ').replace(/\.\d{3}Z$/, '') ?? '';
+  const rows = [
+    ['ID', 'CN', 'IP', '2FA', 'Enabled', 'Created At', 'Modified At', 'Last Access At'],
+    ...clients.map((client) => [
+      String(client.id),
+      client.cn,
+      client.addresses.join(', '),
+      formatFlag(client.twoFactorEnabled),
+      formatFlag(client.enabled),
+      formatDate(client.createdAt),
+      formatDate(client.modifiedAt),
+      formatDate(client.lastAccessAt),
+    ]),
+  ];
   // UTF-8 BOM preserves accented names when opening the file in Excel.
   return '\uFEFF' + rows.map((row) => row.map(escapeCell).join(',')).join('\r\n') + '\r\n';
 }
@@ -47,20 +71,46 @@ export async function exportVPNClients(
   );
   if (!servers.length) throw new NotFoundException();
 
+  const isOpenVPN = protocol === 'openvpn';
+  const disableOption = isOpenVPN ? 'disable' : '<<disable>>';
+  const historyJoin = isOpenVPN
+    ? `LEFT JOIN (
+         SELECT CAST(name AS BINARY) AS clientName,
+                MAX(NULLIF(connected_at_timestamp, 0)) AS lastAccess
+         FROM openvpn_status_history
+         WHERE openvpn_server_id = ?
+         GROUP BY clientName
+       ) HISTORY ON HISTORY.clientName = CAST(CRT.cn AS BINARY)`
+    : '';
+  const historyParameters = isOpenVPN ? [serverId] : [];
+
   const rows: {
     id: number;
     cn: string;
     address: string | null;
+    twoFactorEnabled: number | null;
+    enabled: number | string;
+    createdAt: Date;
+    modifiedAt: Date;
+    lastAccess: number | string | null;
   }[] = await source.query(
     `SELECT VPN.id, CRT.cn,
-            COALESCE(IP.address, NULLIF(OPT.arg, '')) AS address
+            COALESCE(IP.address, NULLIF(OPT.arg, '')) AS address,
+            ${isOpenVPN ? 'VPN.tfa_enabled' : 'NULL'} AS twoFactorEnabled,
+            NOT EXISTS (
+              SELECT 1 FROM ${protocol}_opt BLOCK_OPT
+              WHERE BLOCK_OPT.${protocol} = VPN.id AND BLOCK_OPT.name = ?
+            ) AS enabled,
+            VPN.created_at AS createdAt, VPN.updated_at AS modifiedAt,
+            ${isOpenVPN ? 'HISTORY.lastAccess' : 'NULL'} AS lastAccess
      FROM ${protocol} VPN
-     INNER JOIN crt CRT ON CRT.id = VPN.crt
+     INNER JOIN crt CRT ON CRT.id = VPN.crt AND CRT.type = 1
      LEFT JOIN ${protocol}_opt OPT ON OPT.${protocol} = VPN.id AND OPT.name = ?
      LEFT JOIN ipobj IP ON IP.id = OPT.ipobj AND IP.fwcloud = ?
+     ${historyJoin}
      WHERE VPN.${protocol} = ? AND VPN.firewall = ?
      ORDER BY VPN.id, OPT.id`,
-    [addressOptions[protocol], fwcloud, serverId, firewall],
+    [disableOption, addressOptions[protocol], fwcloud, ...historyParameters, serverId, firewall],
   );
 
   // Prefixes only change how the tree displays clients, not their server or certificate.
@@ -68,7 +118,17 @@ export async function exportVPNClients(
   for (const row of rows) {
     let client = clients.get(row.id);
     if (!client) {
-      client = { cn: row.cn, addresses: [] };
+      client = {
+        id: row.id,
+        cn: row.cn,
+        addresses: [],
+        twoFactorEnabled: row.twoFactorEnabled === null ? null : row.twoFactorEnabled === 1,
+        enabled: Number(row.enabled) === 1,
+        createdAt: row.createdAt.toISOString(),
+        modifiedAt: row.modifiedAt.toISOString(),
+        lastAccessAt:
+          row.lastAccess === null ? null : new Date(Number(row.lastAccess) * 1000).toISOString(),
+      };
       clients.set(row.id, client);
     }
     const value = row.address?.trim();

@@ -38,11 +38,21 @@ function backupName(): string {
   return `fwcloud-${timestamp}.sh`;
 }
 
-function nodeProgress(events: EventEmitter, firewallId: number): EventEmitter {
+function nodeProgress(
+  events: EventEmitter,
+  firewallId: number,
+  filterRecoveryMessage = false,
+): EventEmitter {
   const nodeEvents = new EventEmitter();
-  nodeEvents.on('message', (message) =>
-    events.emit('message', { ...message, firewall_id: firewallId }),
-  );
+  nodeEvents.on('message', (message) => {
+    if (
+      filterRecoveryMessage &&
+      message.type === 'info' &&
+      message.message === 'Restoring previous firewall policy.'
+    )
+      return;
+    events.emit('message', { ...message, firewall_id: firewallId });
+  });
   nodeEvents.on('policy_stream_unconfirmed', () => events.emit('policy_stream_unconfirmed'));
   for (const event of ['policy_phase_start', 'policy_phase_end']) {
     nodeEvents.on(event, (phase) => events.emit(event, { ...phase, firewall_id: firewallId }));
@@ -116,7 +126,7 @@ export async function installClusterPolicy(
           previous.result.recovery = 'unavailable';
           continue;
         }
-        const previousEvents = nodeProgress(events, previous.node.firewallId);
+        const previousEvents = nodeProgress(events, previous.node.firewallId, true);
         const previousName = previous.node.firewallName || String(previous.node.firewallId);
         previousEvents.emit(
           'message',
