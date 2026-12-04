@@ -152,6 +152,53 @@ describe('cluster policy installation', () => {
     ]);
   });
 
+  it('filters only the redundant recovery message for previously installed nodes', async () => {
+    const first = { ...node(1), firewallName: 'Node Alpha' };
+    const failing = node(2);
+    const events = new EventEmitter();
+    const messages: Array<{ type: string; message: string; firewall_id: number }> = [];
+    const phases: unknown[] = [];
+    events.on('message', (message) => messages.push(message));
+    events.on('policy_phase_start', (phase) => phases.push(phase));
+    first.recover.callsFake(async (_backup, nodeEvents: EventEmitter) => {
+      nodeEvents.emit('message', { type: 'info', message: 'Restoring previous firewall policy.' });
+      nodeEvents.emit('policy_phase_start', { phase: 'restore_start' });
+      nodeEvents.emit('message', { type: 'ssh_cmd_output', message: 'policy output' });
+      nodeEvents.emit('message', { type: 'info', message: 'Previous policy restored.' });
+      nodeEvents.emit('message', { type: 'error', message: 'Restoring previous firewall policy.' });
+    });
+    failing.install.callsFake(async (_script, _name, nodeEvents: EventEmitter) => {
+      nodeEvents.emit('message', { type: 'info', message: 'Restoring previous firewall policy.' });
+      throw new PolicyInstallationError('failed', 'restored', new Error('failed'));
+    });
+
+    const result = await installClusterPolicy([first, failing], '/tmp/fwcloud.sh', events);
+
+    expect(result.nodes[0].recovery).to.equal('restored');
+    expect(
+      messages.filter((message) => message.message === 'Restoring previous firewall policy.'),
+    ).to.deep.equal([
+      { type: 'info', message: 'Restoring previous firewall policy.', firewall_id: 2 },
+      { type: 'error', message: 'Restoring previous firewall policy.', firewall_id: 1 },
+    ]);
+    expect(
+      messages.some(
+        (message) =>
+          message.message === "Restoring previous firewall policy on node 'Node Alpha'" &&
+          message.firewall_id === 1,
+      ),
+    ).to.be.true;
+    expect(
+      messages.some((message) => message.message === 'policy output' && message.firewall_id === 1),
+    ).to.be.true;
+    expect(
+      messages.some(
+        (message) => message.message === 'Previous policy restored.' && message.firewall_id === 1,
+      ),
+    ).to.be.true;
+    expect(phases).to.deep.equal([{ phase: 'restore_start', firewall_id: 1 }]);
+  });
+
   it('reports a node failure and waits one second before recovering completed nodes', async () => {
     const clock = sinon.useFakeTimers();
     try {

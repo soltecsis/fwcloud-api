@@ -113,6 +113,7 @@ export class InputValidation extends Middleware {
       'ping',
       'profile',
       'openvpnarchives',
+      'policy-script-retention',
       'auditlogarchives',
       'systemctl',
       'vpn',

@@ -66,6 +66,7 @@ import { AIassistantController } from '../controllers/ai-assistant/ai-assistant.
 import { AuditLogController } from '../controllers/audit/audit-log.controller';
 import { AuditLogArchiveConfigController } from '../controllers/audit/audit-log-archive-config.controller';
 import { AuditLogArchiveController } from '../controllers/audit/audit-log-archive.controller';
+import { PolicyScriptRetentionConfigController } from '../controllers/firewalls/policy-script-retention-config.controller';
 
 import { consultationOperation, sessionOperation } from '../authorization/operation-policy';
 
@@ -74,6 +75,14 @@ export class Routes extends RouteCollection {
     router.gates([isLoggedIn], (router) => {
       //Admin routes
       router.gates([isAdmin], (router) => {
+        router.prefix('/policy-script-retention/config', (router: RouterParser) => {
+          router
+            .get('/', PolicyScriptRetentionConfigController, 'show')
+            .name('policyScriptRetention.config.show');
+          router
+            .put('/', PolicyScriptRetentionConfigController, 'update')
+            .name('policyScriptRetention.config.update');
+        });
         router.prefix('/backups', (router: RouterParser) => {
           //Backups
           router.get('/', BackupController, 'index').name('backups.index');
@@ -266,9 +275,14 @@ export class Routes extends RouteCollection {
               });
             });
           });
-          router
-            .post('/clusters/:cluster/policy/install', ClusterController, 'installClusterPolicy')
-            .name('fwclouds.clusters.policy.install');
+          router.prefix('/clusters/:cluster', (router: RouterParser) => {
+            router
+              .post('/policy/install', ClusterController, 'installClusterPolicy')
+              .name('fwclouds.clusters.policy.install');
+            router
+              .post('/policyScripts/cleanup', ClusterController, 'cleanupPolicyScripts')
+              .name('fwclouds.clusters.policyScripts.cleanup');
+          });
           router.prefix('/firewalls', (router: RouterParser) => {
             router
               .post('/communication/ping', FirewallController, 'pingCommunication')
@@ -281,6 +295,9 @@ export class Routes extends RouteCollection {
               .name('fwcloud.firewalls.communication.installPlugin');
             router.prefix('/:firewall', (router: RouterParser) => {
               router.prefix('/policyScripts', (router: RouterParser) => {
+                router
+                  .post('/cleanup', FirewallController, 'cleanupPolicyScripts')
+                  .name('fwclouds.firewalls.policyScripts.cleanup');
                 router
                   .get('/history', FirewallController, 'getPolicyScriptHistory')
                   .name('fwclouds.firewalls.policyScripts.history');

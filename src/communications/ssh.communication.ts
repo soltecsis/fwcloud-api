@@ -132,7 +132,65 @@ const getOpenVPN2FACheckScriptPath = (): string => {
 const shellQuote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`;
 const backupPathOutputMarker = '__FWCLOUD_BACKUP_PATH__=';
 const policyScriptOutputMarker = '__FWCLOUD_POLICY_SCRIPT__=';
+const policyScriptCleanupMarker = '__FWCLOUD_POLICY_CLEANUP__=';
 const policyScriptBackupName = /^fwcloud-\d{14}\.sh$/;
+export const buildPolicyScriptCleanupCommand = (
+  directories: string[],
+  scriptName: string,
+  cutoff: string,
+): string =>
+  `
+LC_ALL=C
+export LC_ALL
+deleted=0
+for directory in ${directories.map(shellQuote).join(' ')}; do
+  [ -e "$directory" ] || continue
+  [ -d "$directory" ] && [ -r "$directory" ] && [ -x "$directory" ] || exit 1
+  checked_directory="$directory"
+  while [ "$checked_directory" != / ]; do
+    [ ! -L "$checked_directory" ] || exit 1
+    checked_directory="$(dirname "$checked_directory")"
+  done
+  for file in "$directory"/fwcloud-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].sh; do
+    [ "$file" != "$directory"/${shellQuote(scriptName)} ] || continue
+    [ ! -L "$file" ] && [ -f "$file" ] || continue
+    name="\${file##*/}"
+    timestamp="\${name#fwcloud-}"
+    timestamp="\${timestamp%.sh}"
+    year="\${timestamp%??????????}"
+    rest="\${timestamp#????}"
+    month="\${rest%????????}"
+    rest="\${rest#??}"
+    day="\${rest%??????}"
+    rest="\${rest#??}"
+    hour="\${rest%????}"
+    rest="\${rest#??}"
+    minute="\${rest%??}"
+    second="\${rest#??}"
+    year=$((1$year - 10000))
+    month=$((1$month - 100))
+    day=$((1$day - 100))
+    hour=$((1$hour - 100))
+    minute=$((1$minute - 100))
+    second=$((1$second - 100))
+    [ "$month" -ge 1 ] && [ "$month" -le 12 ] || continue
+    [ "$hour" -le 23 ] && [ "$minute" -le 59 ] && [ "$second" -le 60 ] || continue
+    case "$month" in
+      4|6|9|11) max_day=30 ;;
+      2)
+        max_day=28
+        if [ $((year % 4)) -eq 0 ] && { [ $((year % 100)) -ne 0 ] || [ $((year % 400)) -eq 0 ]; }; then
+          max_day=29
+        fi ;;
+      *) max_day=31 ;;
+    esac
+    [ "$day" -ge 1 ] && [ "$day" -le "$max_day" ] || continue
+    [ "$timestamp" \\< ${shellQuote(cutoff)} ] || continue
+    if rm -- "$file" </dev/null 2>/dev/null; then deleted=$((deleted + 1)); fi
+  done
+done
+printf '${policyScriptCleanupMarker}%s\\n' "$deleted"
+`.trim();
 export const validatePolicyScriptDates = `
 has_policy_script_dates() {
   [ ! -L "$1" ] || return 1
@@ -400,6 +458,47 @@ fi`)}`;
       ),
     );
     eventEmitter.emit('message', new ProgressInfoPayload('Previous policy restored.'));
+  }
+
+  async cleanupFirewallPolicyScripts(cutoff: Date): Promise<number> {
+    if (!(cutoff instanceof Date) || !Number.isFinite(cutoff.getTime())) {
+      throw new Error('Invalid policy script cleanup cutoff');
+    }
+    const formattedCutoff = cutoff.toISOString().replace(/\.\d{3}Z$/, 'Z');
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(formattedCutoff)) {
+      throw new Error('Invalid policy script cleanup cutoff');
+    }
+
+    try {
+      if (!app().config.get('firewall_communication.ssh_enable')) {
+        throw fwcError.SSH_COMMUNICATION_DISABLE;
+      }
+      const command = buildPolicyScriptCleanupCommand(
+        this.getPolicyScriptInstallationDirectories(),
+        config.get('policy').script_name,
+        formattedCutoff.replace(/[-:TZ]/g, ''),
+      );
+      const sudo = this.connectionData.username === 'root' ? '' : 'sudo';
+      const output = await sshTools.runCommand(
+        this.connectionData,
+        `${sudo} sh -c ${shellQuote(command)}`,
+      );
+      const matches = output
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith(policyScriptCleanupMarker));
+      if (
+        matches.length !== 1 ||
+        !/^\d+$/.test(matches[0].slice(policyScriptCleanupMarker.length))
+      ) {
+        throw new Error('Unexpected policy script cleanup response');
+      }
+      const deleted = Number(matches[0].slice(policyScriptCleanupMarker.length));
+      if (!Number.isSafeInteger(deleted))
+        throw new Error('Unexpected policy script cleanup response');
+      return deleted;
+    } catch (error) {
+      this.handleRequestException(error);
+    }
   }
 
   async getFirewallPolicyScriptHistory(): Promise<PolicyScriptHistoryEntry[]> {

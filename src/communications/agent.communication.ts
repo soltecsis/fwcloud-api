@@ -363,6 +363,34 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
     }
   }
 
+  async cleanupFirewallPolicyScripts(cutoff: Date): Promise<number> {
+    if (!(cutoff instanceof Date) || !Number.isFinite(cutoff.getTime())) {
+      throw new Error('Invalid policy script cleanup cutoff');
+    }
+    const formattedCutoff = cutoff.toISOString().replace(/\.\d{3}Z$/, 'Z');
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(formattedCutoff)) {
+      throw new Error('Invalid policy script cleanup cutoff');
+    }
+
+    try {
+      const response: AxiosResponse<{ deleted_count: number }> = await axios.post(
+        `${this.url}/api/v1/fwcloud_script/cleanup`,
+        { cutoff: formattedCutoff },
+        this.config,
+      );
+      if (
+        response.status !== 200 ||
+        !Number.isSafeInteger(response.data?.deleted_count) ||
+        response.data.deleted_count < 0
+      ) {
+        throw new Error('Unexpected policy script cleanup response');
+      }
+      return response.data.deleted_count;
+    } catch (error) {
+      this.handleRequestException(error);
+    }
+  }
+
   async getFirewallPolicyScriptHistory(): Promise<PolicyScriptHistoryEntry[]> {
     try {
       const pathUrl: string = this.url + '/api/v1/fwcloud_script/history';

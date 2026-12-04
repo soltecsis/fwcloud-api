@@ -52,6 +52,7 @@ import { FwCloudExportServiceProvider } from './fwcloud-exporter/fwcloud-export.
 import { LogRequestMiddleware } from './middleware/log-request.middleware';
 import { OpenVPNServiceProvider } from './models/vpn/openvpn/openvpn.provider';
 import { FwCloudServiceProvider } from './models/fwcloud/fwcloud.provider';
+import { PolicyScriptRetentionServiceProvider } from './models/firewall/policy-script-retention.provider';
 import { HTTPApplication } from './fonaments/http-application';
 import { UpdateServiceProvider } from './updates/updates.provider';
 import { IptablesSaveServiceProvider } from './iptables-save/iptables-save.provider';
@@ -162,6 +163,7 @@ export class Application extends HTTPApplication {
       FwCloudExportServiceProvider,
       OpenVPNServiceProvider,
       FwCloudServiceProvider,
+      PolicyScriptRetentionServiceProvider,
       UpdateServiceProvider,
       IptablesSaveServiceProvider,
       RoutingTableServiceProvider,
