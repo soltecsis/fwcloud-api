@@ -839,7 +839,11 @@ export class IPSec extends Model {
     });
   }
 
-  public static async dumpCfg(dbCon: Query, ipSec: number) {
+  public static async dumpCfg(
+    dbCon: Query,
+    ipSec: number,
+    block?: { clientId: number; blocked: boolean },
+  ) {
     return new Promise(async (resolve, reject) => {
       try {
         // Get VPN metadata and certificate info (certificate can be null for type 333).
@@ -1017,6 +1021,10 @@ export class IPSec extends Model {
           return groups;
         }, {});
 
+        if (block && !Object.prototype.hasOwnProperty.call(peerGroups, block.clientId)) {
+          return reject(new Error('IPSec client not found in the configuration'));
+        }
+
         if (!isClient) {
           for (const peerId in peerGroups) {
             const peer = peerGroups[peerId];
@@ -1140,10 +1148,11 @@ export class IPSec extends Model {
               });
             });
           }
-          const disableOption = peer.options.find(
-            (option: any) => option.option_name === '<<disable>>',
-          );
-          ips_cfg += await formatPeerSection(peer, !!disableOption);
+          const blocked =
+            block?.clientId === Number(peerId)
+              ? block.blocked
+              : peer.options.some((option: any) => option.option_name === '<<disable>>');
+          ips_cfg += await formatPeerSection(peer, blocked);
         }
         const ca_cert =
           ca_crt_path && fs.existsSync(ca_crt_path)

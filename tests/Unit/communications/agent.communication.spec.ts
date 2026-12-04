@@ -290,6 +290,72 @@ describe(AgentCommunication.name, () => {
     });
   });
 
+  describe('policy script cleanup', () => {
+    it('sends the cutoff in UTC with second precision and returns the deleted count', async () => {
+      agent = new AgentCommunication({
+        protocol: 'http',
+        host: 'host',
+        port: 0,
+        apikey: 'test-key',
+      });
+      const post = sinon.stub(axios, 'post').resolves({ status: 200, data: { deleted_count: 3 } });
+      const result = await agent.cleanupFirewallPolicyScripts(
+        new Date('2026-12-02T12:30:45.987+02:00'),
+      );
+
+      expect(result).to.equal(3);
+      expect(post.firstCall.args[0]).to.equal('http://host:0/api/v1/fwcloud_script/cleanup');
+      expect(post.firstCall.args[1]).to.deep.equal({ cutoff: '2026-12-02T10:30:45Z' });
+      expect(post.firstCall.args[2]).to.equal(agent['config']);
+      expect(post.firstCall.args[2].headers['X-API-Key']).to.equal('test-key');
+    });
+
+    it('returns zero when no script was deleted', async () => {
+      sinon.stub(axios, 'post').resolves({ status: 200, data: { deleted_count: 0 } });
+      expect(await agent.cleanupFirewallPolicyScripts(new Date('2026-01-01T00:00:00Z'))).to.equal(
+        0,
+      );
+    });
+
+    it('rejects invalid and unsupported dates without contacting the agent', async () => {
+      const post = sinon.stub(axios, 'post');
+      for (const cutoff of [new Date(NaN), new Date('+010000-01-01T00:00:00Z')]) {
+        await assert.rejects(
+          agent.cleanupFirewallPolicyScripts(cutoff),
+          /Invalid policy script cleanup cutoff/,
+        );
+      }
+      expect(post.called).to.equal(false);
+    });
+
+    it('rejects invalid agent responses rather than reporting a misleading count', async () => {
+      const post = sinon.stub(axios, 'post');
+      for (const response of [
+        { status: 500, data: { deleted_count: 0 } },
+        { status: 200, data: null },
+        { status: 200, data: {} },
+        { status: 200, data: { deleted_count: -1 } },
+        { status: 200, data: { deleted_count: 1.5 } },
+        { status: 200, data: { deleted_count: '1' } },
+      ]) {
+        post.resolves(response);
+        await assert.rejects(
+          agent.cleanupFirewallPolicyScripts(new Date('2026-01-01T00:00:00Z')),
+          /Unexpected policy script cleanup response/,
+        );
+      }
+    });
+
+    it('propagates agent failures instead of returning zero', async () => {
+      const failure = new Error('Agent request failed');
+      sinon.stub(axios, 'post').rejects(failure);
+      await assert.rejects(
+        agent.cleanupFirewallPolicyScripts(new Date('2026-01-01T00:00:00Z')),
+        failure,
+      );
+    });
+  });
+
   describe('policy script history', () => {
     it('returns the backup reported by a coordinated installation', async () => {
       sinon

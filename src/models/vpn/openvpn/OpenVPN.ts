@@ -533,7 +533,7 @@ export class OpenVPN extends Model {
     });
   }
 
-  public static async dumpCfg(dbCon, fwcloud, openvpn): Promise<unknown> {
+  public static async dumpCfg(dbCon, fwcloud, openvpn, blocked?: boolean): Promise<unknown> {
     const vpnMeta = await new Promise<any>((resolve, reject) => {
       // First obtain the CN of the certificate.
       const sql = `select CRT.cn, CRT.ca, CRT.type, FW.name as fw_name, CL.name as cl_name, VPN.tfa_enabled,
@@ -570,10 +570,14 @@ export class OpenVPN extends Model {
     des += `# OpenVPN Server: ${vpnMeta.srv_config1 ? vpnMeta.srv_config1 : vpnMeta.srv_config2}\n`;
     des += `# Type: ${vpnMeta.srv_config1 ? 'Server' : 'Client'}\n\n`;
 
-    const options = await this.getOrderedConfigOptions(dbCon, openvpn);
+    const savedOptions = await this.getOrderedConfigOptions(dbCon, openvpn);
+    const options =
+      blocked === undefined
+        ? savedOptions
+        : savedOptions.filter((option) => option.name !== 'disable');
     // Generate the OpenVPN config file.
     let ovpn_cfg = des;
-    let ovpn_ccd = '';
+    let ovpn_ccd = blocked ? 'disable\n' : '';
 
     let hasAuthUserPass = false;
     const serverDevice = vpnMeta.type === 2 ? getOpenVPNServerDevice(options) : null;

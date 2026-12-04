@@ -375,6 +375,7 @@ export abstract class Communication<ConnectionData> {
     backup: PolicyInstallationBackup,
     eventEmitter?: EventEmitter,
   ): Promise<void>;
+  abstract cleanupFirewallPolicyScripts(cutoff: Date): Promise<number>;
   abstract getFirewallPolicyScriptHistory(): Promise<PolicyScriptHistoryEntry[]>;
   abstract getFirewallPolicyScriptContent(file: string): Promise<PolicyScriptContent>;
   abstract compareFirewallPolicyScripts(

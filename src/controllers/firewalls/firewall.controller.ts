@@ -30,7 +30,7 @@ import { Request as ExpressRequest } from 'express';
 import { ResponseBuilder } from '../../fonaments/http/response-builder';
 import { FirewallService, SSHConfig } from '../../models/firewall/firewall.service';
 import { FirewallPolicy } from '../../policies/firewall.policy';
-import { Channel } from '../../sockets/channels/channel';
+import { Channel, PolicyProgress } from '../../sockets/channels/channel';
 import { ProgressPayload } from '../../sockets/messages/socket-message';
 import { Validate, ValidateQuery } from '../../decorators/validate.decorator';
 import { FirewallControllerCompileDto } from './dtos/compile.dto';
@@ -57,6 +57,7 @@ import {
 import { Communication, FwcAgentInfo } from '../../communications/communication';
 import { SSHCommunication } from '../../communications/ssh.communication';
 import { AgentCommunication } from '../../communications/agent.communication';
+import { PolicyScriptRetentionService } from '../../models/firewall/policy-script-retention.service';
 import { PgpHelper } from '../../utils/pgp';
 import { PluginDto } from './dtos/plugin.dto';
 import {
@@ -213,6 +214,55 @@ export class FirewallController extends Controller {
     channel.emit('message', new ProgressPayload('end', false, 'Installing firewall'));
 
     return ResponseBuilder.buildResponse().status(201).body(firewall);
+  }
+
+  @Validate(PolicyScriptCredentialsDto)
+  @OperationId('cleanupFirewallPolicyScripts')
+  @Post('{firewall}/policyScripts/cleanup')
+  @Security({ sessionCookie: [], confirmToken: [] })
+  @Example<
+    FirewallApiEnvelopeResponse<{
+      firewallId: number;
+      status: string;
+      deleted_count: number | null;
+    }>
+  >({
+    status: 200,
+    response: 'OK',
+    message: '',
+    data: { firewallId: 1, status: 'completed', deleted_count: 2 },
+  })
+  async cleanupPolicyScripts(
+    @Request() request: ExpressRequest,
+    @Body() requestBody: PolicyScriptCredentialsDto,
+    @Path() fwcloud: number,
+    @Path('firewall') firewallId: number,
+  ): Promise<ResponseBuilder> {
+    const firewall = await this.getPolicyScriptFirewall(
+      Number(request.params.fwcloud),
+      Number(request.params.firewall),
+    );
+    (await FirewallPolicy.install(firewall, request.session.user)).authorize();
+    const communication = await this.getPolicyScriptCommunication(firewall, request);
+    const service = await this._app.getService<PolicyScriptRetentionService>(
+      PolicyScriptRetentionService.name,
+    );
+    const progress = new PolicyProgress(
+      await Channel.fromRequest(request),
+      request.query.operation_id,
+    );
+    let completed = false;
+    try {
+      const results = await service.cleanup(
+        [{ firewallId: firewall.id, firewallName: firewall.name, communication }],
+        progress,
+        false,
+      );
+      completed = true;
+      return ResponseBuilder.buildResponse().status(200).body(results[0]);
+    } finally {
+      progress.finish(completed);
+    }
   }
 
   @Validate()
