@@ -388,7 +388,7 @@ fi`)}`;
           eventEmitter.emit(
             'message',
             new ProgressErrorPayload(
-              `Firewall policy ${failedAction} failed. Restoring previous firewall script.`,
+              `Firewall policy ${failedAction} failed. Restoring previous firewall script`,
             ),
           );
           await new Promise<void>((resolve) => setTimeout(resolve, 1000));
@@ -409,7 +409,7 @@ fi`)}`;
           );
           eventEmitter.emit(
             'message',
-            new ProgressInfoPayload('Restoring previous firewall policy.'),
+            new ProgressInfoPayload('Restoring previous firewall policy'),
           );
           await this.policyPhase('restore_start', eventEmitter, (phaseEvents) =>
             sshTools.runCommand(
@@ -418,7 +418,7 @@ fi`)}`;
               phaseEvents,
             ),
           );
-          eventEmitter.emit('message', new ProgressInfoPayload('Previous policy restored.'));
+          eventEmitter.emit('message', new ProgressInfoPayload('Previous policy restored'));
         } catch (recoveryError) {
           throw new PolicyInstallationError(
             `Firewall policy installation failed and the previous policy could not be restored: ${recoveryError.message}`,
@@ -468,7 +468,7 @@ fi`)}`;
         ),
       false,
     );
-    eventEmitter.emit('message', new ProgressInfoPayload('Restoring previous firewall policy.'));
+    eventEmitter.emit('message', new ProgressInfoPayload('Restoring previous firewall policy'));
     await this.policyPhase('restore_start', eventEmitter, (phaseEvents) =>
       sshTools.runCommand(
         this.connectionData,
@@ -476,7 +476,7 @@ fi`)}`;
         phaseEvents,
       ),
     );
-    eventEmitter.emit('message', new ProgressInfoPayload('Previous policy restored.'));
+    eventEmitter.emit('message', new ProgressInfoPayload('Previous policy restored'));
   }
 
   async cleanupFirewallPolicyScripts(cutoff: Date): Promise<number> {
