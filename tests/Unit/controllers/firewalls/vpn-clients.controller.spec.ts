@@ -5,8 +5,7 @@ import db from '../../../../src/database/database-manager';
 import { VPNClientsController } from '../../../../src/controllers/firewalls/vpn-clients.controller';
 import { ResponseBuilder } from '../../../../src/fonaments/http/response-builder';
 
-const csvHeader =
-  '\uFEFF"ID","CN","IP","2FA","Enabled","Created At","Modified At","Last Access At"\r\n';
+const csvHeader = '\uFEFFID,CN,IP,2FA,Enabled,Created,Modified,Last Access\r\n';
 const createdAt = '2024-01-01T10:00:00.000Z';
 const modifiedAt = '2024-02-02T11:00:00.123Z';
 const lastAccessAt = '2024-03-03T12:00:00.000Z';
@@ -132,8 +131,8 @@ describe('VPN client list and download', () => {
       assert.equal(
         response.downloadContent.firstCall.args[0],
         csvHeader +
-          `"11","Oficina[Lab]-01","10.0.0.2","${active2FA}","Yes","2024-01-01 10:00:00","2024-02-02 11:00:00","${csvLastAccess}"\r\n` +
-          `"12","Invitado","","${blocked2FA}","No","2024-04-04 13:00:00","2024-05-05 14:00:00",""\r\n`,
+          `11,Oficina[Lab]-01,10.0.0.2,${active2FA},Yes,2024-01-01 10:00:00,2024-02-02 11:00:00,${csvLastAccess}\r\n` +
+          `12,Invitado,,${blocked2FA},No,2024-04-04 13:00:00,2024-05-05 14:00:00,\r\n`,
       );
     });
   }
