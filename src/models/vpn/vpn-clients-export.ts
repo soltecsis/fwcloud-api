@@ -14,11 +14,19 @@ export interface VPNClient {
   lastAccessAt: string | null;
 }
 
-export function vpnClientsToCSV(clients: VPNClient[]): string {
+const csvColumnLabels = {
+  en: ['Enabled', 'Created', 'Modified', 'Last Access'],
+  es: ['Habilitado', 'Creado', 'Modificado', 'Último acceso'],
+};
+
+export function vpnClientsToCSV(
+  clients: VPNClient[],
+  language: keyof typeof csvColumnLabels = 'en',
+): string {
   const escapeCell = (value: string): string => {
     // Keep user-defined names from being interpreted as spreadsheet formulas.
     const text = /^[\s]*[=+@-]/.test(value) ? `'${value}` : value;
-    return `"${text.replace(/"/g, '""')}"`;
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
   };
   const formatFlag = (value: boolean | null): string => {
     if (value === null) return '';
@@ -27,7 +35,7 @@ export function vpnClientsToCSV(clients: VPNClient[]): string {
   const formatDate = (value: string | null): string =>
     value?.replace('T', ' ').replace(/\.\d{3}Z$/, '') ?? '';
   const rows = [
-    ['ID', 'CN', 'IP', '2FA', 'Enabled', 'Created At', 'Modified At', 'Last Access At'],
+    ['ID', 'CN', 'IP', '2FA', ...csvColumnLabels[language]],
     ...clients.map((client) => [
       String(client.id),
       client.cn,
