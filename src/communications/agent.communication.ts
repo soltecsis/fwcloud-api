@@ -31,6 +31,7 @@ import {
   PluginInstallOptions,
   PolicyInstallationBackup,
   PolicyInstallationError,
+  PolicyScriptCleanupUnavailableError,
   PolicyScriptComparison,
   PolicyScriptContent,
   PolicyScriptHistoryEntry,
@@ -409,6 +410,9 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
       }
       return response.data.deleted_count;
     } catch (error) {
+      if (axios.isAxiosError(error) && error.response?.status === 404) {
+        throw new PolicyScriptCleanupUnavailableError(error);
+      }
       this.handleRequestException(error);
     }
   }

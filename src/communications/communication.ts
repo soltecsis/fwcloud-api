@@ -36,6 +36,14 @@ export type PolicyInstallationBackup = {
 
 export type PolicyRecoveryStatus = 'restored' | 'failed' | 'unavailable' | 'unknown';
 
+export class PolicyScriptCleanupUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super('Agent policy script cleanup endpoint returned 404');
+    this.name = 'PolicyScriptCleanupUnavailableError';
+    Object.assign(this, { cause });
+  }
+}
+
 export class PolicyInstallationError extends Error {
   constructor(
     message: string,

@@ -4,7 +4,10 @@ import { Service } from '../../fonaments/services/service';
 import { EventEmitter } from 'events';
 import moment from 'moment';
 import { E_ALREADY_LOCKED, Mutex, tryAcquire } from 'async-mutex';
-import { Communication } from '../../communications/communication';
+import {
+  Communication,
+  PolicyScriptCleanupUnavailableError,
+} from '../../communications/communication';
 import { HttpException } from '../../fonaments/exceptions/http/http-exception';
 import { ProgressInfoPayload, ProgressWarningPayload } from '../../sockets/messages/socket-message';
 
@@ -113,7 +116,13 @@ export class PolicyScriptRetentionService extends Service {
               status: connectionFailure ? 'connection_failed' : 'failed',
               deleted_count: null,
             });
-            if (connectionFailure)
+            if (error instanceof PolicyScriptCleanupUnavailableError)
+              send(
+                new ProgressWarningPayload(
+                  `Policy script cleanup may not be available in the agent version on '${node.firewallName}'`,
+                ),
+              );
+            else if (connectionFailure)
               send(
                 new ProgressWarningPayload(
                   `Could not connect to '${node.firewallName}' for policy script cleanup`,

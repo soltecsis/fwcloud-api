@@ -27,7 +27,10 @@ import {
 } from '../../../src/communications/agent.communication';
 import axios from 'axios';
 import sinon from 'sinon';
-import { CCDHash } from '../../../src/communications/communication';
+import {
+  CCDHash,
+  PolicyScriptCleanupUnavailableError,
+} from '../../../src/communications/communication';
 import { expect } from '../../mocha/global-setup';
 import * as https from 'https';
 import { strict as assert } from 'node:assert';
@@ -307,6 +310,24 @@ describe(AgentCommunication.name, () => {
   });
 
   describe('policy script cleanup', () => {
+    it('identifies only an HTTP 404 as an unavailable cleanup endpoint', async () => {
+      const post = sinon.stub(axios, 'post');
+      const notFound = { isAxiosError: true, response: { status: 404, data: '' } };
+      post.rejects(notFound);
+      await assert.rejects(
+        agent.cleanupFirewallPolicyScripts(new Date('2026-01-01T00:00:00Z')),
+        PolicyScriptCleanupUnavailableError,
+      );
+      const forbidden = {
+        isAxiosError: true,
+        response: { status: 403, data: { message: 'Invalid API key' } },
+      };
+      post.rejects(forbidden);
+      await assert.rejects(
+        agent.cleanupFirewallPolicyScripts(new Date('2026-01-01T00:00:00Z')),
+        (error) => !(error instanceof PolicyScriptCleanupUnavailableError),
+      );
+    });
     it('sends the cutoff in UTC with second precision and returns the deleted count', async () => {
       agent = new AgentCommunication({
         protocol: 'http',
