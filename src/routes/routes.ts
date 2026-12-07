@@ -310,6 +310,9 @@ export class Routes extends RouteCollection {
                 router
                   .post('/diff', FirewallController, 'comparePolicyScripts')
                   .name('fwclouds.firewalls.policyScripts.diff');
+                router
+                  .post('/current/diff', FirewallController, 'compareCurrentPolicyScript')
+                  .name('fwclouds.firewalls.policyScripts.current.diff');
               });
 
               router.prefix('/policyRules', (router: RouterParser) => {
