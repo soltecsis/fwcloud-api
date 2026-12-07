@@ -586,24 +586,23 @@ describe(SSHCommunication.name, () => {
 
     it('compares the current policy and cleans the temporary upload', async () => {
       runCommand.onCall(0).resolves('__FWCLOUD_ACTIVE_POLICY__=/etc/fwcloud/fwcloud.sh\n');
-      runCommand.onCall(1).resolves('');
-      runCommand.onCall(2).resolves('difference');
-      runCommand.onCall(3).resolves('');
-      runCommand.onCall(4).resolves('');
-      const upload = sinon.stub(sshTools, 'uploadFile').resolves('uploaded');
+      runCommand.onCall(1).resolves('difference');
+      runCommand.onCall(2).resolves('');
+      const upload = sinon.stub(sshTools, 'uploadFileWithCommand').resolves();
       expect(await ssh.compareCurrentFirewallPolicy(__filename)).to.deep.equal({
         status: 'compared',
         diff: 'difference',
         cleanupError: null,
       });
       expect(upload.calledOnce).to.be.true;
-      expect(runCommand.getCall(2).args[1]).to.contain('diff');
-      expect(runCommand.getCall(4).args[1]).to.contain('fwcloud-not-installed.sh');
+      expect(upload.firstCall.args[2]).to.contain("cat > '/etc/fwcloud/fwcloud-not-installed.sh'");
+      expect(runCommand.getCall(1).args[1]).to.contain('diff');
+      expect(runCommand.getCall(2).args[1]).to.contain('fwcloud-not-installed.sh');
     });
 
     it('does not upload when no installed script exists', async () => {
       runCommand.resolves('');
-      const upload = sinon.stub(sshTools, 'uploadFile');
+      const upload = sinon.stub(sshTools, 'uploadFileWithCommand');
       expect(await ssh.compareCurrentFirewallPolicy(__filename)).to.deep.equal({
         status: 'installed_script_missing',
       });
@@ -612,9 +611,8 @@ describe(SSHCommunication.name, () => {
 
     it('reports both upload and temporary cleanup failures', async () => {
       runCommand.onCall(0).resolves('__FWCLOUD_ACTIVE_POLICY__=/etc/fwcloud/fwcloud.sh\n');
-      runCommand.onCall(1).resolves('');
-      runCommand.onCall(2).rejects(new Error('cleanup failed'));
-      sinon.stub(sshTools, 'uploadFile').rejects(new Error('upload failed'));
+      runCommand.onCall(1).rejects(new Error('cleanup failed'));
+      sinon.stub(sshTools, 'uploadFileWithCommand').rejects(new Error('upload failed'));
       expect(await ssh.compareCurrentFirewallPolicy(__filename)).to.deep.equal({
         status: 'failed',
         error: 'upload failed',

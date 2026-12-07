@@ -651,9 +651,8 @@ exit "$status"
   async compareCurrentFirewallPolicy(sourcePath: string): Promise<CurrentPolicyComparison> {
     const scriptName: string = config.get('policy').script_name;
     const sudo = this.connectionData.username === 'root' ? '' : 'sudo';
-    const staging = `.fwcloud-policy-${uuidv4()}.tmp`;
     let temporaryPath: string;
-    let stagingAttempted = false;
+    let uploadAttempted = false;
     let result: CurrentPolicyComparison;
     const cleanupErrors: string[] = [];
     try {
@@ -688,11 +687,10 @@ exit "$status"
       if (!installed) return { status: 'installed_script_missing' };
       if (!candidates.includes(installed)) throw new Error('Invalid installed policy script path');
       temporaryPath = path.posix.join(path.posix.dirname(installed), TEMPORARY_POLICY_SCRIPT_NAME);
-      stagingAttempted = true;
-      await sshTools.uploadFile(this.connectionData, sourcePath, staging);
+      uploadAttempted = true;
       const directoryChecks = `d=${shellQuote(path.posix.dirname(temporaryPath))}; while [ "$d" != / ]; do [ ! -L "$d" ] || exit 1; d="$(dirname "$d")"; done`;
-      const move = `${directoryChecks}; [ ! -L ${shellQuote(temporaryPath)} ] && { [ ! -e ${shellQuote(temporaryPath)} ] || [ -f ${shellQuote(temporaryPath)} ]; } && mv -f -- ${shellQuote(staging)} ${shellQuote(temporaryPath)} && chmod 600 ${shellQuote(temporaryPath)}`;
-      await sshTools.runCommand(this.connectionData, `${sudo} sh -c ${shellQuote(move)}`);
+      const upload = `${directoryChecks}; [ ! -L ${shellQuote(temporaryPath)} ] && { [ ! -e ${shellQuote(temporaryPath)} ] || [ -f ${shellQuote(temporaryPath)} ]; } && rm -f -- ${shellQuote(temporaryPath)} && umask 077 && set -C && cat > ${shellQuote(temporaryPath)}`;
+      await sshTools.uploadFileWithCommand(this.connectionData, sourcePath, upload, !!sudo);
       const comparison = await this.compareFirewallPolicyScripts(installed, temporaryPath);
       result = { status: 'compared', diff: comparison.diff, cleanupError: null };
     } catch (error) {
@@ -702,12 +700,7 @@ exit "$status"
         cleanupError: null,
       };
     } finally {
-      if (stagingAttempted) {
-        try {
-          await sshTools.runCommand(this.connectionData, `rm -f -- ${shellQuote(staging)}`);
-        } catch (error) {
-          cleanupErrors.push(error instanceof Error ? error.message : String(error));
-        }
+      if (uploadAttempted) {
         if (temporaryPath) {
           try {
             const directoryChecks = `d=${shellQuote(path.posix.dirname(temporaryPath))}; while [ "$d" != / ]; do [ ! -L "$d" ] || exit 1; d="$(dirname "$d")"; done`;
