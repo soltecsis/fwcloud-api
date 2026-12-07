@@ -36,6 +36,7 @@ import sshTools from '../utils/ssh';
 import {
   CCDHash,
   Communication,
+  CurrentPolicyComparison,
   FwcAgentInfo,
   OpenVPNHistoryRecord,
   OpenVPNStatusSamplingAgentState,
@@ -45,6 +46,7 @@ import {
   PolicyScriptComparison,
   PolicyScriptContent,
   PolicyScriptHistoryEntry,
+  TEMPORARY_POLICY_SCRIPT_NAME,
 } from './communication';
 const config = require('../config/config');
 const fwcError = require('../utils/error_table');
@@ -585,12 +587,24 @@ print_policy_script() {
       }
 
       const sudo = this.connectionData.username === 'root' ? '' : 'sudo';
-      const scriptPath1 = this.getValidPolicyScriptPath(file1);
-      const scriptPath2 = this.getValidPolicyScriptPath(file2);
+      const scriptPath1 = this.getValidPolicyScriptPath(file1, true);
+      const scriptPath2 = this.getValidPolicyScriptPath(file2, true);
+      const validateFile = (file: string): string =>
+        path.posix.basename(file) === TEMPORARY_POLICY_SCRIPT_NAME
+          ? `safe_policy_file ${shellQuote(file)}`
+          : `has_policy_script_dates ${shellQuote(file)}`;
       const comparisonCommand = `
 ${validatePolicyScriptDates}
-has_policy_script_dates ${shellQuote(scriptPath1)} || exit 1
-has_policy_script_dates ${shellQuote(scriptPath2)} || exit 1
+safe_policy_file() {
+  [ ! -L "$1" ] && [ -f "$1" ] || return 1
+  policy_dir="$(dirname "$1")"
+  while [ "$policy_dir" != / ]; do
+    [ ! -L "$policy_dir" ] || return 1
+    policy_dir="$(dirname "$policy_dir")"
+  done
+}
+${validateFile(scriptPath1)} || exit 1
+${validateFile(scriptPath2)} || exit 1
 if diff ${shellQuote(scriptPath1)} ${shellQuote(scriptPath2)}; then
   exit 0
 else
@@ -615,18 +629,97 @@ exit "$status"
     return ['/etc/fwcloud', '/config/scripts/post-config.d'];
   }
 
-  private getValidPolicyScriptPath(file: string): string {
+  private getValidPolicyScriptPath(file: string, allowTemporary = false): string {
     const scriptName = config.get('policy').script_name;
     const directory = path.posix.dirname(file);
     const filename = path.posix.basename(file);
     const isExpectedDirectory = this.getPolicyScriptInstallationDirectories().includes(directory);
     const isActiveScript = filename === scriptName;
 
-    if (!isExpectedDirectory || (!isActiveScript && !policyScriptBackupName.test(filename))) {
+    if (
+      !isExpectedDirectory ||
+      (!isActiveScript &&
+        !policyScriptBackupName.test(filename) &&
+        !(allowTemporary && filename === TEMPORARY_POLICY_SCRIPT_NAME))
+    ) {
       throw new Error('Invalid policy script path');
     }
 
     return file;
+  }
+
+  async compareCurrentFirewallPolicy(sourcePath: string): Promise<CurrentPolicyComparison> {
+    const scriptName: string = config.get('policy').script_name;
+    const sudo = this.connectionData.username === 'root' ? '' : 'sudo';
+    const staging = `.fwcloud-policy-${uuidv4()}.tmp`;
+    let temporaryPath: string;
+    let stagingAttempted = false;
+    let result: CurrentPolicyComparison;
+    const cleanupErrors: string[] = [];
+    try {
+      if (!app().config.get('firewall_communication.ssh_enable')) {
+        throw fwcError.SSH_COMMUNICATION_DISABLE;
+      }
+      if (
+        scriptName === TEMPORARY_POLICY_SCRIPT_NAME ||
+        path.posix.basename(scriptName) !== scriptName
+      ) {
+        throw new Error('Invalid installed policy script name');
+      }
+      const candidates = this.getPolicyScriptInstallationDirectories().map((directory) =>
+        path.posix.join(directory, scriptName),
+      );
+      const marker = '__FWCLOUD_ACTIVE_POLICY__=';
+      const check =
+        candidates
+          .map(
+            (file) =>
+              `[ -f ${shellQuote(file)} ] && { printf '${marker}%s\\n' ${shellQuote(file)}; exit 0; }`,
+          )
+          .join('\n') + '\nexit 0';
+      const output = await sshTools.runCommand(
+        this.connectionData,
+        `${sudo} sh -c ${shellQuote(check)}`,
+      );
+      const installed = output
+        .split(/\r?\n/)
+        .find((line) => line.startsWith(marker))
+        ?.slice(marker.length);
+      if (!installed) return { status: 'installed_script_missing' };
+      if (!candidates.includes(installed)) throw new Error('Invalid installed policy script path');
+      temporaryPath = path.posix.join(path.posix.dirname(installed), TEMPORARY_POLICY_SCRIPT_NAME);
+      stagingAttempted = true;
+      await sshTools.uploadFile(this.connectionData, sourcePath, staging);
+      const directoryChecks = `d=${shellQuote(path.posix.dirname(temporaryPath))}; while [ "$d" != / ]; do [ ! -L "$d" ] || exit 1; d="$(dirname "$d")"; done`;
+      const move = `${directoryChecks}; [ ! -L ${shellQuote(temporaryPath)} ] && { [ ! -e ${shellQuote(temporaryPath)} ] || [ -f ${shellQuote(temporaryPath)} ]; } && mv -f -- ${shellQuote(staging)} ${shellQuote(temporaryPath)} && chmod 600 ${shellQuote(temporaryPath)}`;
+      await sshTools.runCommand(this.connectionData, `${sudo} sh -c ${shellQuote(move)}`);
+      const comparison = await this.compareFirewallPolicyScripts(installed, temporaryPath);
+      result = { status: 'compared', diff: comparison.diff, cleanupError: null };
+    } catch (error) {
+      result = {
+        status: 'failed',
+        error: error instanceof Error ? error.message : String(error),
+        cleanupError: null,
+      };
+    } finally {
+      if (stagingAttempted) {
+        try {
+          await sshTools.runCommand(this.connectionData, `rm -f -- ${shellQuote(staging)}`);
+        } catch (error) {
+          cleanupErrors.push(error instanceof Error ? error.message : String(error));
+        }
+        if (temporaryPath) {
+          try {
+            const directoryChecks = `d=${shellQuote(path.posix.dirname(temporaryPath))}; while [ "$d" != / ]; do [ ! -L "$d" ] || exit 1; d="$(dirname "$d")"; done`;
+            const remove = `${directoryChecks}; [ ! -L ${shellQuote(temporaryPath)} ] && { [ ! -e ${shellQuote(temporaryPath)} ] || [ -f ${shellQuote(temporaryPath)} ]; } && rm -f -- ${shellQuote(temporaryPath)}`;
+            await sshTools.runCommand(this.connectionData, `${sudo} sh -c ${shellQuote(remove)}`);
+          } catch (error) {
+            cleanupErrors.push(error instanceof Error ? error.message : String(error));
+          }
+        }
+      }
+    }
+    return { ...result, cleanupError: cleanupErrors.join('; ') || null };
   }
 
   async installOpenVPNServerConfigs(
