@@ -24,8 +24,7 @@ const modifiedAt = new Date('2024-02-02T11:00:00Z');
 const lastAccessAt = new Date('2024-03-03T12:00:00Z');
 const vpnDates = { createdAt, modifiedAt };
 const clientDates = { createdAt: createdAt.toISOString(), modifiedAt: modifiedAt.toISOString() };
-const csvHeader =
-  '\uFEFF"ID","CN","IP","2FA","Enabled","Created At","Modified At","Last Access At"\r\n';
+const csvHeader = '\uFEFFID,CN,IP,2FA,Enabled,Created,Modified,Last Access\r\n';
 
 describe('VPN client list', () => {
   for (const protocol of ['openvpn', 'wireguard', 'ipsec'] as VPNProtocol[]) {
@@ -179,15 +178,12 @@ describe('VPN client CSV formatting', () => {
     assert.equal(
       vpnClientsToCSV([client]),
       csvHeader +
-        '"11","José, ""Oficina""\nNorte","10.0.0.2, fd00::2","","Yes","2024-01-01 10:00:00","2024-02-02 11:00:00",""\r\n',
+        '11,"José, ""Oficina""\nNorte","10.0.0.2, fd00::2",,Yes,2024-01-01 10:00:00,2024-02-02 11:00:00,\r\n',
     );
   });
 
   it('exports spreadsheet formula-like names as text', () => {
     const csv = vpnClientsToCSV([{ ...client, cn: '=1+1', addresses: [] }]);
-    assert.equal(
-      csv,
-      csvHeader + '"11","\'=1+1","","","Yes","2024-01-01 10:00:00","2024-02-02 11:00:00",""\r\n',
-    );
+    assert.equal(csv, csvHeader + "11,'=1+1,,,Yes,2024-01-01 10:00:00,2024-02-02 11:00:00,\r\n");
   });
 });

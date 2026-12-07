@@ -21,6 +21,7 @@
 */
 
 import { EventEmitter } from 'events';
+import { PolicyScriptCleanupUnavailableError } from '../../../../src/communications/communication';
 import sinon from 'sinon';
 import { expect, testSuite } from '../../../mocha/global-setup';
 import { HttpException } from '../../../../src/fonaments/exceptions/http/http-exception';
@@ -124,6 +125,45 @@ describe('Policy script retention cleanup', () => {
         .filter((message) => message.type === 'warning')
         .map((message) => message.firewall_id),
     ).to.deep.equal([2]);
+  });
+
+  it('warns about unavailable agent cleanup for individual and mixed cluster requests', async () => {
+    for (const cluster of [false, true]) {
+      const events = new EventEmitter();
+      const messages: any[] = [];
+      events.on('message', (message) => messages.push(message));
+      const nodes = [
+        {
+          firewallId: 1,
+          firewallName: 'old-agent',
+          communication: {
+            cleanupFirewallPolicyScripts: sinon
+              .stub()
+              .rejects(new PolicyScriptCleanupUnavailableError(new Error('404'))),
+          } as any,
+        },
+        ...(cluster
+          ? [
+              {
+                firewallId: 2,
+                firewallName: 'current-agent',
+                communication: { cleanupFirewallPolicyScripts: sinon.stub().resolves(2) } as any,
+              },
+            ]
+          : []),
+      ];
+      const result = await service.cleanup(nodes, events, cluster);
+      expect(result[0]).to.deep.equal({ firewallId: 1, status: 'failed', deleted_count: null });
+      if (cluster)
+        expect(result[1]).to.deep.equal({ firewallId: 2, status: 'completed', deleted_count: 2 });
+      expect(
+        messages
+          .filter((message) => message.type === 'warning')
+          .map(({ message, firewall_id }) => [message, firewall_id]),
+      ).to.deep.equal([
+        ["Policy script cleanup may not be available in the agent version on 'old-agent'", 1],
+      ]);
+    }
   });
 
   it('reports an agent timeout as a connection warning', async () => {

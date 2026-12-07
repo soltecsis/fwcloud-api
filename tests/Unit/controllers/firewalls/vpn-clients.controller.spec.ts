@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import sinon from 'sinon';
-import { Request } from 'express';
+import express, { Request } from 'express';
 import db from '../../../../src/database/database-manager';
 import { VPNClientsController } from '../../../../src/controllers/firewalls/vpn-clients.controller';
 import { ResponseBuilder } from '../../../../src/fonaments/http/response-builder';
 
-const csvHeader =
-  '\uFEFF"ID","CN","IP","2FA","Enabled","Created At","Modified At","Last Access At"\r\n';
+const csvHeader = '\uFEFFID,CN,IP,2FA,Enabled,Created,Modified,Last Access\r\n';
 const createdAt = '2024-01-01T10:00:00.000Z';
 const modifiedAt = '2024-02-02T11:00:00.123Z';
 const lastAccessAt = '2024-03-03T12:00:00.000Z';
@@ -44,11 +43,12 @@ describe('VPN client list and download', () => {
     return { query, response, controller: new VPNClientsController(null) };
   }
 
-  function request(protocol = 'openvpn', server = '10'): Request {
-    return {
+  function request(protocol = 'openvpn', server = '10', acceptLanguage?: string): Request {
+    return Object.assign(Object.create(express.request), {
+      headers: { 'accept-language': acceptLanguage },
       params: { fwcloud: '1', firewall: '2', [protocol]: server },
       session: { user: { id: 5 } },
-    } as unknown as Request;
+    });
   }
 
   it('denies users outside the FWCloud before reading VPN data', async () => {
@@ -132,8 +132,8 @@ describe('VPN client list and download', () => {
       assert.equal(
         response.downloadContent.firstCall.args[0],
         csvHeader +
-          `"11","Oficina[Lab]-01","10.0.0.2","${active2FA}","Yes","2024-01-01 10:00:00","2024-02-02 11:00:00","${csvLastAccess}"\r\n` +
-          `"12","Invitado","","${blocked2FA}","No","2024-04-04 13:00:00","2024-05-05 14:00:00",""\r\n`,
+          `11,Oficina[Lab]-01,10.0.0.2,${active2FA},Yes,2024-01-01 10:00:00,2024-02-02 11:00:00,${csvLastAccess}\r\n` +
+          `12,Invitado,,${blocked2FA},No,2024-04-04 13:00:00,2024-05-05 14:00:00,\r\n`,
       );
     });
   }
@@ -142,6 +142,18 @@ describe('VPN client list and download', () => {
     const { controller, response } = setup(1, []);
     await controller.download(request());
     sinon.assert.calledOnce(response.downloadContent);
+  });
+
+  it('uses the preferred supported language for CSV column labels', async () => {
+    const { controller, response } = setup(0, [{ id: 1 }]);
+    await controller.download(request('openvpn', '10', 'en;q=0.5, es-ES'));
+    assert.equal(
+      response.downloadContent.firstCall.args[0],
+      '\uFEFFID,CN,IP,2FA,Habilitado,Creado,Modificado,Último acceso\r\n',
+    );
+
+    await controller.download(request('openvpn', '10', 'fr'));
+    assert.equal(response.downloadContent.secondCall.args[0], csvHeader);
   });
 
   it('rejects malformed identifiers without querying', async () => {

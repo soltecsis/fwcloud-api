@@ -37,6 +37,21 @@ describe('policy operation progress', () => {
     assert.equal(messages[0].type, 'policy_operation_end');
   });
 
+  it('sends node state events with the operation identifier and ignores late events', () => {
+    const { messages, progress } = setup();
+    progress.emit('policy_node_state', { firewall_id: 7, action: 'recovery', state: 'started' });
+    progress.finish();
+    progress.emit('policy_node_state', { firewall_id: 7, action: 'recovery', state: 'finished' });
+    assert.deepEqual(messages[0], {
+      type: 'policy_node_state',
+      operation_id: operationId,
+      firewall_id: 7,
+      action: 'recovery',
+      state: 'started',
+    });
+    assert.equal(messages.length, 2);
+  });
+
   it('rejects an invalid correlation identifier', () => {
     assert.throws(() => setup('invalid'));
   });
