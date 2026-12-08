@@ -79,7 +79,7 @@
     "typeorm": "0.3.31",
     "uuid": "14.0.2",
     "winston": "3.19.0",
-    "ws": "8.21.3",
+    "ws": "8.23.0",
     "yargs": "18.1.0",
     "yauzl": "3.4.0"
   },
@@ -121,7 +121,7 @@
     "cross-spawn": "7.0.6",
     "serialize-javascript": "7.1.0",
     "ts-deepmerge": "8.0.0",
-    "ws": "8.21.3",
+    "ws": "8.23.0",
     "typeorm": {
       "uuid": "14.0.2"
     }
