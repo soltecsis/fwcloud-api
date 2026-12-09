@@ -28,17 +28,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Requests answered with a confirmation token challenge are now identified in audit logs and can be excluded from the list with `exclude_confirmation_token_requests=true`.
 - Audit log list and detail responses include the nullable `eventType`, `outcome` and `confirmationTokenChallenge` fields. Historical records keep these values as null.
 - Policy rule copy (`PUT /policy/rule/copy`) and move (`PUT /policy/rule/move`) accept an optional `idgroup` with the destination group. When it is omitted, rules join the group of `pasteOnRuleId` as before. `null` places them outside any group, immediately above or below a group when its first or last rule is the reference. The group must border the insertion point: unknown groups or groups of other firewalls return "Not found", and values that would split a group return "Not allowed".
-- Authorized users can download a CSV list of configured clients for an OpenVPN, WireGuard or IPSec server, with each client's name, configured IP addresses and group memberships, including groups inherited through IP objects or matching VPN prefixes.
+- Authorized users can list configured clients for an OpenVPN, WireGuard or IPSec server in JSON or download a CSV, including certificate common names, configured IP addresses and client status metadata.
+- Firewall policy script history, content and comparison are available through Agent and SSH, including compilation and installation dates.
+- The current compiled firewall policy can be compared with the installed policy through Agent or SSH without installing it. For clusters, the comparison uses the master compilation and the selected node's installed policy.
+- Policy script backup retention can be configured globally, with cleanup operations for firewalls and clusters through Agent and SSH.
+- Coordinated cluster policy installation supports per-node progress and recovery of previously installed policies when an installation fails.
+- Two-step login supports expiring authentication challenges for users with two-factor authentication enabled.
+- Audit logs can be searched by FWCloud, firewall or cluster name or ID.
+- Policy, routing, DHCP, HAProxy and Keepalived rules can be created outside rule groups.
 
 ### Changed
 - Route operation policies now control read-only access, confirmation token requirements and FWCloud locking independently. Permitted consultations do not acquire locks or require confirmation tokens, and tree queries no longer initialize missing data.
 - A new database migration adds the audit log category, outcome and confirmation token challenge columns, and backfills missing durations of historical records from their stored payloads.
+- Compiled policy scripts record local and UTC compilation and installation dates and use strict error handling.
+- Policy installation and recovery progress is synchronized with Agent and SSH output, including per-node cluster state transitions.
+- Runtime and development dependencies were updated, including security-related dependency updates.
 
 ### Fixed
 - FWCloud lock acquisition is now atomic, lock release only affects locks owned by the requesting session, and expiration checks preserve locks transferred or renewed concurrently.
 - Confirmation token checks are restored for routes without an explicit operation policy, preserving the existing exemptions for consultation and session endpoints.
 - Negative, non-numeric or out-of-range audit log durations are now ignored instead of being reported as zero.
 - Moving several policy rules keeps them together in policy order, also when moving them below a rule, and applies the move in a single transaction, so a failure leaves positions and group membership unchanged. Rules of another policy type than the destination rule are rejected, as for copies, and groups emptied by a move with offset 0 are removed, as with the other offsets.
+- Cluster policy installation supports agents using the legacy policy progress protocol and reports when coordinated recovery is unavailable.
+- Policy script cleanup reports connection failures and warns when the agent does not support cleanup.
+- OpenVPN server network validation is enforced when saving, generating and installing configurations, modifying related network objects, and activating the service.
+- OpenVPN and WireGuard systemd service instance names can contain dots.
+- Policy script failures are propagated, while routing table flush failures do not interrupt policy loading.
+- Easy-RSA failures and VPN client block state updates are handled correctly.
+- Creation audit logs are attributed to the FWCloud, firewall or cluster that was created.
+- Database backup and restore support MariaDB dump clients and suppress MySQL client warnings in console output.
 
 
 ## [2.5.7] - 2026-08-26

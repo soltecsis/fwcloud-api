@@ -165,6 +165,18 @@
         "type": "object",
         "additionalProperties": false
       },
+      "PolicyScriptCredentialsDto": {
+        "properties": {
+          "sshuser": {
+            "type": "string"
+          },
+          "sshpass": {
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
       "FirewallApiErrorEnvelopeResponse": {
         "properties": {
           "status": {
@@ -192,18 +204,6 @@
           "response",
           "message"
         ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "PolicyScriptCredentialsDto": {
-        "properties": {
-          "sshuser": {
-            "type": "string"
-          },
-          "sshpass": {
-            "type": "string"
-          }
-        },
         "type": "object",
         "additionalProperties": false
       },
@@ -427,1013 +427,6 @@
           "port",
           "plugin",
           "enable"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyLoginResponse": {
-        "properties": {
-          "user": {
-            "type": "number",
-            "format": "double"
-          },
-          "role": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "user",
-          "role"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyErrorResponse": {
-        "properties": {
-          "fwcErr": {
-            "type": "number",
-            "format": "double"
-          },
-          "msg": {
-            "type": "string"
-          }
-        },
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyLoginRequest": {
-        "properties": {
-          "customer": {
-            "type": "number",
-            "format": "double"
-          },
-          "username": {
-            "type": "string"
-          },
-          "password": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "customer",
-          "username",
-          "password"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyUserCreatedResponse": {
-        "properties": {
-          "user": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "user"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyUserUpsertRequest": {
-        "properties": {
-          "customer": {
-            "type": "number",
-            "format": "double"
-          },
-          "name": {
-            "type": "string"
-          },
-          "email": {
-            "type": "string"
-          },
-          "username": {
-            "type": "string"
-          },
-          "password": {
-            "type": "string"
-          },
-          "enabled": {
-            "type": "number",
-            "format": "double"
-          },
-          "role": {
-            "type": "number",
-            "enum": [
-              1,
-              2,
-              3
-            ],
-            "description": "1: Administrator, 2: Manager, 3: Read-only user."
-          },
-          "allowed_from": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "customer",
-          "name",
-          "email",
-          "username",
-          "password",
-          "enabled",
-          "role",
-          "allowed_from"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyChangePasswordRequest": {
-        "properties": {
-          "password": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "password"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyUserResponse": {
-        "properties": {
-          "id": {
-            "type": "number",
-            "format": "double"
-          },
-          "customer": {
-            "type": "number",
-            "format": "double"
-          },
-          "name": {
-            "type": "string"
-          },
-          "email": {
-            "type": "string"
-          },
-          "username": {
-            "type": "string"
-          },
-          "password": {
-            "type": "string"
-          },
-          "enabled": {
-            "type": "number",
-            "format": "double"
-          },
-          "role": {
-            "type": "number",
-            "format": "double"
-          },
-          "allowed_from": {
-            "type": "string"
-          },
-          "last_login": {
-            "type": "string",
-            "nullable": true
-          },
-          "confirmation_token": {
-            "type": "string",
-            "nullable": true
-          },
-          "created_at": {
-            "type": "string"
-          },
-          "updated_at": {
-            "type": "string"
-          },
-          "created_by": {
-            "type": "number",
-            "format": "double"
-          },
-          "updated_by": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "id",
-          "customer",
-          "name",
-          "email",
-          "username",
-          "password",
-          "enabled",
-          "role",
-          "allowed_from",
-          "last_login",
-          "confirmation_token",
-          "created_at",
-          "updated_at",
-          "created_by",
-          "updated_by"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyUserGetRequest": {
-        "properties": {
-          "customer": {
-            "type": "number",
-            "format": "double"
-          },
-          "user": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "customer",
-          "user"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyUserDeleteRequest": {
-        "properties": {
-          "customer": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "customer"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyRestrictionDetailsResponse": {
-        "properties": {
-          "response": {
-            "properties": {
-              "errorMsg": {
-                "type": "string"
-              },
-              "errorCode": {
-                "type": "string"
-              },
-              "respMsg": {
-                "type": "string"
-              },
-              "respCodeMsg": {
-                "type": "string"
-              },
-              "respCode": {
-                "type": "string"
-              },
-              "respStatus": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "errorMsg",
-              "errorCode",
-              "respMsg",
-              "respCodeMsg",
-              "respCode",
-              "respStatus"
-            ],
-            "type": "object"
-          },
-          "data": {
-            "$ref": "#/components/schemas/Record_string.unknown_"
-          }
-        },
-        "required": [
-          "response",
-          "data"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "Record_string.boolean_": {
-        "properties": {},
-        "additionalProperties": {
-          "type": "boolean"
-        },
-        "type": "object",
-        "description": "Construct a type with a set of properties K of type T"
-      },
-      "LegacyRestrictionDeniedResponse": {
-        "properties": {
-          "result": {
-            "type": "boolean"
-          },
-          "restrictions": {
-            "$ref": "#/components/schemas/Record_string.boolean_"
-          }
-        },
-        "required": [
-          "result",
-          "restrictions"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyUserRestrictedRequest": {
-        "properties": {
-          "customer": {
-            "type": "number",
-            "format": "double"
-          },
-          "user": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "customer",
-          "user"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyUserFwCloudAccessRequest": {
-        "properties": {
-          "user": {
-            "type": "number",
-            "format": "double"
-          },
-          "fwcloud": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "user",
-          "fwcloud"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyFwCloudAccessItem": {
-        "properties": {
-          "id": {
-            "type": "number",
-            "format": "double"
-          },
-          "name": {
-            "type": "string"
-          },
-          "created_at": {
-            "type": "string"
-          },
-          "updated_at": {
-            "type": "string"
-          },
-          "created_by": {
-            "type": "number",
-            "format": "double"
-          },
-          "updated_by": {
-            "type": "number",
-            "format": "double"
-          },
-          "locked_at": {
-            "type": "string",
-            "nullable": true
-          },
-          "locked_by": {
-            "type": "number",
-            "format": "double",
-            "nullable": true
-          },
-          "locked": {
-            "type": "number",
-            "format": "double"
-          },
-          "image": {
-            "type": "string"
-          },
-          "comment": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "created_at",
-          "updated_at",
-          "created_by",
-          "updated_by",
-          "locked_at",
-          "locked_by",
-          "locked",
-          "image",
-          "comment"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyUserFwCloudAccessListRequest": {
-        "properties": {
-          "user": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "user"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyFwcloudResponse": {
-        "properties": {
-          "id": {
-            "type": "number",
-            "format": "double"
-          },
-          "name": {
-            "type": "string"
-          },
-          "created_at": {
-            "type": "string"
-          },
-          "updated_at": {
-            "type": "string"
-          },
-          "created_by": {
-            "type": "number",
-            "format": "double"
-          },
-          "updated_by": {
-            "type": "number",
-            "format": "double"
-          },
-          "locked_at": {
-            "type": "string",
-            "nullable": true
-          },
-          "locked_by": {
-            "type": "number",
-            "format": "double",
-            "nullable": true
-          },
-          "locked": {
-            "type": "number",
-            "format": "double"
-          },
-          "image": {
-            "type": "string"
-          },
-          "comment": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "created_at",
-          "updated_at",
-          "created_by",
-          "updated_by",
-          "locked_at",
-          "locked_by",
-          "locked",
-          "image",
-          "comment"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyFwcloudErrorResponse": {
-        "properties": {
-          "fwcErr": {
-            "type": "number",
-            "format": "double"
-          },
-          "msg": {
-            "type": "string"
-          }
-        },
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyFwcloudRequest": {
-        "properties": {
-          "fwcloud": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "fwcloud"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyFwcloudLockInfo": {
-        "properties": {
-          "locked_by": {
-            "type": "number",
-            "format": "double"
-          },
-          "ip_user": {
-            "type": "string"
-          },
-          "ip_name": {
-            "type": "string"
-          },
-          "locked_at": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "locked_by",
-          "ip_user",
-          "ip_name",
-          "locked_at"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyFwcloudLockResponse": {
-        "properties": {
-          "result": {
-            "type": "boolean"
-          },
-          "message": {
-            "type": "string"
-          },
-          "info": {
-            "$ref": "#/components/schemas/LegacyFwcloudLockInfo"
-          }
-        },
-        "required": [
-          "result",
-          "message"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyFirewallInsertResponse": {
-        "properties": {
-          "insertId": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "insertId"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyFirewallErrorResponse": {
-        "properties": {
-          "fwcErr": {
-            "type": "number",
-            "format": "double"
-          },
-          "msg": {
-            "type": "string"
-          }
-        },
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyFirewallStoreRequest": {
-        "properties": {
-          "fwcloud": {
-            "type": "number",
-            "format": "double"
-          },
-          "name": {
-            "type": "string"
-          },
-          "save_user_pass": {
-            "type": "number",
-            "format": "double"
-          },
-          "install_port": {
-            "type": "number",
-            "format": "double"
-          },
-          "fwmaster": {
-            "type": "number",
-            "format": "double"
-          },
-          "options": {
-            "type": "number",
-            "format": "double"
-          },
-          "node_id": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "fwcloud",
-          "name",
-          "save_user_pass",
-          "install_port",
-          "fwmaster",
-          "options",
-          "node_id"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyFirewallUpdateRequest": {
-        "properties": {
-          "fwcloud": {
-            "type": "number",
-            "format": "double"
-          },
-          "firewall": {
-            "type": "number",
-            "format": "double"
-          },
-          "name": {
-            "type": "string"
-          },
-          "comment": {
-            "type": "string"
-          },
-          "save_user_pass": {
-            "type": "number",
-            "format": "double"
-          },
-          "install_port": {
-            "type": "number",
-            "format": "double"
-          },
-          "fwmaster": {
-            "type": "number",
-            "format": "double"
-          },
-          "options": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "fwcloud",
-          "firewall",
-          "name",
-          "comment",
-          "save_user_pass",
-          "install_port",
-          "fwmaster",
-          "options"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyFirewallResponse": {
-        "properties": {
-          "id": {
-            "type": "number",
-            "format": "double"
-          },
-          "cluster": {
-            "type": "number",
-            "format": "double",
-            "nullable": true
-          },
-          "fwcloud": {
-            "type": "number",
-            "format": "double"
-          },
-          "name": {
-            "type": "string"
-          },
-          "comment": {
-            "type": "string",
-            "nullable": true
-          },
-          "created_at": {
-            "type": "string"
-          },
-          "updated_at": {
-            "type": "string"
-          },
-          "compiled_at": {
-            "type": "string",
-            "nullable": true
-          },
-          "installed_at": {
-            "type": "string",
-            "nullable": true
-          },
-          "by_user": {
-            "type": "number",
-            "format": "double"
-          },
-          "status": {
-            "type": "number",
-            "format": "double"
-          },
-          "install_user": {
-            "type": "string"
-          },
-          "install_pass": {
-            "type": "string"
-          },
-          "save_user_pass": {
-            "type": "number",
-            "format": "double"
-          },
-          "install_interface": {
-            "type": "string",
-            "nullable": true
-          },
-          "install_ipobj": {
-            "type": "string",
-            "nullable": true
-          },
-          "fwmaster": {
-            "type": "number",
-            "format": "double"
-          },
-          "install_port": {
-            "type": "number",
-            "format": "double"
-          },
-          "options": {
-            "type": "number",
-            "format": "double"
-          },
-          "interface_name": {
-            "type": "string",
-            "nullable": true
-          },
-          "ip_name": {
-            "type": "string",
-            "nullable": true
-          },
-          "ip": {
-            "type": "string",
-            "nullable": true
-          },
-          "id_fwmaster": {
-            "type": "number",
-            "format": "double",
-            "nullable": true
-          }
-        },
-        "required": [
-          "id",
-          "cluster",
-          "fwcloud",
-          "name",
-          "comment",
-          "created_at",
-          "updated_at",
-          "compiled_at",
-          "installed_at",
-          "by_user",
-          "status",
-          "install_user",
-          "install_pass",
-          "save_user_pass",
-          "install_interface",
-          "install_ipobj",
-          "fwmaster",
-          "install_port",
-          "options",
-          "interface_name",
-          "ip_name",
-          "ip",
-          "id_fwmaster"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyFirewallGetRequest": {
-        "properties": {
-          "fwcloud": {
-            "type": "number",
-            "format": "double"
-          },
-          "firewall": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "fwcloud",
-          "firewall"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyFirewallCloudRequest": {
-        "properties": {
-          "fwcloud": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "fwcloud"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyFirewallClusterRequest": {
-        "properties": {
-          "fwcloud": {
-            "type": "number",
-            "format": "double"
-          },
-          "cluster": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "fwcloud",
-          "cluster"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyFirewallCloneRequest": {
-        "properties": {
-          "fwcloud": {
-            "type": "number",
-            "format": "double"
-          },
-          "firewall": {
-            "type": "number",
-            "format": "double"
-          },
-          "name": {
-            "type": "string"
-          },
-          "comment": {
-            "type": "string"
-          },
-          "node_id": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "fwcloud",
-          "firewall",
-          "name",
-          "comment",
-          "node_id"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyCustomerErrorResponse": {
-        "properties": {
-          "fwcErr": {
-            "type": "number",
-            "format": "double"
-          },
-          "msg": {
-            "type": "string"
-          }
-        },
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyCustomerUpsertRequest": {
-        "properties": {
-          "customer": {
-            "type": "number",
-            "format": "double"
-          },
-          "name": {
-            "type": "string"
-          },
-          "addr": {
-            "type": "string"
-          },
-          "phone": {
-            "type": "string"
-          },
-          "email": {
-            "type": "string"
-          },
-          "web": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "customer",
-          "name",
-          "addr",
-          "phone",
-          "email",
-          "web"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyCustomerResponse": {
-        "properties": {
-          "id": {
-            "type": "number",
-            "format": "double"
-          },
-          "name": {
-            "type": "string"
-          },
-          "addr": {
-            "type": "string"
-          },
-          "phone": {
-            "type": "string"
-          },
-          "email": {
-            "type": "string"
-          },
-          "web": {
-            "type": "string"
-          },
-          "created_at": {
-            "type": "string"
-          },
-          "updated_at": {
-            "type": "string"
-          },
-          "created_by": {
-            "type": "number",
-            "format": "double"
-          },
-          "updated_by": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "addr",
-          "phone",
-          "email",
-          "web",
-          "created_at",
-          "updated_at",
-          "created_by",
-          "updated_by"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyCustomerSummary": {
-        "properties": {
-          "id": {
-            "type": "number",
-            "format": "double"
-          },
-          "name": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "name"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyCustomerGetResponse": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/LegacyCustomerResponse"
-          },
-          {
-            "items": {
-              "$ref": "#/components/schemas/LegacyCustomerSummary"
-            },
-            "type": "array"
-          }
-        ]
-      },
-      "LegacyCustomerRequest": {
-        "properties": {
-          "customer": {
-            "type": "number",
-            "format": "double"
-          }
-        },
-        "required": [
-          "customer"
-        ],
-        "type": "object",
-        "additionalProperties": false
-      },
-      "LegacyCustomerRestrictionResponse": {
-        "properties": {
-          "result": {
-            "type": "boolean"
-          },
-          "restrictions": {
-            "$ref": "#/components/schemas/Record_string.boolean_"
-          }
-        },
-        "required": [
-          "result",
-          "restrictions"
         ],
         "type": "object",
         "additionalProperties": false
@@ -1917,6 +910,14 @@
         "type": "object",
         "additionalProperties": false
       },
+      "Record_string.boolean_": {
+        "properties": {},
+        "additionalProperties": {
+          "type": "boolean"
+        },
+        "type": "object",
+        "description": "Construct a type with a set of properties K of type T"
+      },
       "LegacyClusterRestrictionsResponse": {
         "properties": {
           "result": {
@@ -1929,6 +930,1005 @@
         "required": [
           "result",
           "restrictions"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyCustomerErrorResponse": {
+        "properties": {
+          "fwcErr": {
+            "type": "number",
+            "format": "double"
+          },
+          "msg": {
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyCustomerUpsertRequest": {
+        "properties": {
+          "customer": {
+            "type": "number",
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "addr": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "web": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer",
+          "name",
+          "addr",
+          "phone",
+          "email",
+          "web"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyCustomerResponse": {
+        "properties": {
+          "id": {
+            "type": "number",
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "addr": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "web": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "number",
+            "format": "double"
+          },
+          "updated_by": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "addr",
+          "phone",
+          "email",
+          "web",
+          "created_at",
+          "updated_at",
+          "created_by",
+          "updated_by"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyCustomerSummary": {
+        "properties": {
+          "id": {
+            "type": "number",
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyCustomerGetResponse": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/LegacyCustomerResponse"
+          },
+          {
+            "items": {
+              "$ref": "#/components/schemas/LegacyCustomerSummary"
+            },
+            "type": "array"
+          }
+        ]
+      },
+      "LegacyCustomerRequest": {
+        "properties": {
+          "customer": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "customer"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyCustomerRestrictionResponse": {
+        "properties": {
+          "result": {
+            "type": "boolean"
+          },
+          "restrictions": {
+            "$ref": "#/components/schemas/Record_string.boolean_"
+          }
+        },
+        "required": [
+          "result",
+          "restrictions"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyFirewallInsertResponse": {
+        "properties": {
+          "insertId": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "insertId"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyFirewallErrorResponse": {
+        "properties": {
+          "fwcErr": {
+            "type": "number",
+            "format": "double"
+          },
+          "msg": {
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyFirewallStoreRequest": {
+        "properties": {
+          "fwcloud": {
+            "type": "number",
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "save_user_pass": {
+            "type": "number",
+            "format": "double"
+          },
+          "install_port": {
+            "type": "number",
+            "format": "double"
+          },
+          "fwmaster": {
+            "type": "number",
+            "format": "double"
+          },
+          "options": {
+            "type": "number",
+            "format": "double"
+          },
+          "node_id": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "fwcloud",
+          "name",
+          "save_user_pass",
+          "install_port",
+          "fwmaster",
+          "options",
+          "node_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyFirewallUpdateRequest": {
+        "properties": {
+          "fwcloud": {
+            "type": "number",
+            "format": "double"
+          },
+          "firewall": {
+            "type": "number",
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "comment": {
+            "type": "string"
+          },
+          "save_user_pass": {
+            "type": "number",
+            "format": "double"
+          },
+          "install_port": {
+            "type": "number",
+            "format": "double"
+          },
+          "fwmaster": {
+            "type": "number",
+            "format": "double"
+          },
+          "options": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "fwcloud",
+          "firewall",
+          "name",
+          "comment",
+          "save_user_pass",
+          "install_port",
+          "fwmaster",
+          "options"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyFirewallResponse": {
+        "properties": {
+          "id": {
+            "type": "number",
+            "format": "double"
+          },
+          "cluster": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "fwcloud": {
+            "type": "number",
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "comment": {
+            "type": "string",
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "compiled_at": {
+            "type": "string",
+            "nullable": true
+          },
+          "installed_at": {
+            "type": "string",
+            "nullable": true
+          },
+          "by_user": {
+            "type": "number",
+            "format": "double"
+          },
+          "status": {
+            "type": "number",
+            "format": "double"
+          },
+          "install_user": {
+            "type": "string"
+          },
+          "install_pass": {
+            "type": "string"
+          },
+          "save_user_pass": {
+            "type": "number",
+            "format": "double"
+          },
+          "install_interface": {
+            "type": "string",
+            "nullable": true
+          },
+          "install_ipobj": {
+            "type": "string",
+            "nullable": true
+          },
+          "fwmaster": {
+            "type": "number",
+            "format": "double"
+          },
+          "install_port": {
+            "type": "number",
+            "format": "double"
+          },
+          "options": {
+            "type": "number",
+            "format": "double"
+          },
+          "interface_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "ip_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "ip": {
+            "type": "string",
+            "nullable": true
+          },
+          "id_fwmaster": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "cluster",
+          "fwcloud",
+          "name",
+          "comment",
+          "created_at",
+          "updated_at",
+          "compiled_at",
+          "installed_at",
+          "by_user",
+          "status",
+          "install_user",
+          "install_pass",
+          "save_user_pass",
+          "install_interface",
+          "install_ipobj",
+          "fwmaster",
+          "install_port",
+          "options",
+          "interface_name",
+          "ip_name",
+          "ip",
+          "id_fwmaster"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyFirewallGetRequest": {
+        "properties": {
+          "fwcloud": {
+            "type": "number",
+            "format": "double"
+          },
+          "firewall": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "fwcloud",
+          "firewall"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyFirewallCloudRequest": {
+        "properties": {
+          "fwcloud": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "fwcloud"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyFirewallClusterRequest": {
+        "properties": {
+          "fwcloud": {
+            "type": "number",
+            "format": "double"
+          },
+          "cluster": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "fwcloud",
+          "cluster"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyFirewallCloneRequest": {
+        "properties": {
+          "fwcloud": {
+            "type": "number",
+            "format": "double"
+          },
+          "firewall": {
+            "type": "number",
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "comment": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "fwcloud",
+          "firewall",
+          "name",
+          "comment",
+          "node_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyFwcloudResponse": {
+        "properties": {
+          "id": {
+            "type": "number",
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "number",
+            "format": "double"
+          },
+          "updated_by": {
+            "type": "number",
+            "format": "double"
+          },
+          "locked_at": {
+            "type": "string",
+            "nullable": true
+          },
+          "locked_by": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "locked": {
+            "type": "number",
+            "format": "double"
+          },
+          "image": {
+            "type": "string"
+          },
+          "comment": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "created_at",
+          "updated_at",
+          "created_by",
+          "updated_by",
+          "locked_at",
+          "locked_by",
+          "locked",
+          "image",
+          "comment"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyFwcloudErrorResponse": {
+        "properties": {
+          "fwcErr": {
+            "type": "number",
+            "format": "double"
+          },
+          "msg": {
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyFwcloudRequest": {
+        "properties": {
+          "fwcloud": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "fwcloud"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyFwcloudLockInfo": {
+        "properties": {
+          "locked_by": {
+            "type": "number",
+            "format": "double"
+          },
+          "ip_user": {
+            "type": "string"
+          },
+          "ip_name": {
+            "type": "string"
+          },
+          "locked_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "locked_by",
+          "ip_user",
+          "ip_name",
+          "locked_at"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyFwcloudLockResponse": {
+        "properties": {
+          "result": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          },
+          "info": {
+            "$ref": "#/components/schemas/LegacyFwcloudLockInfo"
+          }
+        },
+        "required": [
+          "result",
+          "message"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyLoginResponse": {
+        "properties": {
+          "user": {
+            "type": "number",
+            "format": "double"
+          },
+          "role": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "user",
+          "role"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyErrorResponse": {
+        "properties": {
+          "fwcErr": {
+            "type": "number",
+            "format": "double"
+          },
+          "msg": {
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyLoginRequest": {
+        "properties": {
+          "customer": {
+            "type": "number",
+            "format": "double"
+          },
+          "username": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer",
+          "username",
+          "password"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyUserCreatedResponse": {
+        "properties": {
+          "user": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "user"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyUserUpsertRequest": {
+        "properties": {
+          "customer": {
+            "type": "number",
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "number",
+            "format": "double"
+          },
+          "role": {
+            "type": "number",
+            "enum": [
+              1,
+              2,
+              3
+            ],
+            "description": "1: Administrator, 2: Manager, 3: Read-only user."
+          },
+          "allowed_from": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer",
+          "name",
+          "email",
+          "username",
+          "password",
+          "enabled",
+          "role",
+          "allowed_from"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyChangePasswordRequest": {
+        "properties": {
+          "password": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "password"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyUserResponse": {
+        "properties": {
+          "id": {
+            "type": "number",
+            "format": "double"
+          },
+          "customer": {
+            "type": "number",
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "number",
+            "format": "double"
+          },
+          "role": {
+            "type": "number",
+            "format": "double"
+          },
+          "allowed_from": {
+            "type": "string"
+          },
+          "last_login": {
+            "type": "string",
+            "nullable": true
+          },
+          "confirmation_token": {
+            "type": "string",
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "number",
+            "format": "double"
+          },
+          "updated_by": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "id",
+          "customer",
+          "name",
+          "email",
+          "username",
+          "password",
+          "enabled",
+          "role",
+          "allowed_from",
+          "last_login",
+          "confirmation_token",
+          "created_at",
+          "updated_at",
+          "created_by",
+          "updated_by"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyUserGetRequest": {
+        "properties": {
+          "customer": {
+            "type": "number",
+            "format": "double"
+          },
+          "user": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "customer",
+          "user"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyUserDeleteRequest": {
+        "properties": {
+          "customer": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "customer"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyRestrictionDetailsResponse": {
+        "properties": {
+          "response": {
+            "properties": {
+              "errorMsg": {
+                "type": "string"
+              },
+              "errorCode": {
+                "type": "string"
+              },
+              "respMsg": {
+                "type": "string"
+              },
+              "respCodeMsg": {
+                "type": "string"
+              },
+              "respCode": {
+                "type": "string"
+              },
+              "respStatus": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "errorMsg",
+              "errorCode",
+              "respMsg",
+              "respCodeMsg",
+              "respCode",
+              "respStatus"
+            ],
+            "type": "object"
+          },
+          "data": {
+            "$ref": "#/components/schemas/Record_string.unknown_"
+          }
+        },
+        "required": [
+          "response",
+          "data"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyRestrictionDeniedResponse": {
+        "properties": {
+          "result": {
+            "type": "boolean"
+          },
+          "restrictions": {
+            "$ref": "#/components/schemas/Record_string.boolean_"
+          }
+        },
+        "required": [
+          "result",
+          "restrictions"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyUserRestrictedRequest": {
+        "properties": {
+          "customer": {
+            "type": "number",
+            "format": "double"
+          },
+          "user": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "customer",
+          "user"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyUserFwCloudAccessRequest": {
+        "properties": {
+          "user": {
+            "type": "number",
+            "format": "double"
+          },
+          "fwcloud": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "user",
+          "fwcloud"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyFwCloudAccessItem": {
+        "properties": {
+          "id": {
+            "type": "number",
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "number",
+            "format": "double"
+          },
+          "updated_by": {
+            "type": "number",
+            "format": "double"
+          },
+          "locked_at": {
+            "type": "string",
+            "nullable": true
+          },
+          "locked_by": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "locked": {
+            "type": "number",
+            "format": "double"
+          },
+          "image": {
+            "type": "string"
+          },
+          "comment": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "created_at",
+          "updated_at",
+          "created_by",
+          "updated_by",
+          "locked_at",
+          "locked_by",
+          "locked",
+          "image",
+          "comment"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "LegacyUserFwCloudAccessListRequest": {
+        "properties": {
+          "user": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "user"
         ],
         "type": "object",
         "additionalProperties": false
@@ -2320,6 +2320,137 @@
         "parameters": []
       }
     },
+    "/fwclouds/{fwcloud}/clusters/{cluster}/policyScripts/cleanup": {
+      "post": {
+        "operationId": "cleanupClusterPolicyScripts",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "response",
+                    "message",
+                    "data"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "integer"
+                    },
+                    "response": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "nodes"
+                      ],
+                      "properties": {
+                        "nodes": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "firewallId",
+                              "status",
+                              "deleted_count"
+                            ],
+                            "properties": {
+                              "firewallId": {
+                                "type": "integer"
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "completed",
+                                  "connection_failed",
+                                  "failed"
+                                ]
+                              },
+                              "deleted_count": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "nullable": true
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "status": 200,
+                      "response": "OK",
+                      "message": "",
+                      "data": {
+                        "nodes": [
+                          {
+                            "firewallId": 1,
+                            "status": "completed",
+                            "deleted_count": 2
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Policy script cleanup is already running"
+          }
+        },
+        "tags": [
+          "cluster"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fwcloud",
+            "required": true,
+            "schema": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          {
+            "in": "path",
+            "name": "cluster",
+            "required": true,
+            "schema": {
+              "format": "double",
+              "type": "number"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClusterPolicyInstallDto"
+              }
+            }
+          }
+        }
+      }
+    },
     "/fwclouds/{fwcloud}/clusters/{cluster}/policy/install": {
       "post": {
         "operationId": "Install cluster firewall policy",
@@ -2462,6 +2593,122 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ClusterPolicyInstallDto"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/fwclouds/{fwcloud}/firewalls/{firewall}/policyScripts/cleanup": {
+      "post": {
+        "operationId": "cleanupFirewallPolicyScripts",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "response",
+                    "message",
+                    "data"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "integer"
+                    },
+                    "response": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "firewallId",
+                        "status",
+                        "deleted_count"
+                      ],
+                      "properties": {
+                        "firewallId": {
+                          "type": "integer"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "completed",
+                            "connection_failed",
+                            "failed"
+                          ]
+                        },
+                        "deleted_count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "nullable": true
+                        }
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "status": 200,
+                      "response": "OK",
+                      "message": "",
+                      "data": {
+                        "firewallId": 1,
+                        "status": "completed",
+                        "deleted_count": 2
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Policy script cleanup is already running"
+          }
+        },
+        "tags": [
+          "firewall"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fwcloud",
+            "required": true,
+            "schema": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          {
+            "in": "path",
+            "name": "firewall",
+            "required": true,
+            "schema": {
+              "format": "double",
+              "type": "number"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PolicyScriptCredentialsDto"
               }
             }
           }
@@ -2772,6 +3019,166 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/PolicyScriptComparisonRequestDto"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/fwclouds/{fwcloud}/firewalls/{firewall}/policyScripts/current/diff": {
+      "post": {
+        "operationId": "Compare current firewall policy with installed script.",
+        "responses": {
+          "200": {
+            "description": "Current firewall policy comparison completed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "response",
+                    "message",
+                    "data"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "integer"
+                    },
+                    "response": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "required": [
+                            "status"
+                          ],
+                          "properties": {
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "installed_script_missing"
+                              ]
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "required": [
+                            "status",
+                            "diff",
+                            "cleanupError"
+                          ],
+                          "properties": {
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "compared"
+                              ]
+                            },
+                            "diff": {
+                              "type": "string"
+                            },
+                            "cleanupError": {
+                              "type": "string",
+                              "nullable": true
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "required": [
+                            "status",
+                            "error",
+                            "cleanupError"
+                          ],
+                          "properties": {
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "failed"
+                              ]
+                            },
+                            "error": {
+                              "type": "string"
+                            },
+                            "cleanupError": {
+                              "type": "string",
+                              "nullable": true
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "status": 200,
+                      "response": "OK",
+                      "message": "",
+                      "data": {
+                        "status": "compared",
+                        "diff": "2c2\n",
+                        "cleanupError": null
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirewallApiErrorEnvelopeResponse"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "firewall"
+        ],
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fwcloud",
+            "required": true,
+            "schema": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          {
+            "in": "path",
+            "name": "firewall",
+            "required": true,
+            "schema": {
+              "format": "double",
+              "type": "number"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PolicyScriptCredentialsDto"
               }
             }
           }
@@ -3437,2025 +3844,6 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/PluginDto"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/user/login": {
-      "post": {
-        "operationId": "Login",
-        "responses": {
-          "200": {
-            "description": "Log into the API",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyLoginResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "user": 1,
-                      "role": 1
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 1001,
-                      "msg": "Bad username or password"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Validate the user credentials and initialize data in the session file.",
-        "summary": "Log into the API.",
-        "tags": [
-          "user"
-        ],
-        "security": [],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyLoginRequest"
-              },
-              "example": {
-                "customer": 1,
-                "username": "fwcadmin",
-                "password": "fwcadmin"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/user/logout": {
-      "post": {
-        "operationId": "Logout",
-        "responses": {
-          "204": {
-            "description": "Log out the API"
-          }
-        },
-        "description": "Close a previous created user session.",
-        "summary": "Log out the API.",
-        "tags": [
-          "user"
-        ],
-        "security": [
-          {
-            "sessionCookie": [],
-            "confirmToken": []
-          }
-        ],
-        "parameters": []
-      }
-    },
-    "/user": {
-      "post": {
-        "operationId": "Store",
-        "responses": {
-          "200": {
-            "description": "New user",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyUserCreatedResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "user": 5
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 1002,
-                      "msg": "Not found"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 1003,
-                      "msg": "Already exists"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Create new user.",
-        "summary": "New user.",
-        "tags": [
-          "user"
-        ],
-        "security": [
-          {
-            "sessionCookie": [],
-            "confirmToken": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyUserUpsertRequest"
-              },
-              "example": {
-                "customer": 2,
-                "name": "My Personal Name",
-                "email": "info@fwcloud.net",
-                "username": "fwcusr",
-                "password": "mysecret",
-                "enabled": 1,
-                "role": 1,
-                "allowed_from": "10.99.4.10,192.168.1.1"
-              }
-            }
-          }
-        }
-      },
-      "put": {
-        "operationId": "Update",
-        "responses": {
-          "204": {
-            "description": "Update user"
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 1002,
-                      "msg": "Not found"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Update user's data.",
-        "summary": "Update user.",
-        "tags": [
-          "user"
-        ],
-        "security": [
-          {
-            "sessionCookie": [],
-            "confirmToken": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyUserUpsertRequest"
-              },
-              "example": {
-                "customer": 2,
-                "name": "My Personal Name",
-                "email": "info@fwcloud.net",
-                "username": "fwcloud",
-                "password": "mysecret",
-                "enabled": 1,
-                "role": 1,
-                "allowed_from": "10.99.4.10,192.168.1.1"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/user/changepass": {
-      "put": {
-        "operationId": "ChangePass",
-        "responses": {
-          "204": {
-            "description": "Modify logged user password"
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 1002,
-                      "msg": "Not found"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Modify the password of the logged user.",
-        "summary": "Modify logged user password.",
-        "tags": [
-          "user"
-        ],
-        "security": [
-          {
-            "sessionCookie": [],
-            "confirmToken": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyChangePasswordRequest"
-              },
-              "example": {
-                "password": "mynewsecrec"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/user/get": {
-      "put": {
-        "operationId": "Get",
-        "responses": {
-          "200": {
-            "description": "Get user data",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyUserResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "id": 2,
-                      "customer": 2,
-                      "name": "My Personal Name",
-                      "email": "info@fwcloud.net",
-                      "username": "fwcusr",
-                      "password": "mysecret",
-                      "enabled": 1,
-                      "role": 1,
-                      "allowed_from": "10.99.4.10,192.168.1.1",
-                      "last_login": null,
-                      "confirmation_token": null,
-                      "created_at": "2019-05-13T15:11:20.000Z",
-                      "updated_at": "2019-05-13T15:11:20.000Z",
-                      "created_by": 0,
-                      "updated_by": 0
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 1002,
-                      "msg": "Not found"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Get user data.",
-        "summary": "Get user data.",
-        "tags": [
-          "user"
-        ],
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyUserGetRequest"
-              },
-              "example": {
-                "customer": 2,
-                "user": 1
-              }
-            }
-          }
-        }
-      }
-    },
-    "/user/del": {
-      "put": {
-        "operationId": "Delete",
-        "responses": {
-          "204": {
-            "description": "Delete user"
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 1002,
-                      "msg": "Not found"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Delete user from the database.",
-        "summary": "Delete user.",
-        "tags": [
-          "user"
-        ],
-        "security": [
-          {
-            "sessionCookie": [],
-            "confirmToken": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyUserDeleteRequest"
-              },
-              "example": {
-                "customer": 2
-              }
-            }
-          }
-        }
-      }
-    },
-    "/user/restricted": {
-      "put": {
-        "operationId": "Restricted",
-        "responses": {
-          "200": {
-            "description": "Restriction details",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyRestrictionDetailsResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "response": {
-                        "respStatus": true,
-                        "respCode": "ACR_OK",
-                        "respCodeMsg": "Ok",
-                        "respMsg": "",
-                        "errorCode": "",
-                        "errorMsg": ""
-                      },
-                      "data": {}
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "204": {
-            "description": "No deletion restrictions"
-          },
-          "403": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyRestrictionDeniedResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "result": true,
-                      "restrictions": {
-                        "CustomerHasUsers": true
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Check that there are no restrictions for user deletion.",
-        "summary": "Restrictions for user deletion.",
-        "tags": [
-          "user"
-        ],
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyUserRestrictedRequest"
-              },
-              "example": {
-                "customer": 10,
-                "user": 5
-              }
-            }
-          }
-        }
-      }
-    },
-    "/user/fwcloud": {
-      "post": {
-        "operationId": "EnableFwCloudAccess",
-        "responses": {
-          "204": {
-            "description": "Enable cloud access"
-          }
-        },
-        "description": "Allow a user the access to a fwcloud.",
-        "summary": "Enable cloud access.",
-        "tags": [
-          "user"
-        ],
-        "security": [
-          {
-            "sessionCookie": [],
-            "confirmToken": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyUserFwCloudAccessRequest"
-              },
-              "example": {
-                "user": 5,
-                "fwcloud": 2
-              }
-            }
-          }
-        }
-      }
-    },
-    "/user/fwcloud/del": {
-      "put": {
-        "operationId": "DisableFwCloudAccess",
-        "responses": {
-          "204": {
-            "description": "Disable cloud access"
-          }
-        },
-        "description": "Disable user access to a fwcloud.",
-        "summary": "Disable cloud access.",
-        "tags": [
-          "user"
-        ],
-        "security": [
-          {
-            "sessionCookie": [],
-            "confirmToken": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyUserFwCloudAccessRequest"
-              },
-              "example": {
-                "user": 5,
-                "fwcloud": 2
-              }
-            }
-          }
-        }
-      }
-    },
-    "/user/fwcloud/get": {
-      "put": {
-        "operationId": "ListFwCloudAccess",
-        "responses": {
-          "200": {
-            "description": "List of fwclouds with access",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/LegacyFwCloudAccessItem"
-                  },
-                  "type": "array"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": [
-                      {
-                        "id": 4,
-                        "name": "FWCloud-02",
-                        "created_at": "2019-05-14T11:37:19.000Z",
-                        "updated_at": "2019-05-14T11:37:19.000Z",
-                        "created_by": 0,
-                        "updated_by": 0,
-                        "locked_at": null,
-                        "locked_by": null,
-                        "locked": 0,
-                        "image": "",
-                        "comment": ""
-                      },
-                      {
-                        "id": 5,
-                        "name": "FWCloud-03",
-                        "created_at": "2019-05-14T11:37:24.000Z",
-                        "updated_at": "2019-05-14T11:57:06.000Z",
-                        "created_by": 0,
-                        "updated_by": 0,
-                        "locked_at": "2019-05-14T11:57:06.000Z",
-                        "locked_by": 1,
-                        "locked": 1,
-                        "image": "",
-                        "comment": ""
-                      }
-                    ]
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "List of fwclouds to which the indicated user has access to.",
-        "summary": "List of fwclouds with access.",
-        "tags": [
-          "user"
-        ],
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyUserFwCloudAccessListRequest"
-              },
-              "example": {
-                "user": 5
-              }
-            }
-          }
-        }
-      }
-    },
-    "/fwcloud/all/get": {
-      "get": {
-        "operationId": "GetAllowed",
-        "responses": {
-          "200": {
-            "description": "Get allowed fwclouds",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/LegacyFwcloudResponse"
-                  },
-                  "type": "array"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": [
-                      {
-                        "id": 4,
-                        "name": "FWCloud-02",
-                        "created_at": "2019-05-14T11:37:19.000Z",
-                        "updated_at": "2019-05-14T11:37:19.000Z",
-                        "created_by": 0,
-                        "updated_by": 0,
-                        "locked_at": null,
-                        "locked_by": null,
-                        "locked": 0,
-                        "image": "",
-                        "comment": ""
-                      },
-                      {
-                        "id": 5,
-                        "name": "FWCloud-03",
-                        "created_at": "2019-05-14T11:37:24.000Z",
-                        "updated_at": "2019-05-14T11:57:06.000Z",
-                        "created_by": 0,
-                        "updated_by": 0,
-                        "locked_at": "2019-05-14T11:57:06.000Z",
-                        "locked_by": 1,
-                        "locked": 1,
-                        "image": "",
-                        "comment": ""
-                      }
-                    ]
-                  }
-                }
-              }
-            }
-          },
-          "204": {
-            "description": "No allowed fwclouds"
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFwcloudErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 7000,
-                      "msg": "FWCloud access not allowed"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Get fwcloud data for all the fwclouds to which the logged user has access.",
-        "summary": "Get allowed fwclouds.",
-        "tags": [
-          "fwcloud"
-        ],
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "parameters": []
-      }
-    },
-    "/fwcloud/get": {
-      "put": {
-        "operationId": "Get",
-        "responses": {
-          "200": {
-            "description": "Get fwcloud data",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFwcloudResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "id": 3,
-                      "name": "FWCloud-Updated",
-                      "created_at": "2019-05-14T11:37:15.000Z",
-                      "updated_at": "2019-05-14T11:37:54.000Z",
-                      "created_by": 0,
-                      "updated_by": 0,
-                      "locked_at": "2019-05-14T11:37:51.000Z",
-                      "locked_by": 1,
-                      "locked": 1,
-                      "image": "",
-                      "comment": "Comment for the updated fwcloud."
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFwcloudErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 7000,
-                      "msg": "FWCloud access not allowed"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Get fwcloud data.",
-        "summary": "Get fwcloud data.",
-        "tags": [
-          "fwcloud"
-        ],
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyFwcloudRequest"
-              },
-              "example": {
-                "fwcloud": 3
-              }
-            }
-          }
-        }
-      }
-    },
-    "/fwcloud/restricted": {
-      "put": {
-        "operationId": "Restricted",
-        "responses": {
-          "204": {
-            "description": "No deletion restrictions"
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFwcloudErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 7000,
-                      "msg": "FWCloud access not allowed"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Check if the fwcloud indicated as a parameter has any deletion restriction.",
-        "summary": "Check delete restrictions.",
-        "tags": [
-          "fwcloud"
-        ],
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyFwcloudRequest"
-              },
-              "example": {
-                "fwcloud": 2
-              }
-            }
-          }
-        }
-      }
-    },
-    "/fwcloud/del": {
-      "put": {
-        "operationId": "Delete",
-        "responses": {
-          "204": {
-            "description": "Delete fwcloud"
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFwcloudErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 7000,
-                      "msg": "FWCloud access not allowed"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Delete the firewall cloud indicated in the request body.",
-        "summary": "Delete fwcloud.",
-        "tags": [
-          "fwcloud"
-        ],
-        "security": [
-          {
-            "sessionCookie": [],
-            "confirmToken": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyFwcloudRequest"
-              },
-              "example": {
-                "fwcloud": 2
-              }
-            }
-          }
-        }
-      }
-    },
-    "/fwcloud/lock": {
-      "put": {
-        "operationId": "Lock",
-        "responses": {
-          "200": {
-            "description": "Lock result",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFwcloudLockResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "result": true,
-                      "message": "FWCLOUD LOCKED OK"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Lock fwcloud status.",
-        "summary": "Lock fwcloud.",
-        "tags": [
-          "fwcloud"
-        ],
-        "security": [
-          {
-            "sessionCookie": [],
-            "confirmToken": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyFwcloudRequest"
-              },
-              "example": {
-                "fwcloud": 2
-              }
-            }
-          }
-        }
-      }
-    },
-    "/fwcloud/unlock": {
-      "put": {
-        "operationId": "Unlock",
-        "responses": {
-          "200": {
-            "description": "Unlock result",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFwcloudLockResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "result": true,
-                      "message": "FWCLOUD UNLOCKED OK"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Unlock fwcloud status.",
-        "summary": "Unlock fwcloud.",
-        "tags": [
-          "fwcloud"
-        ],
-        "security": [
-          {
-            "sessionCookie": [],
-            "confirmToken": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyFwcloudRequest"
-              },
-              "example": {
-                "fwcloud": 2
-              }
-            }
-          }
-        }
-      }
-    },
-    "/fwcloud/forcelock": {
-      "put": {
-        "operationId": "ForceUnlock",
-        "responses": {
-          "200": {
-            "description": "Force unlock result",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFwcloudLockResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "result": true,
-                      "message": "FWCLOUD FORCE UNLOCKED OK"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Force unlock fwcloud status.",
-        "summary": "Force unlock fwcloud.",
-        "tags": [
-          "fwcloud"
-        ],
-        "security": [
-          {
-            "sessionCookie": [],
-            "confirmToken": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyFwcloudRequest"
-              },
-              "example": {
-                "fwcloud": 2
-              }
-            }
-          }
-        }
-      }
-    },
-    "/firewall": {
-      "post": {
-        "operationId": "Store",
-        "responses": {
-          "200": {
-            "description": "New firewall",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFirewallInsertResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "insertId": 1
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFirewallErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 1002,
-                      "msg": "Not found"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFirewallErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 7002,
-                      "msg": "Tree node access not allowed"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Create a new firewall.",
-        "summary": "New firewall.",
-        "tags": [
-          "firewall"
-        ],
-        "security": [
-          {
-            "sessionCookie": [],
-            "confirmToken": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyFirewallStoreRequest"
-              },
-              "example": {
-                "fwcloud": 1,
-                "name": "Firewall-01",
-                "save_user_pass": 0,
-                "install_port": 22,
-                "fwmaster": 0,
-                "options": 0,
-                "node_id": 1
-              }
-            }
-          }
-        }
-      },
-      "put": {
-        "operationId": "Update",
-        "responses": {
-          "204": {
-            "description": "Update firewall"
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFirewallErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 7001,
-                      "msg": "Firewall access not allowed"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Update firewall information.",
-        "summary": "Update firewall.",
-        "tags": [
-          "firewall"
-        ],
-        "security": [
-          {
-            "sessionCookie": [],
-            "confirmToken": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyFirewallUpdateRequest"
-              },
-              "example": {
-                "fwcloud": 1,
-                "firewall": 5,
-                "name": "Firewall-UPDATED",
-                "comment": "Comment for the updated firewall.",
-                "save_user_pass": 0,
-                "install_port": 22,
-                "fwmaster": 0,
-                "options": 3
-              }
-            }
-          }
-        }
-      }
-    },
-    "/firewall/get": {
-      "put": {
-        "operationId": "Get",
-        "responses": {
-          "200": {
-            "description": "Get firewall data",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFirewallResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "id": 5,
-                      "cluster": null,
-                      "fwcloud": 1,
-                      "name": "Firewall-05",
-                      "comment": null,
-                      "created_at": "2019-05-15T10:34:46.000Z",
-                      "updated_at": "2019-05-15T10:34:47.000Z",
-                      "compiled_at": null,
-                      "installed_at": null,
-                      "by_user": 1,
-                      "status": 3,
-                      "install_user": "",
-                      "install_pass": "",
-                      "save_user_pass": 0,
-                      "install_interface": null,
-                      "install_ipobj": null,
-                      "fwmaster": 0,
-                      "install_port": 22,
-                      "options": 0,
-                      "interface_name": null,
-                      "ip_name": null,
-                      "ip": null,
-                      "id_fwmaster": null
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFirewallErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 7001,
-                      "msg": "Firewall access not allowed"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Get firewall data.",
-        "summary": "Get firewall data.",
-        "tags": [
-          "firewall"
-        ],
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyFirewallGetRequest"
-              },
-              "example": {
-                "fwcloud": 1,
-                "firewall": 5
-              }
-            }
-          }
-        }
-      }
-    },
-    "/firewall/cloud/get": {
-      "put": {
-        "operationId": "GetByCloud",
-        "responses": {
-          "200": {
-            "description": "Get firewalls in cloud",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/LegacyFirewallResponse"
-                  },
-                  "type": "array"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": [
-                      {
-                        "id": 1,
-                        "cluster": null,
-                        "fwcloud": 1,
-                        "name": "Firewall-01",
-                        "comment": null,
-                        "created_at": "2019-05-15T10:34:46.000Z",
-                        "updated_at": "2019-05-15T10:34:47.000Z",
-                        "compiled_at": null,
-                        "installed_at": null,
-                        "by_user": 1,
-                        "status": 3,
-                        "install_user": "",
-                        "install_pass": "",
-                        "save_user_pass": 0,
-                        "install_interface": null,
-                        "install_ipobj": null,
-                        "fwmaster": 0,
-                        "install_port": 22,
-                        "options": 0,
-                        "interface_name": null,
-                        "ip_name": null,
-                        "ip": null,
-                        "id_fwmaster": null
-                      },
-                      {
-                        "id": 2,
-                        "cluster": null,
-                        "fwcloud": 1,
-                        "name": "Firewall-02",
-                        "comment": null,
-                        "created_at": "2019-05-15T10:34:46.000Z",
-                        "updated_at": "2019-05-15T10:34:47.000Z",
-                        "compiled_at": null,
-                        "installed_at": null,
-                        "by_user": 1,
-                        "status": 3,
-                        "install_user": "",
-                        "install_pass": "",
-                        "save_user_pass": 0,
-                        "install_interface": null,
-                        "install_ipobj": null,
-                        "fwmaster": 0,
-                        "install_port": 22,
-                        "options": 0,
-                        "interface_name": null,
-                        "ip_name": null,
-                        "ip": null,
-                        "id_fwmaster": null
-                      }
-                    ]
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFirewallErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 7001,
-                      "msg": "Firewall access not allowed"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Get firewalls data by fwcloud.",
-        "summary": "Get firewalls in cloud.",
-        "tags": [
-          "firewall"
-        ],
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyFirewallCloudRequest"
-              },
-              "example": {
-                "fwcloud": 1
-              }
-            }
-          }
-        }
-      }
-    },
-    "/firewall/cluster/get": {
-      "put": {
-        "operationId": "GetByCluster",
-        "responses": {
-          "200": {
-            "description": "Get firewalls in cluster",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/LegacyFirewallResponse"
-                  },
-                  "type": "array"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": [
-                      {
-                        "id": 1,
-                        "cluster": 2,
-                        "fwcloud": 1,
-                        "name": "Firewall-01",
-                        "comment": null,
-                        "created_at": "2019-05-15T10:34:46.000Z",
-                        "updated_at": "2019-05-15T10:34:47.000Z",
-                        "compiled_at": null,
-                        "installed_at": null,
-                        "by_user": 1,
-                        "status": 3,
-                        "install_user": "",
-                        "install_pass": "",
-                        "save_user_pass": 0,
-                        "install_interface": null,
-                        "install_ipobj": null,
-                        "fwmaster": 1,
-                        "install_port": 22,
-                        "options": 0,
-                        "interface_name": null,
-                        "ip_name": null,
-                        "ip": null,
-                        "id_fwmaster": null
-                      },
-                      {
-                        "id": 2,
-                        "cluster": 2,
-                        "fwcloud": 1,
-                        "name": "Firewall-02",
-                        "comment": null,
-                        "created_at": "2019-05-15T10:34:46.000Z",
-                        "updated_at": "2019-05-15T10:34:47.000Z",
-                        "compiled_at": null,
-                        "installed_at": null,
-                        "by_user": 1,
-                        "status": 3,
-                        "install_user": "",
-                        "install_pass": "",
-                        "save_user_pass": 0,
-                        "install_interface": null,
-                        "install_ipobj": null,
-                        "fwmaster": 0,
-                        "install_port": 22,
-                        "options": 0,
-                        "interface_name": null,
-                        "ip_name": null,
-                        "ip": null,
-                        "id_fwmaster": null
-                      }
-                    ]
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFirewallErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 7001,
-                      "msg": "Firewall access not allowed"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Get firewalls data by cluster.",
-        "summary": "Get firewalls in cluster.",
-        "tags": [
-          "firewall"
-        ],
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyFirewallClusterRequest"
-              },
-              "example": {
-                "fwcloud": 1,
-                "cluster": 2
-              }
-            }
-          }
-        }
-      }
-    },
-    "/firewall/clone": {
-      "put": {
-        "operationId": "Clone",
-        "responses": {
-          "200": {
-            "description": "Clone firewall",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFirewallInsertResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "insertId": 7
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFirewallErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 7001,
-                      "msg": "Firewall access not allowed"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Create a new firewall cloning the one indicated in the request's parameters.",
-        "summary": "Clone firewall.",
-        "tags": [
-          "firewall"
-        ],
-        "security": [
-          {
-            "sessionCookie": [],
-            "confirmToken": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyFirewallCloneRequest"
-              },
-              "example": {
-                "fwcloud": 1,
-                "firewall": 5,
-                "name": "Firewall-CLONED",
-                "comment": "Comment for the cloned firewall.",
-                "node_id": 1
-              }
-            }
-          }
-        }
-      }
-    },
-    "/firewall/del": {
-      "put": {
-        "operationId": "Destroy",
-        "responses": {
-          "204": {
-            "description": "Delete firewall"
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyFirewallErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 7001,
-                      "msg": "Firewall access not allowed"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Delete a firewall.",
-        "summary": "Delete firewall.",
-        "tags": [
-          "firewall"
-        ],
-        "security": [
-          {
-            "sessionCookie": [],
-            "confirmToken": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyFirewallGetRequest"
-              },
-              "example": {
-                "fwcloud": 1,
-                "firewall": 7
-              }
-            }
-          }
-        }
-      }
-    },
-    "/customer": {
-      "post": {
-        "operationId": "Store",
-        "responses": {
-          "204": {
-            "description": "New customer"
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyCustomerErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 1004,
-                      "msg": "Already exists with the same id"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyCustomerErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 1005,
-                      "msg": "Already exists with the same name"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Create new customer. Customers allow group users.",
-        "summary": "New customer.",
-        "tags": [
-          "customer"
-        ],
-        "security": [
-          {
-            "sessionCookie": [],
-            "confirmToken": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyCustomerUpsertRequest"
-              },
-              "example": {
-                "customer": 1,
-                "name": "FWCloud.net",
-                "addr": "C/Carrasca, 7 - 03590 Altea (Alicante) - Spain",
-                "phone": "+34 966 446 046",
-                "email": "info@fwcloud.net",
-                "web": "https://fwcloud.net"
-              }
-            }
-          }
-        }
-      },
-      "put": {
-        "operationId": "Update",
-        "responses": {
-          "204": {
-            "description": "Update customer"
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyCustomerErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 1002,
-                      "msg": "Not found"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyCustomerErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 1005,
-                      "msg": "Already exists with the same name"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Update customer's information.",
-        "summary": "Update customer.",
-        "tags": [
-          "customer"
-        ],
-        "security": [
-          {
-            "sessionCookie": [],
-            "confirmToken": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyCustomerUpsertRequest"
-              },
-              "example": {
-                "customer": 2,
-                "name": "FWCloud.net",
-                "addr": "C/Carrasca, 7 - 03590 Altea (Alicante) - Spain",
-                "phone": "+34 966 446 046",
-                "email": "info@fwcloud.net",
-                "web": "https://www.fwcloud.net"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/customer/get": {
-      "put": {
-        "operationId": "Get",
-        "responses": {
-          "200": {
-            "description": "Get customer data",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyCustomerGetResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "id": 2,
-                      "name": "FWCloud.net",
-                      "addr": "C/Carrasca, 7 - 03590 Altea (Alicante) - Spain",
-                      "phone": "+34 966 446 046",
-                      "email": "info@fwcloud.net",
-                      "web": "https://fwcloud.net",
-                      "created_at": "2019-05-13T10:40:36.000Z",
-                      "updated_at": "2019-05-13T10:40:36.000Z",
-                      "created_by": 0,
-                      "updated_by": 0
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyCustomerErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 1002,
-                      "msg": "Not found"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Get customer data. If `customer` is empty, returns all customers with id and name.",
-        "summary": "Get customer data.",
-        "tags": [
-          "customer"
-        ],
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyCustomerRequest"
-              },
-              "example": {
-                "customer": 2
-              }
-            }
-          }
-        }
-      }
-    },
-    "/customer/del": {
-      "put": {
-        "operationId": "Delete",
-        "responses": {
-          "204": {
-            "description": "Delete customer"
-          },
-          "400": {
-            "description": "Legacy endpoint error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyCustomerErrorResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "fwcErr": 1002,
-                      "msg": "Not found"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Legacy endpoint restriction",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyCustomerRestrictionResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "result": true,
-                      "restrictions": {
-                        "CustomerHasUsers": true
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Delete customer from the database.",
-        "summary": "Delete customer.",
-        "tags": [
-          "customer"
-        ],
-        "security": [
-          {
-            "sessionCookie": [],
-            "confirmToken": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyCustomerRequest"
-              },
-              "example": {
-                "customer": 1
-              }
-            }
-          }
-        }
-      }
-    },
-    "/customer/restricted": {
-      "put": {
-        "operationId": "Restricted",
-        "responses": {
-          "204": {
-            "description": "No deletion restrictions"
-          },
-          "403": {
-            "description": "Legacy endpoint restriction",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LegacyCustomerRestrictionResponse"
-                },
-                "examples": {
-                  "Example 1": {
-                    "value": {
-                      "result": true,
-                      "restrictions": {
-                        "CustomerHasUsers": true
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "description": "Check that there are no restrictions for customer deletion.",
-        "summary": "Restrictions for customer deletion.",
-        "tags": [
-          "customer"
-        ],
-        "security": [
-          {
-            "sessionCookie": []
-          }
-        ],
-        "parameters": [],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LegacyCustomerRequest"
-              },
-              "example": {
-                "customer": 10
               }
             }
           }
@@ -6146,98 +4534,54 @@
         }
       }
     },
-    "/fwclouds/{fwcloud}/clusters/{cluster}/policyScripts/cleanup": {
+    "/customer": {
       "post": {
-        "operationId": "cleanupClusterPolicyScripts",
+        "operationId": "Store",
         "responses": {
-          "200": {
-            "description": "Ok",
+          "204": {
+            "description": "New customer"
+          },
+          "400": {
+            "description": "Legacy endpoint error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "status",
-                    "response",
-                    "message",
-                    "data"
-                  ],
-                  "properties": {
-                    "status": {
-                      "type": "integer"
-                    },
-                    "response": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "nodes"
-                      ],
-                      "properties": {
-                        "nodes": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": [
-                              "firewallId",
-                              "status",
-                              "deleted_count"
-                            ],
-                            "properties": {
-                              "firewallId": {
-                                "type": "integer"
-                              },
-                              "status": {
-                                "type": "string",
-                                "enum": [
-                                  "completed",
-                                  "connection_failed",
-                                  "failed"
-                                ]
-                              },
-                              "deleted_count": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "nullable": true
-                              }
-                            }
-                          }
-                        }
-                      }
-                    }
-                  }
+                  "$ref": "#/components/schemas/LegacyCustomerErrorResponse"
                 },
                 "examples": {
                   "Example 1": {
                     "value": {
-                      "status": 200,
-                      "response": "OK",
-                      "message": "",
-                      "data": {
-                        "nodes": [
-                          {
-                            "firewallId": 1,
-                            "status": "completed",
-                            "deleted_count": 2
-                          }
-                        ]
-                      }
+                      "fwcErr": 1004,
+                      "msg": "Already exists with the same id"
                     }
                   }
                 }
               }
             }
           },
-          "409": {
-            "description": "Policy script cleanup is already running"
+          "default": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyCustomerErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 1005,
+                      "msg": "Already exists with the same name"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
+        "description": "Create new customer. Customers allow group users.",
+        "summary": "New customer.",
         "tags": [
-          "cluster"
+          "customer"
         ],
         "security": [
           {
@@ -6245,113 +4589,363 @@
             "confirmToken": []
           }
         ],
-        "parameters": [
-          {
-            "in": "path",
-            "name": "fwcloud",
-            "required": true,
-            "schema": {
-              "format": "double",
-              "type": "number"
-            }
-          },
-          {
-            "in": "path",
-            "name": "cluster",
-            "required": true,
-            "schema": {
-              "format": "double",
-              "type": "number"
-            }
-          }
-        ],
+        "parameters": [],
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ClusterPolicyInstallDto"
+                "$ref": "#/components/schemas/LegacyCustomerUpsertRequest"
+              },
+              "example": {
+                "customer": 1,
+                "name": "FWCloud.net",
+                "addr": "C/Carrasca, 7 - 03590 Altea (Alicante) - Spain",
+                "phone": "+34 966 446 046",
+                "email": "info@fwcloud.net",
+                "web": "https://fwcloud.net"
               }
             }
           }
         }
-      }
-    },
-    "/fwclouds/{fwcloud}/firewalls/{firewall}/policyScripts/cleanup": {
-      "post": {
-        "operationId": "cleanupFirewallPolicyScripts",
+      },
+      "put": {
+        "operationId": "Update",
         "responses": {
-          "200": {
-            "description": "Ok",
+          "204": {
+            "description": "Update customer"
+          },
+          "400": {
+            "description": "Legacy endpoint error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "status",
-                    "response",
-                    "message",
-                    "data"
-                  ],
-                  "properties": {
-                    "status": {
-                      "type": "integer"
-                    },
-                    "response": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "data": {
-                      "type": "object",
-                      "required": [
-                        "firewallId",
-                        "status",
-                        "deleted_count"
-                      ],
-                      "properties": {
-                        "firewallId": {
-                          "type": "integer"
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "completed",
-                            "connection_failed",
-                            "failed"
-                          ]
-                        },
-                        "deleted_count": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "nullable": true
-                        }
-                      }
-                    }
-                  }
+                  "$ref": "#/components/schemas/LegacyCustomerErrorResponse"
                 },
                 "examples": {
                   "Example 1": {
                     "value": {
-                      "status": 200,
-                      "response": "OK",
-                      "message": "",
-                      "data": {
-                        "firewallId": 1,
-                        "status": "completed",
-                        "deleted_count": 2
-                      }
+                      "fwcErr": 1002,
+                      "msg": "Not found"
                     }
                   }
                 }
               }
             }
           },
-          "409": {
-            "description": "Policy script cleanup is already running"
+          "default": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyCustomerErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 1005,
+                      "msg": "Already exists with the same name"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
+        "description": "Update customer's information.",
+        "summary": "Update customer.",
+        "tags": [
+          "customer"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyCustomerUpsertRequest"
+              },
+              "example": {
+                "customer": 2,
+                "name": "FWCloud.net",
+                "addr": "C/Carrasca, 7 - 03590 Altea (Alicante) - Spain",
+                "phone": "+34 966 446 046",
+                "email": "info@fwcloud.net",
+                "web": "https://www.fwcloud.net"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/customer/get": {
+      "put": {
+        "operationId": "Get",
+        "responses": {
+          "200": {
+            "description": "Get customer data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyCustomerGetResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "id": 2,
+                      "name": "FWCloud.net",
+                      "addr": "C/Carrasca, 7 - 03590 Altea (Alicante) - Spain",
+                      "phone": "+34 966 446 046",
+                      "email": "info@fwcloud.net",
+                      "web": "https://fwcloud.net",
+                      "created_at": "2019-05-13T10:40:36.000Z",
+                      "updated_at": "2019-05-13T10:40:36.000Z",
+                      "created_by": 0,
+                      "updated_by": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyCustomerErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 1002,
+                      "msg": "Not found"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Get customer data. If `customer` is empty, returns all customers with id and name.",
+        "summary": "Get customer data.",
+        "tags": [
+          "customer"
+        ],
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyCustomerRequest"
+              },
+              "example": {
+                "customer": 2
+              }
+            }
+          }
+        }
+      }
+    },
+    "/customer/del": {
+      "put": {
+        "operationId": "Delete",
+        "responses": {
+          "204": {
+            "description": "Delete customer"
+          },
+          "400": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyCustomerErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 1002,
+                      "msg": "Not found"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Legacy endpoint restriction",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyCustomerRestrictionResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "result": true,
+                      "restrictions": {
+                        "CustomerHasUsers": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Delete customer from the database.",
+        "summary": "Delete customer.",
+        "tags": [
+          "customer"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyCustomerRequest"
+              },
+              "example": {
+                "customer": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "/customer/restricted": {
+      "put": {
+        "operationId": "Restricted",
+        "responses": {
+          "204": {
+            "description": "No deletion restrictions"
+          },
+          "403": {
+            "description": "Legacy endpoint restriction",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyCustomerRestrictionResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "result": true,
+                      "restrictions": {
+                        "CustomerHasUsers": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Check that there are no restrictions for customer deletion.",
+        "summary": "Restrictions for customer deletion.",
+        "tags": [
+          "customer"
+        ],
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyCustomerRequest"
+              },
+              "example": {
+                "customer": 10
+              }
+            }
+          }
+        }
+      }
+    },
+    "/firewall": {
+      "post": {
+        "operationId": "Store",
+        "responses": {
+          "200": {
+            "description": "New firewall",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFirewallInsertResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "insertId": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFirewallErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 1002,
+                      "msg": "Not found"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFirewallErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 7002,
+                      "msg": "Tree node access not allowed"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Create a new firewall.",
+        "summary": "New firewall.",
         "tags": [
           "firewall"
         ],
@@ -6361,32 +4955,1598 @@
             "confirmToken": []
           }
         ],
-        "parameters": [
-          {
-            "in": "path",
-            "name": "fwcloud",
-            "required": true,
-            "schema": {
-              "format": "double",
-              "type": "number"
-            }
-          },
-          {
-            "in": "path",
-            "name": "firewall",
-            "required": true,
-            "schema": {
-              "format": "double",
-              "type": "number"
-            }
-          }
-        ],
+        "parameters": [],
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PolicyScriptCredentialsDto"
+                "$ref": "#/components/schemas/LegacyFirewallStoreRequest"
+              },
+              "example": {
+                "fwcloud": 1,
+                "name": "Firewall-01",
+                "save_user_pass": 0,
+                "install_port": 22,
+                "fwmaster": 0,
+                "options": 0,
+                "node_id": 1
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "Update",
+        "responses": {
+          "204": {
+            "description": "Update firewall"
+          },
+          "400": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFirewallErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 7001,
+                      "msg": "Firewall access not allowed"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Update firewall information.",
+        "summary": "Update firewall.",
+        "tags": [
+          "firewall"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyFirewallUpdateRequest"
+              },
+              "example": {
+                "fwcloud": 1,
+                "firewall": 5,
+                "name": "Firewall-UPDATED",
+                "comment": "Comment for the updated firewall.",
+                "save_user_pass": 0,
+                "install_port": 22,
+                "fwmaster": 0,
+                "options": 3
+              }
+            }
+          }
+        }
+      }
+    },
+    "/firewall/get": {
+      "put": {
+        "operationId": "Get",
+        "responses": {
+          "200": {
+            "description": "Get firewall data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFirewallResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "id": 5,
+                      "cluster": null,
+                      "fwcloud": 1,
+                      "name": "Firewall-05",
+                      "comment": null,
+                      "created_at": "2019-05-15T10:34:46.000Z",
+                      "updated_at": "2019-05-15T10:34:47.000Z",
+                      "compiled_at": null,
+                      "installed_at": null,
+                      "by_user": 1,
+                      "status": 3,
+                      "install_user": "",
+                      "install_pass": "",
+                      "save_user_pass": 0,
+                      "install_interface": null,
+                      "install_ipobj": null,
+                      "fwmaster": 0,
+                      "install_port": 22,
+                      "options": 0,
+                      "interface_name": null,
+                      "ip_name": null,
+                      "ip": null,
+                      "id_fwmaster": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFirewallErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 7001,
+                      "msg": "Firewall access not allowed"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Get firewall data.",
+        "summary": "Get firewall data.",
+        "tags": [
+          "firewall"
+        ],
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyFirewallGetRequest"
+              },
+              "example": {
+                "fwcloud": 1,
+                "firewall": 5
+              }
+            }
+          }
+        }
+      }
+    },
+    "/firewall/cloud/get": {
+      "put": {
+        "operationId": "GetByCloud",
+        "responses": {
+          "200": {
+            "description": "Get firewalls in cloud",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LegacyFirewallResponse"
+                  },
+                  "type": "array"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": [
+                      {
+                        "id": 1,
+                        "cluster": null,
+                        "fwcloud": 1,
+                        "name": "Firewall-01",
+                        "comment": null,
+                        "created_at": "2019-05-15T10:34:46.000Z",
+                        "updated_at": "2019-05-15T10:34:47.000Z",
+                        "compiled_at": null,
+                        "installed_at": null,
+                        "by_user": 1,
+                        "status": 3,
+                        "install_user": "",
+                        "install_pass": "",
+                        "save_user_pass": 0,
+                        "install_interface": null,
+                        "install_ipobj": null,
+                        "fwmaster": 0,
+                        "install_port": 22,
+                        "options": 0,
+                        "interface_name": null,
+                        "ip_name": null,
+                        "ip": null,
+                        "id_fwmaster": null
+                      },
+                      {
+                        "id": 2,
+                        "cluster": null,
+                        "fwcloud": 1,
+                        "name": "Firewall-02",
+                        "comment": null,
+                        "created_at": "2019-05-15T10:34:46.000Z",
+                        "updated_at": "2019-05-15T10:34:47.000Z",
+                        "compiled_at": null,
+                        "installed_at": null,
+                        "by_user": 1,
+                        "status": 3,
+                        "install_user": "",
+                        "install_pass": "",
+                        "save_user_pass": 0,
+                        "install_interface": null,
+                        "install_ipobj": null,
+                        "fwmaster": 0,
+                        "install_port": 22,
+                        "options": 0,
+                        "interface_name": null,
+                        "ip_name": null,
+                        "ip": null,
+                        "id_fwmaster": null
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFirewallErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 7001,
+                      "msg": "Firewall access not allowed"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Get firewalls data by fwcloud.",
+        "summary": "Get firewalls in cloud.",
+        "tags": [
+          "firewall"
+        ],
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyFirewallCloudRequest"
+              },
+              "example": {
+                "fwcloud": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "/firewall/cluster/get": {
+      "put": {
+        "operationId": "GetByCluster",
+        "responses": {
+          "200": {
+            "description": "Get firewalls in cluster",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LegacyFirewallResponse"
+                  },
+                  "type": "array"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": [
+                      {
+                        "id": 1,
+                        "cluster": 2,
+                        "fwcloud": 1,
+                        "name": "Firewall-01",
+                        "comment": null,
+                        "created_at": "2019-05-15T10:34:46.000Z",
+                        "updated_at": "2019-05-15T10:34:47.000Z",
+                        "compiled_at": null,
+                        "installed_at": null,
+                        "by_user": 1,
+                        "status": 3,
+                        "install_user": "",
+                        "install_pass": "",
+                        "save_user_pass": 0,
+                        "install_interface": null,
+                        "install_ipobj": null,
+                        "fwmaster": 1,
+                        "install_port": 22,
+                        "options": 0,
+                        "interface_name": null,
+                        "ip_name": null,
+                        "ip": null,
+                        "id_fwmaster": null
+                      },
+                      {
+                        "id": 2,
+                        "cluster": 2,
+                        "fwcloud": 1,
+                        "name": "Firewall-02",
+                        "comment": null,
+                        "created_at": "2019-05-15T10:34:46.000Z",
+                        "updated_at": "2019-05-15T10:34:47.000Z",
+                        "compiled_at": null,
+                        "installed_at": null,
+                        "by_user": 1,
+                        "status": 3,
+                        "install_user": "",
+                        "install_pass": "",
+                        "save_user_pass": 0,
+                        "install_interface": null,
+                        "install_ipobj": null,
+                        "fwmaster": 0,
+                        "install_port": 22,
+                        "options": 0,
+                        "interface_name": null,
+                        "ip_name": null,
+                        "ip": null,
+                        "id_fwmaster": null
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFirewallErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 7001,
+                      "msg": "Firewall access not allowed"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Get firewalls data by cluster.",
+        "summary": "Get firewalls in cluster.",
+        "tags": [
+          "firewall"
+        ],
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyFirewallClusterRequest"
+              },
+              "example": {
+                "fwcloud": 1,
+                "cluster": 2
+              }
+            }
+          }
+        }
+      }
+    },
+    "/firewall/clone": {
+      "put": {
+        "operationId": "Clone",
+        "responses": {
+          "200": {
+            "description": "Clone firewall",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFirewallInsertResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "insertId": 7
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFirewallErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 7001,
+                      "msg": "Firewall access not allowed"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Create a new firewall cloning the one indicated in the request's parameters.",
+        "summary": "Clone firewall.",
+        "tags": [
+          "firewall"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyFirewallCloneRequest"
+              },
+              "example": {
+                "fwcloud": 1,
+                "firewall": 5,
+                "name": "Firewall-CLONED",
+                "comment": "Comment for the cloned firewall.",
+                "node_id": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "/firewall/del": {
+      "put": {
+        "operationId": "Destroy",
+        "responses": {
+          "204": {
+            "description": "Delete firewall"
+          },
+          "400": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFirewallErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 7001,
+                      "msg": "Firewall access not allowed"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Delete a firewall.",
+        "summary": "Delete firewall.",
+        "tags": [
+          "firewall"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyFirewallGetRequest"
+              },
+              "example": {
+                "fwcloud": 1,
+                "firewall": 7
+              }
+            }
+          }
+        }
+      }
+    },
+    "/fwcloud/all/get": {
+      "get": {
+        "operationId": "GetAllowed",
+        "responses": {
+          "200": {
+            "description": "Get allowed fwclouds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LegacyFwcloudResponse"
+                  },
+                  "type": "array"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": [
+                      {
+                        "id": 4,
+                        "name": "FWCloud-02",
+                        "created_at": "2019-05-14T11:37:19.000Z",
+                        "updated_at": "2019-05-14T11:37:19.000Z",
+                        "created_by": 0,
+                        "updated_by": 0,
+                        "locked_at": null,
+                        "locked_by": null,
+                        "locked": 0,
+                        "image": "",
+                        "comment": ""
+                      },
+                      {
+                        "id": 5,
+                        "name": "FWCloud-03",
+                        "created_at": "2019-05-14T11:37:24.000Z",
+                        "updated_at": "2019-05-14T11:57:06.000Z",
+                        "created_by": 0,
+                        "updated_by": 0,
+                        "locked_at": "2019-05-14T11:57:06.000Z",
+                        "locked_by": 1,
+                        "locked": 1,
+                        "image": "",
+                        "comment": ""
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No allowed fwclouds"
+          },
+          "400": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFwcloudErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 7000,
+                      "msg": "FWCloud access not allowed"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Get fwcloud data for all the fwclouds to which the logged user has access.",
+        "summary": "Get allowed fwclouds.",
+        "tags": [
+          "fwcloud"
+        ],
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": []
+      }
+    },
+    "/fwcloud/get": {
+      "put": {
+        "operationId": "Get",
+        "responses": {
+          "200": {
+            "description": "Get fwcloud data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFwcloudResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "id": 3,
+                      "name": "FWCloud-Updated",
+                      "created_at": "2019-05-14T11:37:15.000Z",
+                      "updated_at": "2019-05-14T11:37:54.000Z",
+                      "created_by": 0,
+                      "updated_by": 0,
+                      "locked_at": "2019-05-14T11:37:51.000Z",
+                      "locked_by": 1,
+                      "locked": 1,
+                      "image": "",
+                      "comment": "Comment for the updated fwcloud."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFwcloudErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 7000,
+                      "msg": "FWCloud access not allowed"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Get fwcloud data.",
+        "summary": "Get fwcloud data.",
+        "tags": [
+          "fwcloud"
+        ],
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyFwcloudRequest"
+              },
+              "example": {
+                "fwcloud": 3
+              }
+            }
+          }
+        }
+      }
+    },
+    "/fwcloud/restricted": {
+      "put": {
+        "operationId": "Restricted",
+        "responses": {
+          "204": {
+            "description": "No deletion restrictions"
+          },
+          "400": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFwcloudErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 7000,
+                      "msg": "FWCloud access not allowed"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Check if the fwcloud indicated as a parameter has any deletion restriction.",
+        "summary": "Check delete restrictions.",
+        "tags": [
+          "fwcloud"
+        ],
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyFwcloudRequest"
+              },
+              "example": {
+                "fwcloud": 2
+              }
+            }
+          }
+        }
+      }
+    },
+    "/fwcloud/del": {
+      "put": {
+        "operationId": "Delete",
+        "responses": {
+          "204": {
+            "description": "Delete fwcloud"
+          },
+          "400": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFwcloudErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 7000,
+                      "msg": "FWCloud access not allowed"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Delete the firewall cloud indicated in the request body.",
+        "summary": "Delete fwcloud.",
+        "tags": [
+          "fwcloud"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyFwcloudRequest"
+              },
+              "example": {
+                "fwcloud": 2
+              }
+            }
+          }
+        }
+      }
+    },
+    "/fwcloud/lock": {
+      "put": {
+        "operationId": "Lock",
+        "responses": {
+          "200": {
+            "description": "Lock result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFwcloudLockResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "result": true,
+                      "message": "FWCLOUD LOCKED OK"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Lock fwcloud status.",
+        "summary": "Lock fwcloud.",
+        "tags": [
+          "fwcloud"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyFwcloudRequest"
+              },
+              "example": {
+                "fwcloud": 2
+              }
+            }
+          }
+        }
+      }
+    },
+    "/fwcloud/unlock": {
+      "put": {
+        "operationId": "Unlock",
+        "responses": {
+          "200": {
+            "description": "Unlock result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFwcloudLockResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "result": true,
+                      "message": "FWCLOUD UNLOCKED OK"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Unlock fwcloud status.",
+        "summary": "Unlock fwcloud.",
+        "tags": [
+          "fwcloud"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyFwcloudRequest"
+              },
+              "example": {
+                "fwcloud": 2
+              }
+            }
+          }
+        }
+      }
+    },
+    "/fwcloud/forcelock": {
+      "put": {
+        "operationId": "ForceUnlock",
+        "responses": {
+          "200": {
+            "description": "Force unlock result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyFwcloudLockResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "result": true,
+                      "message": "FWCLOUD FORCE UNLOCKED OK"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Force unlock fwcloud status.",
+        "summary": "Force unlock fwcloud.",
+        "tags": [
+          "fwcloud"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyFwcloudRequest"
+              },
+              "example": {
+                "fwcloud": 2
+              }
+            }
+          }
+        }
+      }
+    },
+    "/user/login": {
+      "post": {
+        "operationId": "Login",
+        "responses": {
+          "200": {
+            "description": "Log into the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyLoginResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "user": 1,
+                      "role": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 1001,
+                      "msg": "Bad username or password"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Validate the user credentials and initialize data in the session file.",
+        "summary": "Log into the API.",
+        "tags": [
+          "user"
+        ],
+        "security": [],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyLoginRequest"
+              },
+              "example": {
+                "customer": 1,
+                "username": "fwcadmin",
+                "password": "fwcadmin"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/user/logout": {
+      "post": {
+        "operationId": "Logout",
+        "responses": {
+          "204": {
+            "description": "Log out the API"
+          }
+        },
+        "description": "Close a previous created user session.",
+        "summary": "Log out the API.",
+        "tags": [
+          "user"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": []
+      }
+    },
+    "/user": {
+      "post": {
+        "operationId": "Store",
+        "responses": {
+          "200": {
+            "description": "New user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyUserCreatedResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "user": 5
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 1002,
+                      "msg": "Not found"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 1003,
+                      "msg": "Already exists"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Create new user.",
+        "summary": "New user.",
+        "tags": [
+          "user"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyUserUpsertRequest"
+              },
+              "example": {
+                "customer": 2,
+                "name": "My Personal Name",
+                "email": "info@fwcloud.net",
+                "username": "fwcusr",
+                "password": "mysecret",
+                "enabled": 1,
+                "role": 1,
+                "allowed_from": "10.99.4.10,192.168.1.1"
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "Update",
+        "responses": {
+          "204": {
+            "description": "Update user"
+          },
+          "400": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 1002,
+                      "msg": "Not found"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Update user's data.",
+        "summary": "Update user.",
+        "tags": [
+          "user"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyUserUpsertRequest"
+              },
+              "example": {
+                "customer": 2,
+                "name": "My Personal Name",
+                "email": "info@fwcloud.net",
+                "username": "fwcloud",
+                "password": "mysecret",
+                "enabled": 1,
+                "role": 1,
+                "allowed_from": "10.99.4.10,192.168.1.1"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/user/changepass": {
+      "put": {
+        "operationId": "ChangePass",
+        "responses": {
+          "204": {
+            "description": "Modify logged user password"
+          },
+          "400": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 1002,
+                      "msg": "Not found"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Modify the password of the logged user.",
+        "summary": "Modify logged user password.",
+        "tags": [
+          "user"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyChangePasswordRequest"
+              },
+              "example": {
+                "password": "mynewsecrec"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/user/get": {
+      "put": {
+        "operationId": "Get",
+        "responses": {
+          "200": {
+            "description": "Get user data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyUserResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "id": 2,
+                      "customer": 2,
+                      "name": "My Personal Name",
+                      "email": "info@fwcloud.net",
+                      "username": "fwcusr",
+                      "password": "mysecret",
+                      "enabled": 1,
+                      "role": 1,
+                      "allowed_from": "10.99.4.10,192.168.1.1",
+                      "last_login": null,
+                      "confirmation_token": null,
+                      "created_at": "2019-05-13T15:11:20.000Z",
+                      "updated_at": "2019-05-13T15:11:20.000Z",
+                      "created_by": 0,
+                      "updated_by": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 1002,
+                      "msg": "Not found"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Get user data.",
+        "summary": "Get user data.",
+        "tags": [
+          "user"
+        ],
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyUserGetRequest"
+              },
+              "example": {
+                "customer": 2,
+                "user": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "/user/del": {
+      "put": {
+        "operationId": "Delete",
+        "responses": {
+          "204": {
+            "description": "Delete user"
+          },
+          "400": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyErrorResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "fwcErr": 1002,
+                      "msg": "Not found"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Delete user from the database.",
+        "summary": "Delete user.",
+        "tags": [
+          "user"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyUserDeleteRequest"
+              },
+              "example": {
+                "customer": 2
+              }
+            }
+          }
+        }
+      }
+    },
+    "/user/restricted": {
+      "put": {
+        "operationId": "Restricted",
+        "responses": {
+          "200": {
+            "description": "Restriction details",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyRestrictionDetailsResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "response": {
+                        "respStatus": true,
+                        "respCode": "ACR_OK",
+                        "respCodeMsg": "Ok",
+                        "respMsg": "",
+                        "errorCode": "",
+                        "errorMsg": ""
+                      },
+                      "data": {}
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No deletion restrictions"
+          },
+          "403": {
+            "description": "Legacy endpoint error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegacyRestrictionDeniedResponse"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": {
+                      "result": true,
+                      "restrictions": {
+                        "CustomerHasUsers": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "Check that there are no restrictions for user deletion.",
+        "summary": "Restrictions for user deletion.",
+        "tags": [
+          "user"
+        ],
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyUserRestrictedRequest"
+              },
+              "example": {
+                "customer": 10,
+                "user": 5
+              }
+            }
+          }
+        }
+      }
+    },
+    "/user/fwcloud": {
+      "post": {
+        "operationId": "EnableFwCloudAccess",
+        "responses": {
+          "204": {
+            "description": "Enable cloud access"
+          }
+        },
+        "description": "Allow a user the access to a fwcloud.",
+        "summary": "Enable cloud access.",
+        "tags": [
+          "user"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyUserFwCloudAccessRequest"
+              },
+              "example": {
+                "user": 5,
+                "fwcloud": 2
+              }
+            }
+          }
+        }
+      }
+    },
+    "/user/fwcloud/del": {
+      "put": {
+        "operationId": "DisableFwCloudAccess",
+        "responses": {
+          "204": {
+            "description": "Disable cloud access"
+          }
+        },
+        "description": "Disable user access to a fwcloud.",
+        "summary": "Disable cloud access.",
+        "tags": [
+          "user"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyUserFwCloudAccessRequest"
+              },
+              "example": {
+                "user": 5,
+                "fwcloud": 2
+              }
+            }
+          }
+        }
+      }
+    },
+    "/user/fwcloud/get": {
+      "put": {
+        "operationId": "ListFwCloudAccess",
+        "responses": {
+          "200": {
+            "description": "List of fwclouds with access",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LegacyFwCloudAccessItem"
+                  },
+                  "type": "array"
+                },
+                "examples": {
+                  "Example 1": {
+                    "value": [
+                      {
+                        "id": 4,
+                        "name": "FWCloud-02",
+                        "created_at": "2019-05-14T11:37:19.000Z",
+                        "updated_at": "2019-05-14T11:37:19.000Z",
+                        "created_by": 0,
+                        "updated_by": 0,
+                        "locked_at": null,
+                        "locked_by": null,
+                        "locked": 0,
+                        "image": "",
+                        "comment": ""
+                      },
+                      {
+                        "id": 5,
+                        "name": "FWCloud-03",
+                        "created_at": "2019-05-14T11:37:24.000Z",
+                        "updated_at": "2019-05-14T11:57:06.000Z",
+                        "created_by": 0,
+                        "updated_by": 0,
+                        "locked_at": "2019-05-14T11:57:06.000Z",
+                        "locked_by": 1,
+                        "locked": 1,
+                        "image": "",
+                        "comment": ""
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "description": "List of fwclouds to which the indicated user has access to.",
+        "summary": "List of fwclouds with access.",
+        "tags": [
+          "user"
+        ],
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LegacyUserFwCloudAccessListRequest"
+              },
+              "example": {
+                "user": 5
               }
             }
           }
