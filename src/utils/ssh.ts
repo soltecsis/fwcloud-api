@@ -37,6 +37,77 @@ function isSudoPasswordPrompt(output: string): boolean {
 }
 
 export default class sshTools {
+  public static uploadFileWithCommand(
+    SSHconn,
+    srcFile: string,
+    command: string,
+    sudo: boolean,
+  ): Promise<void> {
+    const Client = require('ssh2').Client;
+    const conn = new Client();
+    const prompt = '__FWCLOUD_SUDO_PASSWORD__';
+    const ready = '__FWCLOUD_UPLOAD_READY__';
+    const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+    const remoteCommand = `${sudo ? `sudo -S -p ${quote(prompt)} ` : ''}sh -c ${quote(`printf '%s' ${quote(ready)} >&2; ${command}`)}`;
+
+    return new Promise((resolve, reject) => {
+      let stderr = '';
+      let started = false;
+      let passwordSent = false;
+      let input: import('fs').ReadStream;
+      conn
+        .on('ready', () => {
+          conn.exec(remoteCommand, (error, stream) => {
+            if (error) {
+              conn.end();
+              reject(error);
+              return;
+            }
+            stream.resume();
+            stream.stderr.on('data', (data) => {
+              stderr += data.toString();
+              if (sudo && !passwordSent && stderr.includes(prompt)) {
+                passwordSent = true;
+                stream.write(`${SSHconn.password}\n`);
+              }
+              if (!started && stderr.includes(ready)) {
+                started = true;
+                input = require('fs').createReadStream(srcFile);
+                input.on('error', (inputError) => {
+                  stream.destroy();
+                  conn.end();
+                  reject(inputError);
+                });
+                input.pipe(stream);
+              }
+            });
+            stream.on('error', (streamError) => {
+              input?.destroy();
+              conn.end();
+              reject(streamError);
+            });
+            stream.on('close', (code) => {
+              input?.destroy();
+              conn.end();
+              if (code === 0 && started) resolve();
+              else
+                reject(
+                  new Error(
+                    stderr.replaceAll(prompt, '').replaceAll(ready, '') || 'SSH upload failed',
+                  ),
+                );
+            });
+          });
+        })
+        .on('error', (error) => {
+          input?.destroy();
+          conn.end();
+          reject(error);
+        })
+        .connect(SSHconn);
+    });
+  }
+
   public static uploadFile(SSHconn, srcFile, dstFile) {
     const Client = require('ssh2').Client;
     const conn = new Client();
