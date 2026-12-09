@@ -51,6 +51,8 @@ import { Request } from 'express';
 import Query from '../../../database/Query';
 import fwcError from '../../../utils/error_table';
 import fs from 'fs';
+import { HttpException } from '../../../fonaments/exceptions/http/http-exception';
+import { isConfiguredCredential } from '../../../fwcloud-exporter/credentials/non-portable-credentials';
 
 const utilsModel = require('../../../utils/utils.js');
 const sodium = require('libsodium-wrappers');
@@ -734,6 +736,14 @@ export class WireGuard extends Model {
 
       readConfig(sqlCN, (result) => {
         if (!result.length) return reject(new Error('WireGuard configuration not found'));
+        const cn: string = result[0].cn;
+        // Keys can be missing, as after importing the configuration from another console, and a
+        // configuration with an empty key would bring the WireGuard interface down.
+        const requireKey = (key: string, owner: string): void => {
+          if (!isConfiguredCredential(key)) {
+            throw new HttpException(`The WireGuard keys of ${owner} are not configured`, 400);
+          }
+        };
 
         // Header description.
         let wg_cfg = '# FWCloud.net - Developed by SOLTECSIS (https://soltecsis.com)\n';
@@ -758,6 +768,7 @@ export class WireGuard extends Model {
           if (!result || result.length === 0)
             return reject(new Error('WireGuard configuration not found'));
           const wgRow = result[0];
+          requireKey(wgRow.private_key, `'${cn}'`);
 
           wg_cfg += `[Interface]\n`;
           wg_cfg += `PrivateKey = ${await utilsModel.decrypt(wgRow.private_key)}\n`;
@@ -924,13 +935,18 @@ export class WireGuard extends Model {
                           resolve(result[0]);
                         });
                       });
+                      const serverPublicKey = (serverResult as { public_key: string }).public_key;
+                      if (!isDisabled) requireKey(serverPublicKey, `the server of '${cn}'`);
+                      const publicKey: string = await utilsModel.decrypt(serverPublicKey);
                       section = isDisabled
-                        ? `# CLIENT BLOCKED\n# [Peer]\n# PublicKey = ${await utilsModel.decrypt((serverResult as { public_key: string }).public_key)}\n`
-                        : `[Peer]\nPublicKey = ${await utilsModel.decrypt((serverResult as { public_key: string }).public_key)}\n`;
+                        ? `# CLIENT BLOCKED\n# [Peer]\n# PublicKey = ${publicKey}\n`
+                        : `[Peer]\nPublicKey = ${publicKey}\n`;
                     } else {
+                      if (!isDisabled) requireKey(peer.public_key, `'${peer.peer_cn}'`);
+                      const publicKey: string = await utilsModel.decrypt(peer.public_key);
                       section = isDisabled
-                        ? `# CLIENT BLOCKED\n# [Peer]\n# ${peer.peer_cn}\n# PublicKey = ${await utilsModel.decrypt(peer.public_key)}\n`
-                        : `[Peer]\n# ${peer.peer_cn}\nPublicKey = ${await utilsModel.decrypt(peer.public_key)}\n`;
+                        ? `# CLIENT BLOCKED\n# [Peer]\n# ${peer.peer_cn}\n# PublicKey = ${publicKey}\n`
+                        : `[Peer]\n# ${peer.peer_cn}\nPublicKey = ${publicKey}\n`;
                     }
                     for (const option of peer.options) {
                       section += await formatOption(option, isDisabled);

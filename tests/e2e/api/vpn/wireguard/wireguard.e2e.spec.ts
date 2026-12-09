@@ -15,6 +15,8 @@ import { WireGuardController } from '../../../../../src/routes/vpn/wireguard/wir
 import { WireGuardPrefix } from '../../../../../src/models/vpn/wireguard/WireGuardPrefix';
 import { WireGuardOption } from '../../../../../src/models/vpn/wireguard/wireguard-option.model';
 
+const utilsModel = require('../../../../../src/utils/utils.js');
+
 let app: Application;
 let wireGuardService: WireGuardService;
 let loggedUser: User;
@@ -463,6 +465,20 @@ describe(describeName('WireGuard E2E Tests'), () => {
     });
 
     describe('@getFile', async () => {
+      beforeEach(async () => {
+        // The factory leaves the configurations without keys, and none can be generated without them.
+        for (const wireGuard of [
+          fwcProduct.wireguardServer,
+          ...fwcProduct.wireguardClients.values(),
+        ]) {
+          const keys = await WireGuard.generateKeyPair();
+          await manager.getRepository(WireGuard).update(wireGuard.id, {
+            public_key: await utilsModel.encrypt(keys.public_key),
+            private_key: await utilsModel.encrypt(keys.private_key),
+          });
+        }
+      });
+
       it('guest user should not be able to get WireGuard file', async () => {
         await request(app.express)
           .put(_URL().getURL('vpn.wireguard.file.get'))

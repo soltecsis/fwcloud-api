@@ -28,6 +28,9 @@ import { EntityManager } from 'typeorm';
 import { Crt } from '../../../../../src/models/vpn/pki/Crt';
 import { Firewall } from '../../../../../src/models/firewall/Firewall';
 import StringHelper from '../../../../../src/utils/string.helper';
+import { HttpException } from '../../../../../src/fonaments/exceptions/http/http-exception';
+
+const utilsModel = require('../../../../../src/utils/utils.js');
 
 describe(WireGuard.name, () => {
   let fwcloudProduct: FwCloudProduct;
@@ -403,11 +406,93 @@ describe(WireGuard.name, () => {
   });
 
   describe('dumpCfg', () => {
-    it('should return a valid WireGuard configuration string', async () => {
-      const result: any = await WireGuard.dumpCfg(db.getQuery(), fwcloudProduct.wireguardServer.id);
+    /** Gives the configurations keys encrypted by this console and returns their private keys. */
+    const generateKeys = async (...wireGuards: WireGuard[]): Promise<string[]> => {
+      const privateKeys: string[] = [];
+      for (const wireGuard of wireGuards) {
+        const keys = await WireGuard.generateKeyPair();
+        await manager.getRepository(WireGuard).update(wireGuard.id, {
+          public_key: await utilsModel.encrypt(keys.public_key),
+          private_key: await utilsModel.encrypt(keys.private_key),
+        });
+        privateKeys.push(keys.private_key);
+      }
+      return privateKeys;
+    };
+    const client = (cn: string): WireGuard => fwcloudProduct.wireguardClients.get(cn);
+    const dumpCfg = (wireGuard: WireGuard, block?: { clientId: number; blocked: boolean }) =>
+      WireGuard.dumpCfg(db.getQuery(), wireGuard.id, block) as Promise<{ cfg: string }>;
 
-      expect(result).to.exist;
+    it('should return a valid WireGuard configuration string', async () => {
+      const [privateKey] = await generateKeys(
+        fwcloudProduct.wireguardServer,
+        ...fwcloudProduct.wireguardClients.values(),
+      );
+
+      const result = await dumpCfg(fwcloudProduct.wireguardServer);
+
       expect(result.cfg).to.be.a('string');
+      expect(result.cfg).to.include(`PrivateKey = ${privateKey}\n`);
+    });
+
+    it('should refuse configurations without keys', async () => {
+      await generateKeys(...fwcloudProduct.wireguardClients.values());
+
+      const error: HttpException = await expect(
+        dumpCfg(fwcloudProduct.wireguardServer),
+      ).to.be.rejectedWith(
+        HttpException,
+        `The WireGuard keys of 'Wireguard-Server' are not configured`,
+      );
+
+      expect(error.status).to.eq(400);
+    });
+
+    it('should refuse server configurations with an active client without keys', async () => {
+      await generateKeys(
+        fwcloudProduct.wireguardServer,
+        client('WireGuard-Cli-1'),
+        client('WireGuard-Cli-2'),
+      );
+
+      const error: HttpException = await expect(
+        dumpCfg(fwcloudProduct.wireguardServer),
+      ).to.be.rejectedWith(
+        HttpException,
+        `The WireGuard keys of '${fwcloudProduct.crts.get('WireGuard-Cli-3').cn}' are not configured`,
+      );
+
+      expect(error.status).to.eq(400);
+    });
+
+    it('should leave blocked clients without keys commented out', async () => {
+      await generateKeys(
+        fwcloudProduct.wireguardServer,
+        client('WireGuard-Cli-1'),
+        client('WireGuard-Cli-2'),
+      );
+
+      const result = await dumpCfg(fwcloudProduct.wireguardServer, {
+        clientId: client('WireGuard-Cli-3').id,
+        blocked: true,
+      });
+
+      expect(result.cfg).to.include(
+        `# CLIENT BLOCKED\n# [Peer]\n# ${fwcloudProduct.crts.get('WireGuard-Cli-3').cn}\n# PublicKey = \n`,
+      );
+    });
+
+    it('should refuse client configurations whose server has no keys', async () => {
+      await generateKeys(client('WireGuard-Cli-1'));
+
+      const error: HttpException = await expect(
+        dumpCfg(client('WireGuard-Cli-1')),
+      ).to.be.rejectedWith(
+        HttpException,
+        `The WireGuard keys of the server of 'WireGuard-Cli-1' are not configured`,
+      );
+
+      expect(error.status).to.eq(400);
     });
   });
 
