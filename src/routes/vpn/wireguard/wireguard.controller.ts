@@ -19,6 +19,7 @@ import { Request } from 'express';
 import { WireGuardOption } from '../../../models/vpn/wireguard/wireguard-option.model';
 import { GetOptionsDto } from './dto/get.dto.options';
 import { UpdateOptionsDto } from './dto/update.dto.options';
+import { RestoreKeysDto } from './dto/restore-keys.dto';
 
 const fwcError = require('../../../utils/error_table');
 
@@ -325,6 +326,43 @@ export class WireGuardController extends Controller {
     } catch (error) {
       return ResponseBuilder.buildResponse().status(400).body(error);
     }
+  }
+
+  /**
+   * Restores the keys of a configuration that has none, as after importing it from another
+   * console, from its original private key. Peers keep knowing it by the same public key.
+   */
+  @Validate(RestoreKeysDto)
+  async restoreKeys(req: any): Promise<ResponseBuilder> {
+    let privateKey: string;
+    try {
+      // Keys pasted from a file end with a line break.
+      privateKey = (await new PgpHelper(req.session.pgp).decrypt(req.body.private_key)).trim();
+    } catch {
+      throw new HttpException('The WireGuard private key could not be decrypted', 400);
+    }
+
+    await WireGuard.setMissingKeys(req.dbCon, req.body.wireguard, {
+      public_key: await WireGuard.derivePublicKey(privateKey),
+      private_key: privateKey,
+    });
+
+    return ResponseBuilder.buildResponse().status(204);
+  }
+
+  /**
+   * Generates new keys for a configuration that has none, when its original private key is lost.
+   * Its peers have to be configured again with the new public key.
+   */
+  @Validate(GetDto)
+  async regenerateKeys(req: any): Promise<ResponseBuilder> {
+    await WireGuard.setMissingKeys(
+      req.dbCon,
+      req.body.wireguard,
+      await WireGuard.generateKeyPair(),
+    );
+
+    return ResponseBuilder.buildResponse().status(204);
   }
 
   @Validate(GetDto)

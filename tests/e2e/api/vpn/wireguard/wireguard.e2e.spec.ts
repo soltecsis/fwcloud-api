@@ -14,6 +14,8 @@ import { WireGuard } from '../../../../../src/models/vpn/wireguard/WireGuard';
 import { WireGuardController } from '../../../../../src/routes/vpn/wireguard/wireguard.controller';
 import { WireGuardPrefix } from '../../../../../src/models/vpn/wireguard/WireGuardPrefix';
 import { WireGuardOption } from '../../../../../src/models/vpn/wireguard/wireguard-option.model';
+import { PgpHelper } from '../../../../../src/utils/pgp';
+import sinon from 'sinon';
 
 const utilsModel = require('../../../../../src/utils/utils.js');
 
@@ -527,6 +529,110 @@ describe(describeName('WireGuard E2E Tests'), () => {
           .then((response) => {
             expect(response.status).to.equal(200);
           });
+      });
+    });
+
+    describe('@restoreKeys and @regenerateKeys', async () => {
+      const storedKeys = async (wireGuard: WireGuard) => {
+        const { public_key, private_key } = await manager
+          .getRepository(WireGuard)
+          .findOneByOrFail({ id: wireGuard.id });
+        return { public_key, private_key };
+      };
+      const decryptedKeys = async (wireGuard: WireGuard) => {
+        const { public_key, private_key } = await storedKeys(wireGuard);
+        return {
+          public_key: utilsModel.decrypt(public_key),
+          private_key: utilsModel.decrypt(private_key),
+        };
+      };
+      const putKeys = (route: string, sessionId: string, body: object = {}) => {
+        const call = request(app.express).put(_URL().getURL(route));
+        return (sessionId ? call.set('Cookie', [attachSession(sessionId)]) : call).send({
+          fwcloud: fwcProduct.fwcloud.id,
+          wireguard: fwcProduct.wireguardServer.id,
+          ...body,
+        });
+      };
+      const restoreKeys = (sessionId: string, privateKey: string) =>
+        putKeys('vpn.wireguard.keys.restore', sessionId, { private_key: privateKey });
+      const regenerateKeys = (sessionId: string) =>
+        putKeys('vpn.wireguard.keys.regenerate', sessionId);
+
+      beforeEach(() => {
+        // Test sessions have no PGP keys: the private key travels as it is.
+        sinon.stub(PgpHelper.prototype, 'decrypt').callsFake(async (value: string) => value);
+      });
+
+      afterEach(() => sinon.restore());
+
+      it('guest user should not be able to restore or regenerate WireGuard keys', async () => {
+        const { private_key } = await WireGuard.generateKeyPair();
+
+        expect((await restoreKeys(null, private_key)).status).to.equal(401);
+        expect((await regenerateKeys(null)).status).to.equal(401);
+        expect(await storedKeys(fwcProduct.wireguardServer)).to.deep.eq({
+          public_key: '',
+          private_key: '',
+        });
+      });
+
+      it('should restore the keys of a configuration without keys from its private key', async () => {
+        const keys = await WireGuard.generateKeyPair();
+
+        // As pasted from a file.
+        const response = await restoreKeys(loggedUserSessionId, `${keys.private_key}\n`);
+
+        expect(response.status).to.equal(204);
+        expect(await decryptedKeys(fwcProduct.wireguardServer)).to.deep.eq(keys);
+      });
+
+      it('should regenerate the keys of a configuration without keys', async () => {
+        const response = await regenerateKeys(adminUserSessionId);
+
+        expect(response.status).to.equal(204);
+        const keys = await decryptedKeys(fwcProduct.wireguardServer);
+        expect(await WireGuard.derivePublicKey(keys.private_key)).to.eq(keys.public_key);
+      });
+
+      it('should not replace the keys of a configuration that has them', async () => {
+        await manager.getRepository(WireGuard).update(fwcProduct.wireguardServer.id, {
+          public_key: await utilsModel.encrypt('public'),
+          private_key: await utilsModel.encrypt('private'),
+        });
+        const before = await storedKeys(fwcProduct.wireguardServer);
+
+        const restored = await restoreKeys(
+          loggedUserSessionId,
+          (await WireGuard.generateKeyPair()).private_key,
+        );
+        // Each request takes the edit lock of the FWCloud.
+        await manager.query(
+          'UPDATE fwcloud SET locked = 0, locked_by = NULL, locked_at = NULL WHERE id = ?',
+          [fwcProduct.fwcloud.id],
+        );
+        const regenerated = await regenerateKeys(loggedUserSessionId);
+
+        for (const response of [restored, regenerated]) {
+          expect(response.status).to.equal(400);
+          expect(response.body.message).to.equal(
+            'The WireGuard keys of this configuration are already configured',
+          );
+        }
+        expect(await storedKeys(fwcProduct.wireguardServer)).to.deep.eq(before);
+      });
+
+      it('should refuse private keys that are not WireGuard keys', async () => {
+        const response = await restoreKeys(loggedUserSessionId, 'not-a-key');
+
+        expect(response.status).to.equal(400);
+        expect(response.body.message).to.equal(
+          'The WireGuard private key must be 32 bytes encoded in base64',
+        );
+        expect(await storedKeys(fwcProduct.wireguardServer)).to.deep.eq({
+          public_key: '',
+          private_key: '',
+        });
       });
     });
 

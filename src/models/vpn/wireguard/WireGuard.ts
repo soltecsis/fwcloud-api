@@ -175,6 +175,53 @@ export class WireGuard extends Model {
     };
   }
 
+  /** The public key of a WireGuard private key, as `wg pubkey` derives it. */
+  public static async derivePublicKey(privateKey: string): Promise<string> {
+    await sodium.ready;
+
+    let secret: Uint8Array | null;
+    try {
+      secret = sodium.from_base64(privateKey, sodium.base64_variants.ORIGINAL);
+    } catch {
+      secret = null;
+    }
+    if (secret?.length !== sodium.crypto_scalarmult_SCALARBYTES) {
+      throw new HttpException('The WireGuard private key must be 32 bytes encoded in base64', 400);
+    }
+
+    return sodium.to_base64(sodium.crypto_scalarmult_base(secret), sodium.base64_variants.ORIGINAL);
+  }
+
+  /**
+   * Stores the keys of a configuration that has none, as after importing it from another console,
+   * encrypted with the key of this console, and marks its server to be installed again. Keys that
+   * are configured are never replaced, as peers know the configuration by them.
+   */
+  public static async setMissingKeys(
+    dbCon: Query,
+    wireGuardId: number,
+    keys: { public_key: string; private_key: string },
+  ): Promise<void> {
+    const repository = db.getSource().manager.getRepository(WireGuard);
+    const wireGuard: WireGuard = await repository.findOneByOrFail({ id: wireGuardId });
+    if (
+      isConfiguredCredential(wireGuard.public_key) &&
+      isConfiguredCredential(wireGuard.private_key)
+    ) {
+      throw new HttpException(
+        'The WireGuard keys of this configuration are already configured',
+        400,
+      );
+    }
+
+    await repository.update(wireGuardId, {
+      public_key: await utilsModel.encrypt(keys.public_key),
+      private_key: await utilsModel.encrypt(keys.private_key),
+    });
+    // The server configuration holds the public keys of its clients.
+    await this.updateWireGuardStatus(dbCon, wireGuard.parentId ?? wireGuard.id, '|1');
+  }
+
   // Insert new WireGuard configuration register in the database.
   public static addCfg(req: Request): Promise<number> {
     return new Promise(async (resolve, reject) => {
