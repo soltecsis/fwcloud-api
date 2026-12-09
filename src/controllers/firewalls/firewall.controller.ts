@@ -54,7 +54,11 @@ import {
   PolicyScriptCredentialsDto,
   PolicyScriptHistoryEntryDto,
 } from './dtos/policy-script-history.dto';
-import { Communication, FwcAgentInfo } from '../../communications/communication';
+import {
+  Communication,
+  CurrentPolicyComparison,
+  FwcAgentInfo,
+} from '../../communications/communication';
 import { SSHCommunication } from '../../communications/ssh.communication';
 import { AgentCommunication } from '../../communications/agent.communication';
 import { PolicyScriptRetentionService } from '../../models/firewall/policy-script-retention.service';
@@ -393,6 +397,49 @@ export class FirewallController extends Controller {
       await this.getPolicyScriptCommunication(firewall, request)
     ).compareFirewallPolicyScripts(input.file1, input.file2);
 
+    return ResponseBuilder.buildResponse().status(200).body(comparison);
+  }
+
+  @Validate(PolicyScriptCredentialsDto)
+  @OperationId('Compare current firewall policy with installed script.')
+  @Post('{firewall}/policyScripts/current/diff')
+  @SuccessResponse('200', 'Current firewall policy comparison completed')
+  @Example<FirewallApiEnvelopeResponse<CurrentPolicyComparison>>({
+    status: 200,
+    response: 'OK',
+    message: '',
+    data: { status: 'compared', diff: '2c2\n', cleanupError: null },
+  })
+  @Response<FirewallApiErrorEnvelopeResponse>('default', 'Unexpected error')
+  async compareCurrentPolicyScript(
+    @Request() request: ExpressRequest,
+    @Body() requestBody: PolicyScriptCredentialsDto,
+    @Path() fwcloud: number,
+    @Path('firewall') firewallId: number,
+  ): Promise<ResponseBuilder> {
+    const firewall = await this.getPolicyScriptFirewall(
+      Number.parseInt(String(request.params.fwcloud)),
+      Number.parseInt(String(request.params.firewall)),
+    );
+    (await FirewallPolicy.history(firewall, request.session.user)).authorize();
+
+    let compiledFirewall = firewall;
+    if (firewall.clusterId) {
+      const masters = await db
+        .getSource()
+        .manager.getRepository(Firewall)
+        .find({
+          where: { fwCloudId: firewall.fwCloudId, clusterId: firewall.clusterId, fwmaster: 1 },
+        });
+      if (masters.length !== 1) throw new HttpException('Cluster must have one master node', 400);
+      compiledFirewall = masters[0];
+      (await FirewallPolicy.history(compiledFirewall, request.session.user)).authorize();
+    }
+    const sourcePath = compiledFirewall.getPolicyFilePath();
+    if (!sourcePath) throw new HttpException('Compiled policy script path is unavailable', 400);
+    const comparison = await (
+      await this.getPolicyScriptCommunication(firewall, request)
+    ).compareCurrentFirewallPolicy(sourcePath);
     return ResponseBuilder.buildResponse().status(200).body(comparison);
   }
 

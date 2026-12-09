@@ -44,6 +44,7 @@ import {
   CrowdSecTransitionActivation,
   CrowdSecTransitionPrepare,
   CrowdSecTransitionTarget,
+  CurrentPolicyComparison,
   FwcAgentInfo,
   OpenVPNHistoryRecord,
   OpenVPNStatusSamplingAgentConfig,
@@ -55,6 +56,7 @@ import {
   PolicyScriptComparison,
   PolicyScriptContent,
   PolicyScriptHistoryEntry,
+  TEMPORARY_POLICY_SCRIPT_NAME,
   SystemCtlInfo,
 } from './communication';
 import axios, { AxiosRequestConfig, AxiosResponse, CancelTokenSource } from 'axios';
@@ -861,6 +863,74 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
     } catch (error) {
       this.handleRequestException(error);
     }
+  }
+
+  async compareCurrentFirewallPolicy(sourcePath: string): Promise<CurrentPolicyComparison> {
+    let temporaryPath: string;
+    let result: CurrentPolicyComparison;
+    let cleanupError: string | null = null;
+    let uploadAttempted = false;
+    try {
+      const script = await fs.promises.readFile(sourcePath);
+      uploadAttempted = true;
+      const response = await axios.post<{ path: string }>(
+        `${this.url}/api/v1/fwcloud_script/temporary`,
+        script,
+        {
+          ...this.config,
+          headers: { ...this.config.headers, 'Content-Type': 'application/octet-stream' },
+        },
+      );
+      temporaryPath = response.data?.path;
+      if (
+        response.status !== 200 ||
+        typeof temporaryPath !== 'string' ||
+        !path.posix.isAbsolute(temporaryPath) ||
+        path.posix.basename(temporaryPath) !== TEMPORARY_POLICY_SCRIPT_NAME
+      ) {
+        throw new Error('Unexpected temporary policy upload response');
+      }
+      const scriptName: string = require('../config/config').get('policy').script_name;
+      if (
+        !scriptName ||
+        scriptName === '.' ||
+        scriptName === '..' ||
+        scriptName === TEMPORARY_POLICY_SCRIPT_NAME ||
+        path.posix.basename(scriptName) !== scriptName
+      ) {
+        throw new Error('Invalid installed policy script name');
+      }
+      const installedPath = path.posix.join(path.posix.dirname(temporaryPath), scriptName);
+      const comparison = await this.compareFirewallPolicyScripts(installedPath, temporaryPath);
+      result = { status: 'compared', diff: comparison.diff, cleanupError: null };
+    } catch (error) {
+      if (
+        axios.isAxiosError(error) &&
+        error.response?.status === 400 &&
+        error.response.data?.message === 'Installed policy script not found'
+      ) {
+        return { status: 'installed_script_missing' };
+      }
+      result = {
+        status: 'failed',
+        error: error instanceof Error ? error.message : String(error),
+        cleanupError: null,
+      };
+    } finally {
+      if (temporaryPath && path.posix.basename(temporaryPath) === TEMPORARY_POLICY_SCRIPT_NAME) {
+        try {
+          await axios.delete(`${this.url}/api/v1/fwcloud_script/temporary`, {
+            ...this.config,
+            data: { file: temporaryPath },
+          });
+        } catch (error) {
+          cleanupError = error instanceof Error ? error.message : String(error);
+        }
+      } else if (uploadAttempted && result?.status === 'failed') {
+        cleanupError = 'Unable to determine the temporary policy path for cleanup';
+      }
+    }
+    return { ...result, cleanupError };
   }
 
   async installOpenVPNServerConfigs(

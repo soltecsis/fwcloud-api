@@ -543,6 +543,91 @@ describe(AgentCommunication.name, () => {
   });
 
   describe('policy script history', () => {
+    it('compares the installed script name configured by the API without loading history', async () => {
+      const config = require('../../../src/config/config');
+      sinon.stub(config, 'get').withArgs('policy').returns({ script_name: 'custom-policy.sh' });
+      const post = sinon.stub(axios, 'post');
+      post
+        .onFirstCall()
+        .resolves({ status: 200, data: { path: '/etc/fwcloud/fwcloud-not-installed.sh' } });
+      post.onSecondCall().resolves({ status: 200, data: { diff: '' } });
+      const get = sinon.stub(axios, 'get');
+      sinon.stub(axios, 'delete').resolves({ status: 200 });
+      expect((await agent.compareCurrentFirewallPolicy(__filename)).status).to.equal('compared');
+      expect(post.secondCall.args[1]).to.deep.equal({
+        file1: '/etc/fwcloud/custom-policy.sh',
+        file2: '/etc/fwcloud/fwcloud-not-installed.sh',
+      });
+      expect(get.notCalled).to.be.true;
+    });
+    it('reports when an upload failure leaves the temporary path unknown', async () => {
+      sinon.stub(axios, 'post').rejects(new Error('connection lost'));
+      expect(await agent.compareCurrentFirewallPolicy(__filename)).to.deep.equal({
+        status: 'failed',
+        error: 'connection lost',
+        cleanupError: 'Unable to determine the temporary policy path for cleanup',
+      });
+    });
+    it('reports a missing installed script from the upload without requesting a diff', async () => {
+      const post = sinon.stub(axios, 'post').rejects({
+        isAxiosError: true,
+        response: { status: 400, data: { message: 'Installed policy script not found' } },
+      });
+      const remove = sinon.stub(axios, 'delete');
+      expect(await agent.compareCurrentFirewallPolicy(__filename)).to.deep.equal({
+        status: 'installed_script_missing',
+      });
+      expect(post.calledOnce).to.be.true;
+      expect(remove.notCalled).to.be.true;
+    });
+
+    it('reports comparison and cleanup failures separately', async () => {
+      const post = sinon.stub(axios, 'post');
+      post
+        .onFirstCall()
+        .resolves({ status: 200, data: { path: '/etc/fwcloud/fwcloud-not-installed.sh' } });
+      post.onSecondCall().rejects(new Error('diff failed'));
+      sinon.stub(axios, 'delete').rejects(new Error('cleanup failed'));
+      expect(await agent.compareCurrentFirewallPolicy(__filename)).to.deep.equal({
+        status: 'failed',
+        error: 'diff failed',
+        cleanupError: 'cleanup failed',
+      });
+    });
+    it('uploads, compares and removes the temporary policy', async () => {
+      const uploadAndDiff = sinon.stub(axios, 'post');
+      uploadAndDiff
+        .onFirstCall()
+        .resolves({ status: 200, data: { path: '/etc/fwcloud/fwcloud-not-installed.sh' } });
+      uploadAndDiff.onSecondCall().resolves({ status: 200, data: { diff: 'difference' } });
+      const remove = sinon.stub(axios, 'delete').resolves({ status: 200 });
+      expect(await agent.compareCurrentFirewallPolicy(__filename)).to.deep.equal({
+        status: 'compared',
+        diff: 'difference',
+        cleanupError: null,
+      });
+      expect(uploadAndDiff.secondCall.args[1]).to.deep.equal({
+        file1: '/etc/fwcloud/fwcloud.sh',
+        file2: '/etc/fwcloud/fwcloud-not-installed.sh',
+      });
+      expect(remove.firstCall.args[1].data).to.deep.equal({
+        file: '/etc/fwcloud/fwcloud-not-installed.sh',
+      });
+    });
+
+    it('retains the comparison when temporary policy deletion fails', async () => {
+      const uploadAndDiff = sinon.stub(axios, 'post');
+      uploadAndDiff
+        .onFirstCall()
+        .resolves({ status: 200, data: { path: '/etc/fwcloud/fwcloud-not-installed.sh' } });
+      uploadAndDiff.onSecondCall().resolves({ status: 200, data: { diff: '' } });
+      sinon.stub(axios, 'delete').rejects(new Error('cleanup failed'));
+      expect(await agent.compareCurrentFirewallPolicy(__filename)).to.deep.equal({
+        status: 'compared',
+        diff: '',
+        cleanupError: 'cleanup failed',
+      });
+    });
     it('returns the backup reported by a coordinated installation', async () => {
       sinon
         .stub(agent as any, 'createPolicyWebSocket')

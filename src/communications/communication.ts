@@ -299,6 +299,12 @@ export type CrowdSecAlertsQuery = {
   ip?: string;
   range?: string;
 };
+export type CurrentPolicyComparison =
+  | { status: 'installed_script_missing' }
+  | { status: 'compared'; diff: string; cleanupError: string | null }
+  | { status: 'failed'; error: string; cleanupError: string | null };
+
+export const TEMPORARY_POLICY_SCRIPT_NAME = 'fwcloud-not-installed.sh';
 
 type ErrorWithCode = {
   code: string;
@@ -391,6 +397,7 @@ export abstract class Communication<ConnectionData> {
     file1: string,
     file2: string,
   ): Promise<PolicyScriptComparison>;
+  abstract compareCurrentFirewallPolicy(sourcePath: string): Promise<CurrentPolicyComparison>;
   abstract getFirewallInterfaces(): Promise<string>;
   abstract getFirewallIptablesSave(): Promise<string[]>;
   abstract ping(): Promise<void>;

@@ -120,6 +120,49 @@ try {
     operation.responses['409'] = { description: 'Policy script cleanup is already running' };
   }
 
+  const currentPolicyComparison =
+    spec.paths?.['/fwclouds/{fwcloud}/firewalls/{firewall}/policyScripts/current/diff']?.post
+      ?.responses?.['200']?.content?.['application/json'];
+  if (currentPolicyComparison) {
+    const cleanupError = { type: 'string', nullable: true };
+    currentPolicyComparison.schema = {
+      type: 'object',
+      required: ['status', 'response', 'message', 'data'],
+      properties: {
+        status: { type: 'integer' },
+        response: { type: 'string' },
+        message: { type: 'string' },
+        data: {
+          oneOf: [
+            {
+              type: 'object',
+              required: ['status'],
+              properties: { status: { type: 'string', enum: ['installed_script_missing'] } },
+            },
+            {
+              type: 'object',
+              required: ['status', 'diff', 'cleanupError'],
+              properties: {
+                status: { type: 'string', enum: ['compared'] },
+                diff: { type: 'string' },
+                cleanupError,
+              },
+            },
+            {
+              type: 'object',
+              required: ['status', 'error', 'cleanupError'],
+              properties: {
+                status: { type: 'string', enum: ['failed'] },
+                error: { type: 'string' },
+                cleanupError,
+              },
+            },
+          ],
+        },
+      },
+    };
+  }
+
   fs.writeFileSync(specFile, JSON.stringify(spec, null, 2) + '\n');
 } catch (error) {
   console.error(error);
