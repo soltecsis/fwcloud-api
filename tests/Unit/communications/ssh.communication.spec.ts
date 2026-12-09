@@ -584,6 +584,42 @@ describe(SSHCommunication.name, () => {
       runCommand = sinon.stub(sshTools, 'runCommand');
     });
 
+    it('compares the current policy and cleans the temporary upload', async () => {
+      runCommand.onCall(0).resolves('__FWCLOUD_ACTIVE_POLICY__=/etc/fwcloud/fwcloud.sh\n');
+      runCommand.onCall(1).resolves('difference');
+      runCommand.onCall(2).resolves('');
+      const upload = sinon.stub(sshTools, 'uploadFileWithCommand').resolves();
+      expect(await ssh.compareCurrentFirewallPolicy(__filename)).to.deep.equal({
+        status: 'compared',
+        diff: 'difference',
+        cleanupError: null,
+      });
+      expect(upload.calledOnce).to.be.true;
+      expect(upload.firstCall.args[2]).to.contain("cat > '/etc/fwcloud/fwcloud-not-installed.sh'");
+      expect(runCommand.getCall(1).args[1]).to.contain('diff');
+      expect(runCommand.getCall(2).args[1]).to.contain('fwcloud-not-installed.sh');
+    });
+
+    it('does not upload when no installed script exists', async () => {
+      runCommand.resolves('');
+      const upload = sinon.stub(sshTools, 'uploadFileWithCommand');
+      expect(await ssh.compareCurrentFirewallPolicy(__filename)).to.deep.equal({
+        status: 'installed_script_missing',
+      });
+      expect(upload.notCalled).to.be.true;
+    });
+
+    it('reports both upload and temporary cleanup failures', async () => {
+      runCommand.onCall(0).resolves('__FWCLOUD_ACTIVE_POLICY__=/etc/fwcloud/fwcloud.sh\n');
+      runCommand.onCall(1).rejects(new Error('cleanup failed'));
+      sinon.stub(sshTools, 'uploadFileWithCommand').rejects(new Error('upload failed'));
+      expect(await ssh.compareCurrentFirewallPolicy(__filename)).to.deep.equal({
+        status: 'failed',
+        error: 'upload failed',
+        cleanupError: 'cleanup failed',
+      });
+    });
+
     it('accepts a regular script and rejects a symbolic link to it', () => {
       const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fwcloud-policy-history-'));
       const script = path.join(directory, 'fwcloud.sh');
