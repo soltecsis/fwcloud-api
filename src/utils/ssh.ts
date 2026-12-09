@@ -63,6 +63,7 @@ export default class sshTools {
               reject(error);
               return;
             }
+            stream.resume();
             stream.stderr.on('data', (data) => {
               stderr += data.toString();
               if (sudo && !passwordSent && stderr.includes(prompt)) {
