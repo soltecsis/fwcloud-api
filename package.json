@@ -127,7 +127,8 @@
     "nodemon": {
       "chokidar": "6.0.0"
     },
-    "@tsoa/cli": "7.0.0-alpha.0"
+    "@tsoa/cli": "7.0.0-alpha.0",
+    "@tsoa/runtime": "7.0.0-alpha.0"
   },
   "allowScripts": {
     "cpu-features@0.0.10": true,
