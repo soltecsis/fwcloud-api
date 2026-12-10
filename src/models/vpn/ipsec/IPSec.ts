@@ -52,6 +52,7 @@ import Query from '../../../database/Query';
 import fwcError from '../../../utils/error_table';
 import fs from 'fs';
 import { IPSEC_OPTIONS, PSK_KEY_OPTION } from '../../../routes/vpn/ipsec/dto/store.dto';
+import { HttpException } from '../../../fonaments/exceptions/http/http-exception';
 import config from '../../../config/config';
 import path from 'path';
 
@@ -76,6 +77,12 @@ export class IPSec extends Model {
 
   @Column()
   status: number;
+
+  @Column()
+  type: number;
+
+  @Column()
+  name: string;
 
   @Column()
   created_at: Date;
@@ -199,14 +206,27 @@ export class IPSec extends Model {
 
   private static buildClientWithoutServerSecretLine(
     options: IPSecOption[],
-    peerId: number,
+    peer: { id: number; name: string },
   ): string | null {
     const leftId = this.getOptionArgValue(options, 'leftid');
     const rightId = this.getOptionArgValue(options, 'rightid');
     const right = this.getOptionArgValue(options, 'right');
     const psk = this.getOptionArgValue(options, PSK_KEY_OPTION);
 
-    if (!psk) return null;
+    if (!psk) {
+      // The PSK can be missing, as after importing the configuration from another console, and a
+      // secrets file without it would break the connection.
+      const usesPsk: boolean = ['leftauth', 'rightauth'].some(
+        (name) => this.getOptionArgValue(options, name).toLowerCase() === 'psk',
+      );
+      if (usesPsk) {
+        throw new HttpException(
+          `The PSK of IPsec configuration '${peer.name ?? peer.id}' is not configured`,
+          400,
+        );
+      }
+      return null;
+    }
 
     const escapedPsk = psk.replace(/"/g, '\\"');
     if (leftId && rightId) {
@@ -217,7 +237,7 @@ export class IPSec extends Model {
 
     if (!right) {
       throw new Error(
-        `Missing 'right' option for IPSec PSK secrets in client without server (id=${peerId})`,
+        `Missing 'right' option for IPSec PSK secrets in client without server (id=${peer.id})`,
       );
     }
     return `${right} : PSK "${escapedPsk}"\n`;
@@ -227,9 +247,9 @@ export class IPSec extends Model {
     dbCon: Query,
     firewall: number,
   ): Promise<string | null> {
-    const peers: Array<{ id: number }> = await new Promise((resolve, reject) =>
+    const peers: Array<{ id: number; name: string }> = await new Promise((resolve, reject) =>
       dbCon.query(
-        `SELECT id
+        `SELECT id, name
          FROM ipsec
          WHERE firewall = ?
            AND ipsec IS NULL
@@ -242,14 +262,14 @@ export class IPSec extends Model {
 
     const peersWithOptions = await Promise.all(
       peers.map(async (peer) => ({
-        id: peer.id,
+        peer,
         options: (await IPSec.getOptData(dbCon, peer.id)) as IPSecOption[],
       })),
     );
 
     const secretsLines: string[] = [];
-    for (const peer of peersWithOptions) {
-      const secretLine = this.buildClientWithoutServerSecretLine(peer.options, peer.id);
+    for (const { peer, options } of peersWithOptions) {
+      const secretLine = this.buildClientWithoutServerSecretLine(options, peer);
       if (secretLine) secretsLines.push(secretLine);
     }
 

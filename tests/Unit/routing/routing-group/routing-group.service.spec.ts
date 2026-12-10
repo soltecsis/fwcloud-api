@@ -11,6 +11,7 @@ import { RoutingTable } from '../../../../src/models/routing/routing-table/routi
 import StringHelper from '../../../../src/utils/string.helper';
 import { expect, testSuite } from '../../../mocha/global-setup';
 import db from '../../../../src/database/database-manager';
+import sinon from 'sinon';
 
 describe(RoutingGroupService.name, () => {
   let fwCloud: FwCloud;
@@ -69,6 +70,49 @@ describe(RoutingGroupService.name, () => {
           fwCloudId: fwCloud.id,
           firewallId: firewall.id,
           id: group.id,
+        }),
+      ).to.be.null;
+    });
+  });
+
+  describe('remove', () => {
+    it('should remove the group once its rules no longer belong to it', async () => {
+      const rules = manager.getRepository(RoutingRule);
+      const update = rules.update.bind(rules);
+      // Rules still in the group when it is deleted would break the foreign key of routing_r.
+      const slowUpdate = sinon.stub(rules, 'update').callsFake(async (criteria, values) => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return update(criteria, values);
+      });
+
+      try {
+        await service.remove({ fwCloudId: fwCloud.id, firewallId: firewall.id, id: group.id });
+      } finally {
+        slowUpdate.restore();
+      }
+
+      expect(
+        await service.findOneInPath({
+          fwCloudId: fwCloud.id,
+          firewallId: firewall.id,
+          id: group.id,
+        }),
+      ).to.be.null;
+      expect((await rules.findOneByOrFail({ id: rule.id })).routingGroupId).to.be.null;
+    });
+
+    it('should remove a group without rules', async () => {
+      const empty: RoutingGroup = await manager
+        .getRepository(RoutingGroup)
+        .save({ name: 'empty', firewallId: firewall.id });
+
+      await service.remove({ fwCloudId: fwCloud.id, firewallId: firewall.id, id: empty.id });
+
+      expect(
+        await service.findOneInPath({
+          fwCloudId: fwCloud.id,
+          firewallId: firewall.id,
+          id: empty.id,
         }),
       ).to.be.null;
     });

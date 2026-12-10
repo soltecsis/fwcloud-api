@@ -78,3 +78,61 @@ The optional `idgroup` sets the group of the pasted rules:
 Values that would split a group, or `null`/another group with `pasteOffset: 0` on a move, return
 HTTP 400 "Not allowed". Unknown groups and groups of other firewalls return HTTP 400 "Not found".
 Moves run in a single transaction and remove the groups they leave empty.
+
+## FWCloud export credentials
+
+FWCloud exports leave out the credentials encrypted with the key of the console (`crypt.secret`),
+because another console cannot decrypt them:
+
+| Category | Stored in | Value in the export |
+| --- | --- | --- |
+| `ssh_username`, `ssh_password` | `firewall.install_user`, `firewall.install_pass` | `null` |
+| `agent_api_key` | `firewall.install_apikey` | `null` |
+| `wireguard_keys` | `wireguard.public_key`, `wireguard.private_key` | `''` |
+| `ipsec_psk` | `ipsec_opt.arg` of the `<<psk>>` option | `''` |
+
+The rest of the configuration is exported as before, including the communication settings
+(protocol, install address, interface and port). The snapshots of the FWCloud are copied into the
+export the same way. Credentials that were not set (`null` or `''`) are kept: an empty API key is
+valid for agents that have API keys disabled. Exporting does not change the FWCloud or its
+snapshots, and snapshots keep their credentials.
+
+`POST /fwclouds/import` returns the imported FWCloud as before, plus `migration_warnings`: the
+resources whose credentials must be configured again. The list is empty when there are none.
+
+```json
+"migration_warnings": [
+  {
+    "reason": "omitted_from_export",
+    "type": "wireguard",
+    "id": 42,
+    "name": "WireGuard-Server",
+    "parent": { "type": "firewall", "id": 7, "name": "fw1" },
+    "credentials": ["wireguard_keys"]
+  }
+]
+```
+
+- `reason` is `omitted_from_export`, or `incompatible_encryption_key` for an export made before
+  this change by another console. Such an export still carries its credentials, encrypted with the
+  key of the other console; the import drops them before storing anything.
+- `type` is `firewall`, `cluster_node`, `wireguard` or `ipsec`, and `id` is the imported id.
+  Cluster nodes have their cluster as `parent`. VPN configurations have their firewall or cluster.
+- `credentials` lists the categories of the table above. Warnings never include values.
+
+Restoring a snapshot made by another console drops its credentials the same way. Snapshots made by
+this console restore their credentials.
+
+Until their credentials are configured again, installing these resources returns HTTP 400 with
+the reason, for example "SSH credentials are required to connect to firewall 'fw1'" or "The
+WireGuard keys of 'WireGuard-Server' are not configured". SSH credentials, API keys and PSKs are
+configured again with the usual edit routes. WireGuard keys identify the configuration to its peers,
+so they have their own routes:
+
+| Route | Body | Result |
+| --- | --- | --- |
+| `PUT /vpn/wireguard/keys/restore` | `fwcloud`, `wireguard`, `private_key` | Restores the original keys. `private_key` is encrypted with the PGP key of the session. The public key is derived from it, so the peers keep working. |
+| `PUT /vpn/wireguard/keys/regenerate` | `fwcloud`, `wireguard` | Generates new keys. The peers must be configured again with the new public key. |
+
+Both routes return HTTP 204 and mark the WireGuard server to be installed again. They return HTTP
+400 when the configuration already has keys.

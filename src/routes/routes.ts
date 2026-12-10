@@ -161,6 +161,12 @@ export class Routes extends RouteCollection {
           router.put('/', WireGuardController, 'update').name('vpn.wireguard.update');
           router.put('/get', WireGuardController, 'get').name('vpn.wireguard.get');
           router.put('/file/get', WireGuardController, 'getFile').name('vpn.wireguard.file.get');
+          router
+            .put('/keys/restore', WireGuardController, 'restoreKeys')
+            .name('vpn.wireguard.keys.restore');
+          router
+            .put('/keys/regenerate', WireGuardController, 'regenerateKeys')
+            .name('vpn.wireguard.keys.regenerate');
           router.put('/ipobj/get', WireGuardController, 'getIpObj').name('vpn.wireguard.ipobj.get');
           router.put('/ip/get', WireGuardController, 'getIp').name('vpn.wireguard.ip.get');
           router.put('/info/get', WireGuardController, 'getInfo').name('vpn.wireguard.info.get');

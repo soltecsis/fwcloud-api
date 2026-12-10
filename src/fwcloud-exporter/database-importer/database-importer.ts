@@ -38,9 +38,12 @@ import { EventEmitter } from 'events';
 import { Worker } from 'worker_threads';
 import { InputData, OutputData } from './terraform_table.worker';
 import { ProgressNoticePayload } from '../../sockets/messages/socket-message';
-import db from '../../database/database-manager';
 import { AuditEventService } from '../../models/audit/AuditEvent.service';
 import { randomUUID } from 'crypto';
+import {
+  RemovedCredentials,
+  removeNonPortableCredentials,
+} from '../credentials/non-portable-credentials';
 
 type ImportTableCounts = {
   inserted: number;
@@ -67,6 +70,7 @@ const MAX_AUDIT_ERROR_LENGTH = 512;
 export class DatabaseImporter {
   protected _mapper: ImportMapping;
   protected _idManager: IdManager;
+  protected _removedCredentials: RemovedCredentials[] = [];
 
   constructor(protected readonly eventEmitter: EventEmitter = new EventEmitter()) {}
 
@@ -76,6 +80,14 @@ export class DatabaseImporter {
 
   get idManager(): IdManager {
     return this._idManager;
+  }
+
+  /**
+   * Credentials the last import dropped because another console encrypted them. Ids are the
+   * exported ones.
+   */
+  get removedCredentials(): RemovedCredentials[] {
+    return this._removedCredentials;
   }
 
   public async import(snapshot: Snapshot): Promise<FwCloud> {
@@ -90,6 +102,11 @@ export class DatabaseImporter {
     const data: ExporterResult = new ExporterResult(
       JSON.parse(fs.readFileSync(path.join(snapshot.path, Snapshot.DATA_FILENAME)).toString()),
     );
+    // Credentials encrypted by another console cannot be decrypted here: drop them before
+    // anything is persisted.
+    this._removedCredentials = snapshot.isHashCompatible()
+      ? []
+      : removeNonPortableCredentials(data.getAll());
     const tableNames = data.getTableNames();
     const totals: ImportTotals = {
       inserted: 0,
@@ -208,17 +225,6 @@ export class DatabaseImporter {
       });
       fwCloudName = fwCloud?.name ?? null;
 
-      if (!snapshot.isHashCompatible()) {
-        const updateResult = await db.getSource().manager.getRepository(Firewall).update(
-          { fwCloudId: fwCloud.id },
-          {
-            install_user: null,
-            install_pass: null,
-          },
-        );
-        totals.updated += this.normalizeCount(updateResult?.affected);
-      }
-
       await DatabaseImporter.importDataDirectories(snapshot.path, fwCloud, this._mapper);
 
       await this.finishImportAudit(auditEventService, {
@@ -298,6 +304,8 @@ export class DatabaseImporter {
         snapshotPath: snapshot.path,
         fileName: path.basename(snapshotFilePath),
         hashCompatible: snapshot.isHashCompatible(),
+        // Resources whose encrypted values were dropped because another console encrypted them.
+        incompatibleEncryptedResources: this._removedCredentials.length,
         tableCount: tableNames.length,
       },
     });
@@ -462,10 +470,6 @@ export class DatabaseImporter {
     }
 
     return 0;
-  }
-
-  protected normalizeCount(value: unknown): number {
-    return this.readCountCandidate(value) ?? 0;
   }
 
   protected readCountCandidate(value: unknown): number | null {

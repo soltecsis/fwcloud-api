@@ -36,6 +36,10 @@ import * as path from 'path';
 import { Snapshot } from '../../../src/snapshots/snapshot';
 import sinon from 'sinon';
 import db from '../../../src/database/database-manager';
+import { Firewall } from '../../../src/models/firewall/Firewall';
+import { DatabaseImporter } from '../../../src/fwcloud-exporter/database-importer/database-importer';
+
+const utilsModel = require('../../../src/utils/utils.js');
 
 describe(describeName('FwCloudExport E2E Tests'), () => {
   let app: Application;
@@ -137,7 +141,74 @@ describe(describeName('FwCloudExport E2E Tests'), () => {
             expect((await manager.getRepository(FwCloud).find()).length).to.be.deep.eq(
               fwCloudCount + 1,
             );
+            const imported: FwCloud = await manager
+              .getRepository(FwCloud)
+              .findOneByOrFail({ id: response.body.data.id });
+            expect(response.body.data).to.deep.eq({
+              ...JSON.parse(JSON.stringify(imported)),
+              migration_warnings: [],
+            });
           });
+      });
+
+      it('should list the credentials that must be configured again', async () => {
+        const source: FwCloud = await manager
+          .getRepository(FwCloud)
+          .save(manager.getRepository(FwCloud).create({ name: StringHelper.randomize(10) }));
+        await manager.getRepository(Firewall).save(
+          manager.getRepository(Firewall).create({
+            name: 'ssh-firewall',
+            fwCloudId: source.id,
+            install_user: await utilsModel.encrypt('user'),
+            install_pass: await utilsModel.encrypt('password'),
+          }),
+        );
+        await manager
+          .getRepository(Firewall)
+          .save(
+            manager
+              .getRepository(Firewall)
+              .create({ name: 'firewall-without-credentials', fwCloudId: source.id }),
+          );
+        const sourceExport: FwCloudExport = await fwCloudExportService.create(source, adminUser);
+
+        const response = await request(app.express)
+          .post(_URL().getURL('fwclouds.exports.import'))
+          .attach('file', sourceExport.exportPath)
+          .set('Cookie', [attachSession(adminUserSessionId)])
+          .expect(201);
+
+        const imported: Firewall = await manager
+          .getRepository(Firewall)
+          .findOneByOrFail({ fwCloudId: response.body.data.id, name: 'ssh-firewall' });
+        expect(response.body.data.name).to.eq(source.name);
+        expect(response.body.data.migration_warnings).to.deep.eq([
+          {
+            reason: 'omitted_from_export',
+            type: 'firewall',
+            id: imported.id,
+            name: 'ssh-firewall',
+            credentials: ['ssh_username', 'ssh_password'],
+          },
+        ]);
+      });
+
+      it('should not return warnings when the import fails', async () => {
+        const stub = sinon
+          .stub(DatabaseImporter.prototype, 'import')
+          .rejects(new Error('forced import failure'));
+
+        try {
+          const response = await request(app.express)
+            .post(_URL().getURL('fwclouds.exports.import'))
+            .attach('file', fwCloudExport.exportPath)
+            .set('Cookie', [attachSession(adminUserSessionId)]);
+
+          expect(response.status).to.be.at.least(400);
+          expect(JSON.stringify(response.body)).to.not.include('migration_warnings');
+        } finally {
+          stub.restore();
+        }
       });
 
       it('should return 422 if a file is not provided', async () => {
