@@ -39,6 +39,12 @@ export enum CrowdSecInstallationMode {
   Machine = 'machine',
 }
 
+export enum CrowdSecBouncerSetupState {
+  NotApplicable = 'not_applicable',
+  Pending = 'pending',
+  Configured = 'configured',
+}
+
 @Entity({ name: tableName })
 @Index(['firewallId'], { unique: true })
 @Index(['centralFirewallId'])
@@ -72,6 +78,12 @@ export class CrowdSecInstallation extends Model {
 
   @Column({ name: 'local_remediation', type: 'boolean', default: false })
   localRemediation: boolean;
+
+  @Column({ name: 'bouncer_setup_state', type: 'varchar', length: 16, default: 'not_applicable' })
+  bouncerSetupState: CrowdSecBouncerSetupState;
+
+  @Column({ name: 'bouncer_configured_backend', type: 'varchar', length: 16, nullable: true })
+  bouncerConfiguredBackend: 'iptables' | 'nftables' | null;
 
   @Column({ name: 'machine_connectivity_pending', type: 'boolean', default: false })
   machineConnectivityPending: boolean;
