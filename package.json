@@ -121,13 +121,14 @@
       "cross-spawn": "7.1.2"
     },
     "glob": "15.0.0",
-    "minimatch@>=7.0.0 <=11.0.9": "11.0.10",
+    "minimatch@>=7.0.0 <=11.0.10": "11.0.10",
     "serialize-javascript": "7.1.4",
     "ts-deepmerge": "8.0.0",
     "nodemon": {
       "chokidar": "5.0.0"
     },
-    "@tsoa/cli": "7.0.0-alpha.0"
+    "@tsoa/cli": "7.0.0-alpha.0",
+    "@tsoa/runtime": "7.0.0-alpha.0"
   },
   "allowScripts": {
     "cpu-features@0.0.10": true,
