@@ -5,17 +5,21 @@ import { NonPortableCredential, RemovedCredentials } from './non-portable-creden
  * `omitted_from_export`: the export left the credentials out on purpose.
  * `incompatible_encryption_key`: a legacy export carried credentials encrypted by another console,
  * and the import dropped them.
+ * `missing_from_export`: the archive had no complete WireGuard key pair or omission record.
  */
-export type CredentialMigrationReason = 'omitted_from_export' | 'incompatible_encryption_key';
+export type CredentialMigrationReason =
+  'omitted_from_export' | 'incompatible_encryption_key' | 'missing_from_export';
 
 type ResourceReference = { type: string; id: number; name: string | null };
 
-/** An imported resource whose credentials must be configured again. Ids are the imported ones. */
+/** An imported resource whose credentials were removed or regenerated. Ids are the imported ones. */
 export type CredentialMigrationWarning = ResourceReference & {
   reason: CredentialMigrationReason;
   /** Where the resource is shown: the cluster of a node, the firewall or cluster of a VPN. */
   parent?: ResourceReference;
   credentials: NonPortableCredential[];
+  /** The import generated a new WireGuard key pair. Peers need its new public key. */
+  regenerated?: true;
 };
 
 /** Maps the id a row had in the export to the id the import gave it. */
@@ -28,6 +32,7 @@ export function buildCredentialMigrationWarnings(
   reason: CredentialMigrationReason,
   data: ExporterResultData,
   importedId: ImportedIdResolver,
+  regeneratedWireGuardIds?: ReadonlySet<number>,
 ): CredentialMigrationWarning[] {
   const find = (table: string, id: unknown): ExportedRow | undefined =>
     id === null || id === undefined
@@ -70,6 +75,16 @@ export function buildCredentialMigrationWarnings(
   return removed.flatMap(({ table, id, credentials }) => {
     const row: ExportedRow | undefined = find(table, id);
     // Entries without an exported row are skipped: the import did not create that resource.
-    return row ? [{ reason, ...describe(table, row), credentials }] : [];
+    if (!row) return [];
+
+    const warning: CredentialMigrationWarning = { reason, ...describe(table, row), credentials };
+    if (
+      table === 'wireguard' &&
+      credentials.includes('wireguard_keys') &&
+      regeneratedWireGuardIds?.has(id)
+    ) {
+      warning.regenerated = true;
+    }
+    return [warning];
   });
 }

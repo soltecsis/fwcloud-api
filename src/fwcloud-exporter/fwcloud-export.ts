@@ -19,6 +19,7 @@ import {
   removeNonPortableCredentials,
 } from './credentials/non-portable-credentials';
 import {
+  CredentialMigrationReason,
   CredentialMigrationWarning,
   buildCredentialMigrationWarnings,
 } from './credentials/credential-migration-warnings';
@@ -27,7 +28,7 @@ import { clearFwCloudSessionLock } from './clear-fwcloud-session-lock';
 
 export type FwCloudImportResult = {
   fwCloud: FwCloud;
-  /** Imported resources whose credentials must be configured again. */
+  /** Imported resources whose credentials were removed or regenerated. */
   migrationWarnings: CredentialMigrationWarning[];
 };
 
@@ -161,22 +162,26 @@ export class FwCloudExport implements Responsable {
     const exportedData: ExporterResultData = snapshot.data.getAll();
     const importedId = (table: string, id: number): number =>
       importer.mapper.getMappedId(table, 'id', id);
+    const removed = importer.removedCredentials;
+    const regenerated = importer.regeneratedWireGuardIds;
+    const unreported = new Set(regenerated);
+    for (const { table, id, credentials } of [...omitted, ...removed]) {
+      if (table === 'wireguard' && credentials.includes('wireguard_keys')) unreported.delete(id);
+    }
+    const missing: RemovedCredentials[] = Array.from(unreported, (id) => ({
+      table: 'wireguard',
+      id,
+      credentials: ['wireguard_keys'],
+    }));
+    const buildWarnings = (entries: RemovedCredentials[], reason: CredentialMigrationReason) =>
+      buildCredentialMigrationWarnings(entries, reason, exportedData, importedId, regenerated);
 
     return {
       fwCloud,
       migrationWarnings: [
-        ...buildCredentialMigrationWarnings(
-          omitted,
-          'omitted_from_export',
-          exportedData,
-          importedId,
-        ),
-        ...buildCredentialMigrationWarnings(
-          importer.removedCredentials,
-          'incompatible_encryption_key',
-          exportedData,
-          importedId,
-        ),
+        ...buildWarnings(omitted, 'omitted_from_export'),
+        ...buildWarnings(removed, 'incompatible_encryption_key'),
+        ...buildWarnings(missing, 'missing_from_export'),
       ],
     };
   }
