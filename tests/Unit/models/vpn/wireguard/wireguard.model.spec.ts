@@ -28,6 +28,10 @@ import { EntityManager } from 'typeorm';
 import { Crt } from '../../../../../src/models/vpn/pki/Crt';
 import { Firewall } from '../../../../../src/models/firewall/Firewall';
 import StringHelper from '../../../../../src/utils/string.helper';
+import { HttpException } from '../../../../../src/fonaments/exceptions/http/http-exception';
+import * as crypto from 'crypto';
+
+const utilsModel = require('../../../../../src/utils/utils.js');
 
 describe(WireGuard.name, () => {
   let fwcloudProduct: FwCloudProduct;
@@ -44,6 +48,84 @@ describe(WireGuard.name, () => {
       const { public_key, private_key } = await WireGuard.generateKeyPair();
       expect(public_key).to.be.a('string');
       expect(private_key).to.be.a('string');
+    });
+  });
+
+  describe('derivePublicKey', () => {
+    it('should derive the public key of a private key', async () => {
+      const { public_key, private_key } = await WireGuard.generateKeyPair();
+
+      expect(await WireGuard.derivePublicKey(private_key)).to.eq(public_key);
+    });
+
+    it('should derive the same public key as the X25519 implementation of OpenSSL', async () => {
+      const { d, x } = crypto.generateKeyPairSync('x25519').privateKey.export({ format: 'jwk' });
+      const toBase64 = (base64url: string): string =>
+        Buffer.from(base64url, 'base64url').toString('base64');
+
+      expect(await WireGuard.derivePublicKey(toBase64(d))).to.eq(toBase64(x));
+    });
+
+    for (const invalid of ['', 'not base64!', Buffer.alloc(16).toString('base64')]) {
+      it(`should refuse ${JSON.stringify(invalid)} as a private key`, async () => {
+        const error: HttpException = await expect(
+          WireGuard.derivePublicKey(invalid),
+        ).to.be.rejectedWith(
+          HttpException,
+          'The WireGuard private key must be 32 bytes encoded in base64',
+        );
+
+        expect(error.status).to.eq(400);
+      });
+    }
+  });
+
+  describe('setMissingKeys', () => {
+    const storedKeys = async (wireGuard: WireGuard) => {
+      const { public_key, private_key } = await manager
+        .getRepository(WireGuard)
+        .findOneByOrFail({ id: wireGuard.id });
+      return { public_key, private_key };
+    };
+    const serverStatus = async (): Promise<number> =>
+      (
+        await manager
+          .getRepository(WireGuard)
+          .findOneByOrFail({ id: fwcloudProduct.wireguardServer.id })
+      ).status;
+
+    it('should store the keys encrypted by this console and mark the server to be installed', async () => {
+      const client: WireGuard = fwcloudProduct.wireguardClients.get('WireGuard-Cli-1');
+      await manager
+        .getRepository(WireGuard)
+        .update(fwcloudProduct.wireguardServer.id, { status: 0 });
+      const keys = await WireGuard.generateKeyPair();
+
+      await WireGuard.setMissingKeys(db.getQuery(), client.id, keys);
+
+      const stored = await storedKeys(client);
+      expect(utilsModel.decrypt(stored.public_key)).to.eq(keys.public_key);
+      expect(utilsModel.decrypt(stored.private_key)).to.eq(keys.private_key);
+      expect(await serverStatus()).to.eq(1);
+    });
+
+    it('should refuse configurations whose keys are configured', async () => {
+      const server: WireGuard = fwcloudProduct.wireguardServer;
+      await manager.getRepository(WireGuard).update(server.id, {
+        public_key: await utilsModel.encrypt('public'),
+        private_key: await utilsModel.encrypt('private'),
+      });
+      const before = await storedKeys(server);
+
+      const error: HttpException = await expect(
+        WireGuard.setMissingKeys(db.getQuery(), server.id, await WireGuard.generateKeyPair()),
+      ).to.be.rejectedWith(
+        HttpException,
+        'The WireGuard keys of this configuration are already configured',
+      );
+
+      expect(error.status).to.eq(400);
+      expect(await storedKeys(server)).to.deep.eq(before);
     });
   });
 
@@ -403,11 +485,93 @@ describe(WireGuard.name, () => {
   });
 
   describe('dumpCfg', () => {
-    it('should return a valid WireGuard configuration string', async () => {
-      const result: any = await WireGuard.dumpCfg(db.getQuery(), fwcloudProduct.wireguardServer.id);
+    /** Gives the configurations keys encrypted by this console and returns their private keys. */
+    const generateKeys = async (...wireGuards: WireGuard[]): Promise<string[]> => {
+      const privateKeys: string[] = [];
+      for (const wireGuard of wireGuards) {
+        const keys = await WireGuard.generateKeyPair();
+        await manager.getRepository(WireGuard).update(wireGuard.id, {
+          public_key: await utilsModel.encrypt(keys.public_key),
+          private_key: await utilsModel.encrypt(keys.private_key),
+        });
+        privateKeys.push(keys.private_key);
+      }
+      return privateKeys;
+    };
+    const client = (cn: string): WireGuard => fwcloudProduct.wireguardClients.get(cn);
+    const dumpCfg = (wireGuard: WireGuard, block?: { clientId: number; blocked: boolean }) =>
+      WireGuard.dumpCfg(db.getQuery(), wireGuard.id, block) as Promise<{ cfg: string }>;
 
-      expect(result).to.exist;
+    it('should return a valid WireGuard configuration string', async () => {
+      const [privateKey] = await generateKeys(
+        fwcloudProduct.wireguardServer,
+        ...fwcloudProduct.wireguardClients.values(),
+      );
+
+      const result = await dumpCfg(fwcloudProduct.wireguardServer);
+
       expect(result.cfg).to.be.a('string');
+      expect(result.cfg).to.include(`PrivateKey = ${privateKey}\n`);
+    });
+
+    it('should refuse configurations without keys', async () => {
+      await generateKeys(...fwcloudProduct.wireguardClients.values());
+
+      const error: HttpException = await expect(
+        dumpCfg(fwcloudProduct.wireguardServer),
+      ).to.be.rejectedWith(
+        HttpException,
+        `The WireGuard keys of 'Wireguard-Server' are not configured`,
+      );
+
+      expect(error.status).to.eq(400);
+    });
+
+    it('should refuse server configurations with an active client without keys', async () => {
+      await generateKeys(
+        fwcloudProduct.wireguardServer,
+        client('WireGuard-Cli-1'),
+        client('WireGuard-Cli-2'),
+      );
+
+      const error: HttpException = await expect(
+        dumpCfg(fwcloudProduct.wireguardServer),
+      ).to.be.rejectedWith(
+        HttpException,
+        `The WireGuard keys of '${fwcloudProduct.crts.get('WireGuard-Cli-3').cn}' are not configured`,
+      );
+
+      expect(error.status).to.eq(400);
+    });
+
+    it('should leave blocked clients without keys commented out', async () => {
+      await generateKeys(
+        fwcloudProduct.wireguardServer,
+        client('WireGuard-Cli-1'),
+        client('WireGuard-Cli-2'),
+      );
+
+      const result = await dumpCfg(fwcloudProduct.wireguardServer, {
+        clientId: client('WireGuard-Cli-3').id,
+        blocked: true,
+      });
+
+      expect(result.cfg).to.include(
+        `# CLIENT BLOCKED\n# [Peer]\n# ${fwcloudProduct.crts.get('WireGuard-Cli-3').cn}\n# PublicKey = \n`,
+      );
+    });
+
+    it('should refuse client configurations whose server has no keys', async () => {
+      await generateKeys(client('WireGuard-Cli-1'));
+
+      const error: HttpException = await expect(
+        dumpCfg(client('WireGuard-Cli-1')),
+      ).to.be.rejectedWith(
+        HttpException,
+        `The WireGuard keys of the server of 'WireGuard-Cli-1' are not configured`,
+      );
+
+      expect(error.status).to.eq(400);
     });
   });
 

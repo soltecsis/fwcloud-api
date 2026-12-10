@@ -9,6 +9,7 @@ import path from 'path';
 import os from 'os';
 import fs from 'fs';
 import StringHelper from '../../../../../src/utils/string.helper';
+import { HttpException } from '../../../../../src/fonaments/exceptions/http/http-exception';
 
 describe(IPSec.name, () => {
   let fwcloudProduct: FwCloudProduct;
@@ -1506,6 +1507,27 @@ CgKCAQEA7RcsQCJXHPbJGCBRGPq6rz+qN1YU3J6QsGl0oK6MhF4xKu2LzB3YkV
         );
       }
     });
+
+    for (const authOption of ['leftauth', 'rightauth']) {
+      it(`should fail when a client authenticated by PSK with ${authOption} has no PSK`, async () => {
+        const clientId = await createClientWithoutServer(
+          'IPSec-Only-Client-Without-Psk',
+          'ipsec-only-client-without-psk.conf',
+        );
+        await addOption(clientId, 'right', '3.3.3.3', 1);
+        await addOption(clientId, authOption, 'psk', 2);
+        await addOption(clientId, '<<psk>>', '', 3);
+
+        const error: HttpException = await expect(
+          IPSec.getClientWithoutServerSecretsData(db.getQuery(), fwcloudProduct.firewall.id),
+        ).to.be.rejectedWith(
+          HttpException,
+          `The PSK of IPsec configuration 'IPSec-Only-Client-Without-Psk' is not configured`,
+        );
+
+        expect(error.status).to.eq(400);
+      });
+    }
   });
 
   describe('getFirstClientWithoutServerCfg', () => {

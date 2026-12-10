@@ -26,7 +26,7 @@ import { Request } from 'express';
 import { ResponseBuilder } from '../../../fonaments/http/response-builder';
 import { FwCloud } from '../../../models/fwcloud/FwCloud';
 import { FwCloudExportPolicy } from '../../../policies/fwcloud-export.policy';
-import { FwCloudExport } from '../../../fwcloud-exporter/fwcloud-export';
+import { FwCloudExport, FwCloudImportResult } from '../../../fwcloud-exporter/fwcloud-export';
 import { Validate } from '../../../decorators/validate.decorator';
 import { FileInfo } from '../../../fonaments/http/files/file-info';
 import moment from 'moment';
@@ -88,13 +88,17 @@ export class FwCloudExportController extends Controller {
     } else {
       const channel: Channel = await Channel.fromRequest(request);
 
-      const fwCloud: FwCloud = await this._fwCloudExportService.import(
-        (<FileInfo>(<unknown>request.inputs.get('file'))).filepath,
-        request.session.user,
-        channel,
-      );
+      const { fwCloud, migrationWarnings }: FwCloudImportResult =
+        await this._fwCloudExportService.import(
+          (<FileInfo>(<unknown>request.inputs.get('file'))).filepath,
+          request.session.user,
+          channel,
+        );
 
-      return ResponseBuilder.buildResponse().status(201).body(fwCloud);
+      // The imported FWCloud as before, plus the credentials to configure again.
+      return ResponseBuilder.buildResponse()
+        .status(201)
+        .body({ ...fwCloud.toJSON<FwCloud>(), migration_warnings: migrationWarnings });
     }
   }
 }
