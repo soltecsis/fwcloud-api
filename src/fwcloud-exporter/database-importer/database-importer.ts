@@ -40,6 +40,7 @@ import { InputData, OutputData } from './terraform_table.worker';
 import { ProgressNoticePayload } from '../../sockets/messages/socket-message';
 import { AuditEventService } from '../../models/audit/AuditEvent.service';
 import { randomUUID } from 'crypto';
+import { clearFwCloudSessionLock } from '../clear-fwcloud-session-lock';
 import {
   RemovedCredentials,
   removeNonPortableCredentials,
@@ -102,6 +103,8 @@ export class DatabaseImporter {
     const data: ExporterResult = new ExporterResult(
       JSON.parse(fs.readFileSync(path.join(snapshot.path, Snapshot.DATA_FILENAME)).toString()),
     );
+    // The new FWCloud receives its own lock through the normal session flow.
+    clearFwCloudSessionLock(data.getAll());
     // Credentials encrypted by another console cannot be decrypted here: drop them before
     // anything is persisted.
     this._removedCredentials = snapshot.isHashCompatible()

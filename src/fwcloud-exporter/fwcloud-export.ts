@@ -23,6 +23,7 @@ import {
   buildCredentialMigrationWarnings,
 } from './credentials/credential-migration-warnings';
 import { ExporterResultData } from './database-exporter/exporter-result';
+import { clearFwCloudSessionLock } from './clear-fwcloud-session-lock';
 
 export type FwCloudImportResult = {
   fwCloud: FwCloud;
@@ -99,8 +100,7 @@ export class FwCloudExport implements Responsable {
     await FSHelper.copy(snapshot.path, exportedSnapshotPath);
     await FSHelper.remove(path.dirname(snapshot.path));
 
-    const omitted: RemovedCredentials[] =
-      FwCloudExport.removeSnapshotCredentials(exportedSnapshotPath);
+    const omitted: RemovedCredentials[] = FwCloudExport.sanitizeSnapshotCopy(exportedSnapshotPath);
     fs.writeFileSync(
       path.join(this._path, FwCloudExport.OMITTED_CREDENTIALS_FILENAME),
       JSON.stringify({ omitted }, null, 2),
@@ -110,16 +110,17 @@ export class FwCloudExport implements Responsable {
   }
 
   /**
-   * Removes, from the data file of a snapshot copy, the credentials encrypted with this console's
-   * key. Returns the ones that held a value.
+   * Clears the console's session lock and encrypted credentials from a snapshot copy.
+   * Returns the credentials that held a value.
    */
-  protected static removeSnapshotCredentials(snapshotPath: string): RemovedCredentials[] {
+  protected static sanitizeSnapshotCopy(snapshotPath: string): RemovedCredentials[] {
     const dataPath: string = path.join(snapshotPath, Snapshot.DATA_FILENAME);
     if (!FSHelper.fileExistsSync(dataPath)) {
       return [];
     }
 
-    const data = JSON.parse(fs.readFileSync(dataPath).toString());
+    const data: ExporterResultData = JSON.parse(fs.readFileSync(dataPath).toString());
+    clearFwCloudSessionLock(data);
     const removed: RemovedCredentials[] = removeNonPortableCredentials(data);
     fs.writeFileSync(dataPath, JSON.stringify(data, null, 2));
 
@@ -243,7 +244,7 @@ export class FwCloudExport implements Responsable {
         );
 
         await FSHelper.copy(snapshotPath, destination);
-        FwCloudExport.removeSnapshotCredentials(destination);
+        FwCloudExport.sanitizeSnapshotCopy(destination);
       }
     }
   }
