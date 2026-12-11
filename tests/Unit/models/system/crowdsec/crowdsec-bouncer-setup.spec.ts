@@ -21,10 +21,39 @@
 */
 
 import { expect } from 'chai';
-import { CrowdSecBouncerSetupState } from '../../../../../src/models/system/crowdsec/crowdsec-installation.model';
-import { crowdSecBouncerSetup } from '../../../../../src/models/system/crowdsec/crowdsec.repository';
+import sinon from 'sinon';
+import { QueryRunner } from 'typeorm';
+import {
+  CrowdSecBouncerSetupState,
+  CrowdSecInstallationMode,
+} from '../../../../../src/models/system/crowdsec/crowdsec-installation.model';
+import {
+  CrowdSecInstallationRepository,
+  crowdSecBouncerSetup,
+} from '../../../../../src/models/system/crowdsec/crowdsec.repository';
+import { AddCrowdSecBouncerSetupState1796906265086 } from '../../../../../src/database/migrations/1.0.0/1796906265086-AddCrowdSecBouncerSetupState';
 
 describe('CrowdSec Bouncer setup state', () => {
+  it('creates and removes the Bouncer state columns in the migration', async () => {
+    const addColumn = sinon.stub().resolves();
+    const dropColumn = sinon.stub().resolves();
+    const runner = { addColumn, dropColumn } as unknown as QueryRunner;
+    const migration = new AddCrowdSecBouncerSetupState1796906265086();
+    await migration.up(runner);
+    expect(addColumn.firstCall.args[1].name).to.equal('bouncer_setup_state');
+    expect(addColumn.firstCall.args[1].default).to.equal("'not_applicable'");
+    expect(addColumn.secondCall.args[1].name).to.equal('bouncer_configured_backend');
+    expect(addColumn.secondCall.args[1].isNullable).to.equal(true);
+    await migration.down(runner);
+    expect(dropColumn.firstCall.args).to.deep.equal([
+      'crowdsec_installation',
+      'bouncer_configured_backend',
+    ]);
+    expect(dropColumn.secondCall.args).to.deep.equal([
+      'crowdsec_installation',
+      'bouncer_setup_state',
+    ]);
+  });
   it('only marks the Bouncer configured when the agent confirms it', () => {
     expect(crowdSecBouncerSetup(true, 'nftables', { bouncer_configured: true })).to.deep.equal({
       bouncerSetupState: CrowdSecBouncerSetupState.Configured,
@@ -52,6 +81,31 @@ describe('CrowdSec Bouncer setup state', () => {
     expect(crowdSecBouncerSetup(false, 'iptables', { bouncer_configured: true })).to.deep.equal({
       bouncerSetupState: CrowdSecBouncerSetupState.NotApplicable,
       bouncerConfiguredBackend: null,
+    });
+  });
+
+  it('restores the saved Bouncer state and backend during rollback', async () => {
+    const repository = Object.create(
+      CrowdSecInstallationRepository.prototype,
+    ) as CrowdSecInstallationRepository;
+    sinon.stub(repository, 'findOne').resolves(null);
+    const save = sinon.stub(repository, 'save').callsFake(async (value: any) => value);
+    await repository.restoreInstallation({
+      firewallId: 7,
+      mode: CrowdSecInstallationMode.Machine,
+      centralFirewallId: 6,
+      lapiUrl: 'http://192.0.2.1:8080',
+      machineName: 'node-7',
+      localRemediation: true,
+      bouncerSetupState: CrowdSecBouncerSetupState.Configured,
+      bouncerConfiguredBackend: 'nftables',
+      machineConnectivityPending: false,
+      centralLapiEnabled: false,
+      consoleEnrollmentConfirmed: false,
+    });
+    expect(save.firstCall.args[0]).to.include({
+      bouncerSetupState: CrowdSecBouncerSetupState.Configured,
+      bouncerConfiguredBackend: 'nftables',
     });
   });
 });

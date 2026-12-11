@@ -43,6 +43,28 @@ describe('cluster policy installation', () => {
     expect(second.install.firstCall.args[3]).to.equal(undefined);
   });
 
+  it('tracks a legacy CrowdSec fallback on its node without reporting unavailable recovery', async () => {
+    const first = { ...node(1), legacyPolicyInstallation: false };
+    const second = { ...node(2), legacyPolicyInstallation: false };
+    const events = new EventEmitter();
+    const messages: Array<{ type: string; message: string; firewall_id: number }> = [];
+    events.on('message', (message) => messages.push(message));
+    first.install.callsFake(async (_script, _name, nodeEvents: EventEmitter) => {
+      nodeEvents.emit('policy_legacy_crowdsec');
+      return backup;
+    });
+    const result = await installClusterPolicy([first, second], '/tmp/fwcloud.sh', events);
+    expect(result.success).to.be.true;
+    expect(first.legacyPolicyInstallation).to.be.true;
+    expect(second.legacyPolicyInstallation).to.be.false;
+    expect(
+      messages.some(
+        (message) =>
+          message.type === 'warning' && message.message.includes('recovery is unavailable'),
+      ),
+    ).to.be.false;
+  });
+
   it('waits half a second between nodes before announcing and starting the next installation', async () => {
     const clock = sinon.useFakeTimers();
     try {

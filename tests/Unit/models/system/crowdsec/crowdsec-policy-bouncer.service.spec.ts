@@ -89,4 +89,24 @@ describe('CrowdSec Bouncer after policy installation', () => {
     expect(activate.notCalled).to.be.true;
     expect(messages.some((message) => message.type === 'warning')).to.be.true;
   });
+
+  it('keeps the previous pending state when confirmation cannot be saved', async () => {
+    const { input, messages, activate, save } = target();
+    save.onFirstCall().resolves();
+    save.onSecondCall().rejects(new Error('database unavailable'));
+    await activateCrowdSecBouncerAfterPolicy(input);
+    expect(activate.calledOnce).to.be.true;
+    expect(save.firstCall.args[1].bouncerSetupState).to.equal(CrowdSecBouncerSetupState.Pending);
+    expect(messages.some((message) => message.type === 'warning')).to.be.true;
+    expect(messages.some((message) => message.type === 'success')).to.be.false;
+  });
+
+  it('leaves the state pending after an unconfirmed agent response', async () => {
+    const { input, messages, activate, save } = target();
+    activate.rejects(new Error('timeout'));
+    await activateCrowdSecBouncerAfterPolicy(input);
+    expect(save.calledOnce).to.be.true;
+    expect(save.firstCall.args[1].bouncerSetupState).to.equal(CrowdSecBouncerSetupState.Pending);
+    expect(messages.some((message) => message.type === 'warning')).to.be.true;
+  });
 });

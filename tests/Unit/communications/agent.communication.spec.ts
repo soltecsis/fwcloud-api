@@ -1480,6 +1480,50 @@ describe(AgentCommunication.name, () => {
   });
 
   describe('Firewall policy installation', () => {
+    it('does not send CrowdSec parameters for a policy without remediation', async () => {
+      const append = sinon.spy(FormData.prototype, 'append');
+      sinon.stub(axios, 'post').resolves({ status: 200, data: '' });
+      sinon.stub(agent as any, 'createPolicyWebSocket').resolves({
+        id: 'policy-ws-id',
+        cancel: sinon.spy(),
+        waitForCompletion: async () => true,
+      });
+      expect(await agent.installFirewallPolicy(__filename)).to.equal('DONE');
+      expect(append.calledWith('crowdsec_backend')).to.be.false;
+      expect(append.calledWith('crowdsec_reset_statistics')).to.be.false;
+    });
+
+    it('keeps the coordinated backup when the statistics reset fails', async () => {
+      sinon.stub(agent as any, 'createPolicyWebSocket').resolves({
+        id: 'policy-ws-id',
+        cancel: sinon.spy(),
+        waitForCompletion: async () => true,
+      });
+      sinon.stub(axios, 'post').resolves({
+        status: 200,
+        data: {
+          backup_name: 'fwcloud-20261116123045.sh',
+          script_path: '/etc/fwcloud/fwcloud.sh',
+          crowdsec: { statistics_reset: 'failed' },
+        },
+      });
+      const events = new EventEmitter();
+      const messages: Array<{ type: string; message: string }> = [];
+      events.on('message', (message) => messages.push(message));
+      const backup = await agent.installCoordinatedFirewallPolicy(
+        __filename,
+        'fwcloud-20261116123045.sh',
+        events,
+        true,
+      );
+      expect(backup?.backupName).to.equal('fwcloud-20261116123045.sh');
+      expect(
+        messages.some(
+          (message) => message.type === 'warning' && message.message.includes('statistics'),
+        ),
+      ).to.be.true;
+    });
+
     it('retries an individual policy without CrowdSec options when the agent rejects them', async () => {
       const cancel = sinon.spy();
       const sockets = sinon.stub(agent as any, 'createPolicyWebSocket');
