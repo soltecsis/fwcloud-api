@@ -55,10 +55,10 @@ var router = express.Router();
  */
 import { Firewall } from '../../models/firewall/Firewall';
 import { CrowdSecInstallationRepository } from '../../models/system/crowdsec/crowdsec.repository';
-import { CrowdSecBouncerSetupState } from '../../models/system/crowdsec/crowdsec-installation.model';
+import { activateCrowdSecBouncerAfterPolicy } from '../../models/system/crowdsec/crowdsec-policy-bouncer.service';
 import { AgentCommunication } from '../../communications/agent.communication';
 import { Channel, PolicyProgress } from '../../sockets/channels/channel';
-import { ProgressInfoPayload, ProgressWarningPayload } from '../../sockets/messages/socket-message';
+import { ProgressSuccessPayload } from '../../sockets/messages/socket-message';
 import { logger } from '../../fonaments/abstract-application';
 var config = require('../../config/config');
 import * as path from 'path';
@@ -107,25 +107,12 @@ router.post('/', async (req, res, next) => {
     await Firewall.updateFirewallStatus(req.body.fwcloud,req.body.firewall,"&~2");
     await Firewall.updateFirewallInstallDate(req.body.fwcloud,req.body.firewall);
     completed = true;
+    progress.emit('message', new ProgressSuccessPayload('Firewall policy installed successfully'));
     if (communication instanceof AgentCommunication && crowdSecInstallation?.localRemediation) {
-      try {
-        await installationRepository.setBouncerSetup(nodeId, {
-          bouncerSetupState: CrowdSecBouncerSetupState.Pending,
-          bouncerConfiguredBackend: crowdSecInstallation.bouncerConfiguredBackend ?? null,
-        });
-        if (crowdSecInstallation.bouncerConfiguredBackend && crowdSecInstallation.bouncerConfiguredBackend !== backend) {
-          throw new Error('The firewall backend differs from the configured CrowdSec Bouncer backend');
-        }
-        progress.emit('message', new ProgressInfoPayload('Enabling and restarting CrowdSec Firewall Bouncer'));
-        await communication.enableAndRestartCrowdSecBouncer();
-        await installationRepository.setBouncerSetup(nodeId, {
-          bouncerSetupState: CrowdSecBouncerSetupState.Configured,
-          bouncerConfiguredBackend: backend,
-        });
-      } catch (error) {
-        logger().warn(`CrowdSec Firewall Bouncer activation was not confirmed: ${error.message}`);
-        progress.emit('message', new ProgressWarningPayload('The firewall policy was installed, but the CrowdSec Firewall Bouncer could not be activated or confirmed'));
-      }
+      await activateCrowdSecBouncerAfterPolicy({
+        firewallId: nodeId, backend, installation: crowdSecInstallation,
+        communication, repository: installationRepository, progress,
+      });
     }
     res.status(204).end();
 	} catch(error) {
