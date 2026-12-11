@@ -41,6 +41,7 @@ import { EventEmitter } from 'typeorm/platform/PlatformTools';
 import * as crypto from 'crypto';
 import { Zip } from '../utils/zip';
 import * as child_process from 'child_process';
+import { promisify } from 'util';
 import { OpenVPNRepository } from '../models/vpn/openvpn/openvpn-repository';
 import { Firewall } from '../models/firewall/Firewall';
 import { ProgressPayload } from '../sockets/messages/socket-message';
@@ -386,14 +387,7 @@ export class Backup implements Responsable {
       DatabaseService.name,
     );
 
-    return new Promise((resolve, reject) => {
-      //console.time("mysqldump");
-      child_process.exec(this.buildCmd('mysqldump', databaseService), (error, stdout, stderr) => {
-        //console.timeEnd("mysqldump");
-        if (error) return reject(error);
-        resolve();
-      });
-    });
+    await promisify(child_process.exec)(this.buildCmd('mysqldump', databaseService));
   }
 
   /**
