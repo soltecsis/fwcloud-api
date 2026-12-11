@@ -74,17 +74,20 @@ jobs:
             exit 1
           fi
 
-          if ! summary=$(jq -ers '
+          if ! count=$(jq -ers '
             select(length == 1) | .[0] |
             select(type == "array") |
             select(all(.[]; type == "object" and
-              (.RuleID | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\\z")))) |
-            [length, (map(.RuleID) | unique | join(", "))] | @tsv
+              (.RuleID | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\\z")) and
+              (.Commit | type == "string" and test("\\A([a-f0-9]{40}|[a-f0-9]{64})\\z")) and
+              (.File | type == "string" and length > 0) and
+              (.StartLine | type == "number" and . >= 1 and floor == .) and
+              (.EndLine | type == "number" and floor == .) and .EndLine >= .StartLine
+            )) | length
           ' "$report" 2>/dev/null); then
             echo '::error::Gitleaks did not produce a valid findings report.'
             exit 1
           fi
-          IFS=$'\t' read -r count rules <<< "$summary"
           case "$status:$count" in
             0:0) echo 'Secret findings: 0' ;;
             0:*|5:0)
@@ -92,7 +95,10 @@ jobs:
               exit 1
               ;;
             5:*)
-              printf 'Secret findings: %s\nRules: %s\n' "$count" "$rules"
+              printf 'Secret findings: %s\n' "$count"
+              # Escape brackets so paths stay literal in GitHub Actions logs.
+              jq -ac '.[] | {RuleID, Commit, File, StartLine, EndLine}' "$report" |
+                sed 's/\[/\\u005b/g'
               echo '::error::Gitleaks found secrets in Git history.'
               exit "$status"
               ;;
