@@ -21,33 +21,31 @@
 */
 
 import { describeName, testSuite, expect } from '../../../../mocha/global-setup';
-import { Controller } from '../../../../../src/fonaments/http/controller';
 import { RouterService } from '../../../../../src/fonaments/http/router/router.service';
-import { Route } from '../../../../../src/fonaments/http/router/route';
-
-class TestController extends Controller {
-  public async test(request: Request) {}
-}
-
-let service: RouterService;
-let routeGet: Route;
 
 describe(describeName('RouterService Unit tests'), () => {
-  beforeEach(async () => {
-    service = await RouterService.make(testSuite.app);
-    service.registerRoutes();
+  it('uses a unique HTTP method and normalized path for each controller route', async () => {
+    const router = await testSuite.app.getService<RouterService>(RouterService.name);
+    const controllerRoutes = router.getRoutes().filter((route) => route.isControllerHandler());
+    const routeKeys = new Set<string>();
+    const duplicateKeys = new Set<string>();
 
-    routeGet = new Route();
-    routeGet
-      .setControllerHandler({ controller: TestController, method: 'test' })
-      .setHttpMethod('PUT')
-      .setName('ping.pong')
-      .setPathParams('/ping');
+    expect(controllerRoutes).to.not.be.empty;
+
+    for (const route of controllerRoutes) {
+      const key = `${route.httpMethod} ${String(route.pathParams || '/')}`;
+      if (routeKeys.has(key)) {
+        duplicateKeys.add(key);
+      }
+      routeKeys.add(key);
+    }
+
+    expect([...duplicateKeys]).to.be.empty;
   });
 
-  describe('getRouteByName()', () => {
-    it('should return a route by its name', async () => {
-      expect(service.findRouteByName('ping.pong').name).to.be.deep.equal('ping.pong');
-    });
+  it('finds a registered route by name', async () => {
+    const router = await testSuite.app.getService<RouterService>(RouterService.name);
+
+    expect(router.findRouteByName('ping.pong').name).to.equal('ping.pong');
   });
 });

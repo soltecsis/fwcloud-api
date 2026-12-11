@@ -60,7 +60,7 @@ var router = express.Router();
 const config = require('../../config/config');
 import { PolicyScript } from '../../compiler/policy/PolicyScript';
 import { PolicyCompiler } from '../../compiler/policy/PolicyCompiler';
-import { Channel } from '../../sockets/channels/channel';
+import { Channel, PolicyProgress } from '../../sockets/channels/channel';
 import { ProgressErrorPayload } from '../../sockets/messages/socket-message';
 import { app, logger } from '../../fonaments/abstract-application';
 import { PolicyRule } from '../../models/policy/PolicyRule';
@@ -92,18 +92,24 @@ router.put('/rule', async (req, res) => {
 /* Compile a firewall. */
 /*----------------------------------------------------------------------------------------------------------------------*/
 router.put('/', async (req, res) => {
-	const channel = await Channel.fromRequest(req);
+	let progress;
+	let completed = false;
 
 	try {
+		const channel = await Channel.fromRequest(req);
+		progress = new PolicyProgress(channel, req.query.operation_id, 'compile');
 		const policyRuleService = await app().getService(PolicyRuleService.name);
-		const dangerous = await policyRuleService.compile(req.body.fwcloud, req.body.firewall, channel);
+		const dangerous = await policyRuleService.compile(req.body.fwcloud, req.body.firewall, progress);
+		completed = true;
 		res.status(200).json(dangerous);
 	} catch(error) {
 		console.log(error)
-		if (channel) channel.emit('message', new ProgressErrorPayload('end', true, `ERROR: ${error}`));
+		if (progress) progress.emit('message', new ProgressErrorPayload(`ERROR: ${error}`, true));
 		logger().error('Error compiling firewall: ' + JSON.stringify(error));
-		res.status(400).json(error);		
-	}		
+		res.status(400).json(error);
+	} finally {
+		if (progress) progress.finish(completed);
+	}
 });
 /*----------------------------------------------------------------------------------------------------------------------*/
 

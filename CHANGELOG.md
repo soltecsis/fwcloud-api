@@ -4,6 +4,60 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Added
+- CI workflows for SonarQube code analysis, Trivy dependency vulnerability scanning, and Gitleaks secret scanning.
+- CrowdSec REST API for firewalls and clusters, covering installation, status, Console enrollment, collections, decisions, alerts, Machines, Bouncers, and system-tree access.
+- CrowdSec Local API and Machine deployment modes, including cluster orchestration and manually configured external Local APIs.
+- CrowdSec Firewall Bouncer compatibility, blocking statistics, collection acquisition log-path management, and Systemctl service actions.
+- FWCloud imports return `migration_warnings` for affected credentials, including those discarded from older exports encrypted with another console’s key.
+- WireGuard configurations with missing keys can have their keys restored or regenerated.
+- Read-only users (`role: 3`, Viewer) can be created or assigned by administrators and consult explicitly permitted endpoints for their assigned FWClouds. Requests to modify data, manage locks or access unclassified endpoints return HTTP 403.
+- Audit log events are classified by category (`compilation`, `installation`, `creation`, `modification`, `deletion`, `login`, `logout` and `other`), and the audit log list can be filtered by one or more categories with the `event_type` query parameter. Unsupported or empty values return HTTP 422.
+- Login and logout requests are now recorded as authentication events with a `success` or `failure` outcome, excluding credentials, request bodies and session cookies. Failed logins are stored without user or session references.
+- Audit logs can be sorted by start or end time, in ascending or descending order, with the `sort_by` (`start`, `end`) and `sort_order` (`asc`, `desc`) query parameters, including cursor pagination. Events without a known end time are listed last.
+- Requests answered with a confirmation token challenge are now identified in audit logs and can be excluded from the list with `exclude_confirmation_token_requests=true`.
+- Audit log list and detail responses include the nullable `eventType`, `outcome` and `confirmationTokenChallenge` fields. Historical records keep these values as null.
+- Policy rule copy (`PUT /policy/rule/copy`) and move (`PUT /policy/rule/move`) accept an optional `idgroup` with the destination group. When it is omitted, rules join the group of `pasteOnRuleId` as before. `null` places them outside any group, immediately above or below a group when its first or last rule is the reference. The group must border the insertion point: unknown groups or groups of other firewalls return "Not found", and values that would split a group return "Not allowed".
+- Authorized users can list configured clients for an OpenVPN, WireGuard or IPSec server in JSON or download a CSV, including certificate common names, configured IP addresses and client status metadata.
+- Firewall policy script history, content and comparison are available through Agent and SSH, including compilation and installation dates.
+- The current compiled firewall policy can be compared with the installed policy through Agent or SSH without installing it. For clusters, the comparison uses the master compilation and the selected node's installed policy.
+- Policy script backup retention can be configured globally, with cleanup operations for firewalls and clusters through Agent and SSH.
+- Coordinated cluster policy installation supports per-node progress and recovery of previously installed policies when an installation fails.
+- Two-step login supports expiring authentication challenges for users with two-factor authentication enabled.
+- Audit logs can be searched by FWCloud, firewall or cluster name or ID.
+- Policy, routing, DHCP, HAProxy and Keepalived rules can be created outside rule groups.
+
+### Changed
+- Runtime and development dependencies were updated to resolve known security vulnerabilities.
+- FWCloud exports omit console-encrypted credentials from the archive and its snapshots, including SSH credentials, FWCloud-Agent API keys, WireGuard key pairs, and IPsec pre-shared keys.
+- CrowdSec Firewall Bouncer activation is reported separately from firewall policy installation; its setup state is tracked per node.
+- Route operation policies now control read-only access, confirmation token requirements and FWCloud locking independently. Permitted consultations do not acquire locks or require confirmation tokens, and tree queries no longer initialize missing data.
+- A new database migration adds the audit log category, outcome and confirmation token challenge columns, and backfills missing durations of historical records from their stored payloads.
+- Compiled policy scripts record local and UTC compilation and installation dates and use strict error handling.
+- Policy installation and recovery progress is synchronized with Agent and SSH output, including per-node cluster state transitions.
+- Runtime and development dependencies were updated, including security-related dependency updates.
+
+### Fixed
+- Suricata activation on cluster nodes now accepts interfaces defined on the cluster master.
+- Firewall policy installation now resolves DNS objects used as rule sources or destinations.
+- Policy loading now handles unavailable or disabled IPv6 and reports failed policy loads correctly.
+- Imported FWClouds no longer inherit session locks.
+- Imports regenerate missing WireGuard key pairs and mark affected servers for reinstallation. Peers must be updated with the new public keys.
+- Policy history requests report missing firewall connection settings instead of failing with an invalid URL.
+- FWCloud lock acquisition is now atomic, lock release only affects locks owned by the requesting session, and expiration checks preserve locks transferred or renewed concurrently.
+- Confirmation token checks are restored for routes without an explicit operation policy, preserving the existing exemptions for consultation and session endpoints.
+- Negative, non-numeric or out-of-range audit log durations are now ignored instead of being reported as zero.
+- Moving several policy rules keeps them together in policy order, also when moving them below a rule, and applies the move in a single transaction, so a failure leaves positions and group membership unchanged. Rules of another policy type than the destination rule are rejected, as for copies, and groups emptied by a move with offset 0 are removed, as with the other offsets.
+- Cluster policy installation supports agents using the legacy policy progress protocol and reports when coordinated recovery is unavailable.
+- Policy script cleanup reports connection failures and warns when the agent does not support cleanup.
+- OpenVPN server network validation is enforced when saving, generating and installing configurations, modifying related network objects, and activating the service.
+- OpenVPN and WireGuard systemd service instance names can contain dots.
+- Policy script failures are propagated, while routing table flush failures do not interrupt policy loading.
+- Easy-RSA failures and VPN client block state updates are handled correctly.
+- Creation audit logs are attributed to the FWCloud, firewall or cluster that was created.
+- Database backup and restore support MariaDB dump clients and suppress MySQL client warnings in console output.
+
 
 ## [2.5.7] - 2026-08-26
 ### Fixed

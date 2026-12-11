@@ -52,6 +52,7 @@ import { FwCloudExportServiceProvider } from './fwcloud-exporter/fwcloud-export.
 import { LogRequestMiddleware } from './middleware/log-request.middleware';
 import { OpenVPNServiceProvider } from './models/vpn/openvpn/openvpn.provider';
 import { FwCloudServiceProvider } from './models/fwcloud/fwcloud.provider';
+import { PolicyScriptRetentionServiceProvider } from './models/firewall/policy-script-retention.provider';
 import { HTTPApplication } from './fonaments/http-application';
 import { UpdateServiceProvider } from './updates/updates.provider';
 import { IptablesSaveServiceProvider } from './iptables-save/iptables-save.provider';
@@ -66,6 +67,7 @@ import { ClusterServiceProvider } from './models/firewall/cluster.provider';
 import { OpenVPNPrefixServiceProvider } from './models/vpn/openvpn/openvpn-prefix.provider';
 import { OpenVPNStatusHistoryServiceProvider } from './models/vpn/openvpn/status/openvpn-status-history.provider';
 import { OpenVPNStatusSamplingServiceProvider } from './models/vpn/openvpn/status/openvpn-status-sampling.provider';
+import { CrowdSecBlockingStatisticsServiceProvider } from './models/system/crowdsec/crowdsec-blocking-statistics.provider';
 import { isMainThread } from 'worker_threads';
 import { BackupService } from './backups/backup.service';
 import { PolicyRuleServiceProvider } from './policy-rule/policy-rule.provider';
@@ -80,6 +82,8 @@ import { DHCPGroupServiceProvider } from './models/system/dhcp/dhcp_g/dhcp_g.pro
 import { KeepalivedGroupServiceProvider } from './models/system/keepalived/keepalived_g/keepalived_g.provider';
 import { KeepalivedRuleServiceProvider } from './models/system/keepalived/keepalived_r/keepalived_r.provider';
 import { LockValidation } from './middleware/LockValidation';
+import { ResolveOperation } from './middleware/ResolveOperation';
+import { ReadOnlyValidation } from './middleware/ReadOnlyValidation';
 import { RestrictedMiddleware } from './middleware/restricted.middleware';
 import { WireGuardPrefixServiceProvider } from './models/vpn/wireguard/wireguard-prefix.provider';
 import { WireGuardServiceProvider } from './models/vpn/wireguard/wireguard.provider';
@@ -88,6 +92,7 @@ import { IPSecPrefixServiceProvider } from './models/vpn/ipsec/ipsec-prefix.prov
 import { AIAssistantProvider } from './models/ai-assistant/ai-assistant.provider';
 import { AuditLogMiddleware } from './middleware/audit-log.middleware';
 import { AuditLogServiceProvider } from './models/audit/AuditLog.provider';
+import { SecurityHeaders } from './middleware/SecurityHeaders';
 import { AuditEventServiceProvider } from './models/audit/AuditEvent.provider';
 
 export class Application extends HTTPApplication {
@@ -159,6 +164,7 @@ export class Application extends HTTPApplication {
       FwCloudExportServiceProvider,
       OpenVPNServiceProvider,
       FwCloudServiceProvider,
+      PolicyScriptRetentionServiceProvider,
       UpdateServiceProvider,
       IptablesSaveServiceProvider,
       RoutingTableServiceProvider,
@@ -174,6 +180,7 @@ export class Application extends HTTPApplication {
       OpenVPNPrefixServiceProvider,
       OpenVPNStatusHistoryServiceProvider,
       OpenVPNStatusSamplingServiceProvider,
+      CrowdSecBlockingStatisticsServiceProvider,
       HAProxyRuleServiceProvider,
       HAProxyGroupServiceProvider,
       PolicyRuleServiceProvider,
@@ -192,6 +199,7 @@ export class Application extends HTTPApplication {
   protected beforeMiddlewares(): Array<Middlewareable> {
     return [
       LogRequestMiddleware,
+      SecurityHeaders,
       BodyParser,
       RequestBuilder,
       Compression,
@@ -203,6 +211,8 @@ export class Application extends HTTPApplication {
       AuditLogMiddleware,
       CORS,
       this.config.get('env') !== 'test' ? Authorization : AuthorizationTest,
+      ResolveOperation,
+      ReadOnlyValidation,
       ConfirmationToken,
       InputValidation,
       AccessControl,

@@ -1,6 +1,6 @@
 import { Service } from '../fonaments/services/service';
 import { FSHelper } from '../utils/fs-helper';
-import { FwCloudExport } from './fwcloud-export';
+import { FwCloudExport, FwCloudImportResult } from './fwcloud-export';
 import { FwCloud } from '../models/fwcloud/FwCloud';
 import { User } from '../models/user/User';
 import { EventEmitter } from 'typeorm/platform/PlatformTools';
@@ -73,18 +73,18 @@ export class FwCloudExportService extends Service {
     filePath: string,
     user: User,
     eventEmitter: EventEmitter = new EventEmitter(),
-  ): Promise<FwCloud> {
+  ): Promise<FwCloudImportResult> {
     const fwCloudExport: FwCloudExport = await FwCloudExport.loadCompressed(filePath);
 
-    const fwCloud: FwCloud = await fwCloudExport.import(eventEmitter);
+    const result: FwCloudImportResult = await fwCloudExport.import(eventEmitter);
 
     user = await User.findOne({
       where: { id: user.id },
-      relations: ['fwClouds'],
+      relations: { fwClouds: true },
     });
-    user.fwClouds.push(fwCloud);
+    user.fwClouds.push(result.fwCloud);
     await user.save();
 
-    return fwCloud;
+    return result;
   }
 }

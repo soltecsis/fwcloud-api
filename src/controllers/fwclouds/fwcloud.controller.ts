@@ -166,6 +166,8 @@ export class FwCloudController extends Controller {
         comment: input.comment,
       });
 
+      // Attributes the creation audit log to the new FWCloud.
+      if (request.res) request.res.locals.__auditLogFwCloudId = fwCloud.id;
       return ResponseBuilder.buildResponse().status(201).body(fwCloud);
     }
   }
