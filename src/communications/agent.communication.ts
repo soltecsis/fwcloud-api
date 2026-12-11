@@ -618,7 +618,7 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
   async installFirewallPolicy(
     scriptPath: string,
     eventEmitter: EventEmitter = new EventEmitter(),
-    crowdSecBackend?: CrowdSecFirewallBackend,
+    resetCrowdSecStatistics = false,
   ): Promise<string> {
     try {
       const pathUrl: string = this.url + '/api/v1/fwcloud_script/upload';
@@ -627,8 +627,8 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
       form.append('dst_dir', './tmp');
       form.append('perms', 700);
       form.append('upload', fs.createReadStream(scriptPath));
-      if (crowdSecBackend !== undefined) {
-        form.append('crowdsec_backend', crowdSecBackend);
+      if (resetCrowdSecStatistics) {
+        form.append('crowdsec_reset_statistics', 'true');
       }
       await this.withPolicyProgress(eventEmitter, async (streamId) => {
         form.append('ws_id', streamId);
@@ -645,11 +645,25 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
             'X-FWCloud-Policy-Progress': 'structured',
           },
         };
-        const response: AxiosResponse<string> = await axios.post(pathUrl, form, config);
+        const response: AxiosResponse<string | { crowdsec?: { statistics_reset?: string } }> =
+          await axios.post(pathUrl, form, config);
         if (typeof response.data === 'string' && response.data) {
           response.data
             .split('\n')
             .forEach((item) => eventEmitter.emit('message', new ProgressSSHCmdPayload(item)));
+        }
+        if (
+          resetCrowdSecStatistics &&
+          (typeof response.data !== 'object' ||
+            response.data === null ||
+            response.data.crowdsec?.statistics_reset !== 'completed')
+        ) {
+          eventEmitter.emit(
+            'message',
+            new ProgressWarningPayload(
+              'The firewall policy was installed, but CrowdSec statistics could not be reset or confirmed',
+            ),
+          );
         }
       });
 
@@ -661,6 +675,20 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
         throw new PolicyInstallationError(message, status, error);
       }
       this.handleRequestException(error, eventEmitter);
+    }
+  }
+
+  async enableAndRestartCrowdSecBouncer(): Promise<void> {
+    const response = await axios.post(
+      `${this.url}/api/v1/crowdsec/bouncer/enable-restart`,
+      {},
+      this.config,
+    );
+    if (
+      response.status !== 200 ||
+      response.data?.message !== 'CrowdSec Firewall Bouncer enabled and restarted'
+    ) {
+      throw new Error('Unexpected CrowdSec Firewall Bouncer activation response');
     }
   }
 

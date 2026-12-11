@@ -1421,7 +1421,45 @@ describe(AgentCommunication.name, () => {
   });
 
   describe('Firewall policy installation', () => {
-    it('should forward the CrowdSec backend in the agent upload form', async () => {
+    it('should activate the prepared CrowdSec Bouncer through its dedicated route', async () => {
+      const post = sinon.stub(axios, 'post').resolves({
+        status: 200,
+        data: { message: 'CrowdSec Firewall Bouncer enabled and restarted' },
+      });
+      await agent.enableAndRestartCrowdSecBouncer();
+      expect(post.firstCall.args[0]).to.equal(
+        'http://host:0/api/v1/crowdsec/bouncer/enable-restart',
+      );
+    });
+
+    it('should reject an unexpected Bouncer activation response', async () => {
+      sinon.stub(axios, 'post').resolves({ status: 200, data: {} });
+      await expect(agent.enableAndRestartCrowdSecBouncer()).to.be.rejectedWith(
+        'Unexpected CrowdSec Firewall Bouncer activation response',
+      );
+    });
+
+    it('should report a failed statistics reset without failing the policy installation', async () => {
+      sinon.stub(axios, 'post').resolves({
+        status: 200,
+        data: { crowdsec: { statistics_reset: 'failed' } },
+      });
+      sinon.stub(agent as any, 'createPolicyWebSocket').resolves({
+        id: 'policy-ws-id',
+        waitForCompletion: async () => true,
+      });
+      const progress = new EventEmitter();
+      const messages: any[] = [];
+      progress.on('message', (message) => messages.push(message));
+      expect(await agent.installFirewallPolicy(__filename, progress, true)).to.equal('DONE');
+      expect(
+        messages.some(
+          (message) => message.type === 'warning' && message.message.includes('statistics'),
+        ),
+      ).to.be.true;
+    });
+
+    it('should request a CrowdSec statistics reset without forwarding a backend', async () => {
       const append = sinon.spy(FormData.prototype, 'append');
       sinon.stub(axios, 'post').resolves({ status: 200, data: '' });
       const legacyWebSocket = sinon.stub(agent as any, 'createWebSocket');
@@ -1430,13 +1468,10 @@ describe(AgentCommunication.name, () => {
         waitForCompletion: async () => true,
       });
 
-      await agent.installFirewallPolicy(
-        'src/communications/communication.ts',
-        undefined,
-        'nftables',
-      );
+      await agent.installFirewallPolicy('src/communications/communication.ts', undefined, true);
 
-      expect(append.calledWith('crowdsec_backend', 'nftables')).to.be.true;
+      expect(append.calledWith('crowdsec_reset_statistics', 'true')).to.be.true;
+      expect(append.calledWith('crowdsec_backend')).to.be.false;
       expect(policyWebSocket.calledOnce).to.be.true;
       expect(legacyWebSocket.notCalled).to.be.true;
       const websocketFields = append.getCalls().filter((call) => call.args[0] === 'ws_id');
