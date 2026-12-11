@@ -1,4 +1,5 @@
-import { describeName, expect, playgroundPath, testSuite } from '../../mocha/global-setup';
+import { expect } from 'chai';
+import { describeName, playgroundPath, testSuite } from '../../mocha/global-setup';
 import * as fs from 'fs';
 import * as path from 'path';
 import sinon from 'sinon';

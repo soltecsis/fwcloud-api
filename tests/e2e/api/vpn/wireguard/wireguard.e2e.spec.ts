@@ -532,7 +532,7 @@ describe(describeName('WireGuard E2E Tests'), () => {
       });
     });
 
-    describe('@restoreKeys and @regenerateKeys', async () => {
+    describe('@restoreKeys and @regenerateKeys', () => {
       const storedKeys = async (wireGuard: WireGuard) => {
         const { public_key, private_key } = await manager
           .getRepository(WireGuard)
