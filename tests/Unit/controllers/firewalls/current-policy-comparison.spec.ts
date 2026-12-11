@@ -27,6 +27,27 @@ describe('Current policy comparison', () => {
 
   afterEach(() => sinon.restore());
 
+  it('rejects history requests with missing connection parameters before contacting the firewall', async () => {
+    const firewall = {
+      id: 21,
+      fwCloudId: 7,
+      install_communication: 'agent',
+      install_ipobj: 1,
+      install_port: 33033,
+      install_protocol: 'https',
+      install_apikey: 'encrypted',
+    };
+    const getFirewall = sinon.stub(controller as any, 'getPolicyScriptFirewall');
+    for (const field of ['install_ipobj', 'install_port', 'install_protocol', 'install_apikey']) {
+      getFirewall.resolves({ ...firewall, [field]: null });
+      await expect(controller.getPolicyScriptHistory(request, 7, 21)).to.be.rejectedWith(
+        HttpException,
+        'Firewall connection parameters are incomplete',
+      );
+    }
+    expect((controller as any).getPolicyScriptCommunication.notCalled).to.be.true;
+  });
+
   it('uses the selected firewall compilation and preserves the comparison result', async () => {
     const firewall = {
       id: 21,
