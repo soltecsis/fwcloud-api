@@ -21,7 +21,11 @@
 
 import { EntityManager } from 'typeorm';
 import { Repository } from '../../../database/repository';
-import { CrowdSecInstallation, CrowdSecInstallationMode } from './crowdsec-installation.model';
+import {
+  CrowdSecBouncerSetupState,
+  CrowdSecInstallation,
+  CrowdSecInstallationMode,
+} from './crowdsec-installation.model';
 import {
   Firewall,
   FirewallInstallCommunication,
@@ -35,6 +39,8 @@ export type CrowdSecInstallationRestore = Pick<
   | 'lapiUrl'
   | 'machineName'
   | 'localRemediation'
+  | 'bouncerSetupState'
+  | 'bouncerConfiguredBackend'
   | 'machineConnectivityPending'
   | 'centralLapiEnabled'
   | 'consoleEnrollmentConfirmed'
@@ -49,14 +55,54 @@ export type CrowdSecMachineInstallation = {
   machineName: string;
   localRemediation: boolean;
   machineConnectivityPending?: boolean;
+  bouncerSetupState?: CrowdSecBouncerSetupState;
+  bouncerConfiguredBackend?: 'iptables' | 'nftables' | null;
 };
+
+export type CrowdSecBouncerSetup = {
+  bouncerSetupState: CrowdSecBouncerSetupState;
+  bouncerConfiguredBackend: 'iptables' | 'nftables' | null;
+};
+
+/** Only an explicit agent confirmation marks the Bouncer as active. */
+export function crowdSecBouncerSetup(
+  localRemediation: boolean,
+  backend: 'iptables' | 'nftables',
+  response: Record<string, unknown>,
+): CrowdSecBouncerSetup {
+  if (!localRemediation) {
+    return {
+      bouncerSetupState: CrowdSecBouncerSetupState.NotApplicable,
+      bouncerConfiguredBackend: null,
+    };
+  }
+  const steps = Array.isArray(response.steps) ? response.steps : [];
+  const confirmed =
+    response.bouncer_configured === true ||
+    steps.some(
+      (step) =>
+        step &&
+        typeof step === 'object' &&
+        step.step === 'firewall_bouncer' &&
+        step.status === 'completed',
+    );
+  return {
+    bouncerSetupState: confirmed
+      ? CrowdSecBouncerSetupState.Configured
+      : CrowdSecBouncerSetupState.Pending,
+    bouncerConfiguredBackend: confirmed ? backend : null,
+  };
+}
 
 export class CrowdSecInstallationRepository extends Repository<CrowdSecInstallation> {
   constructor(manager?: EntityManager) {
     super(CrowdSecInstallation, manager);
   }
 
-  public async saveLapiInstallation(firewallId: number): Promise<CrowdSecInstallation> {
+  public async saveLapiInstallation(
+    firewallId: number,
+    bouncer?: CrowdSecBouncerSetup,
+  ): Promise<CrowdSecInstallation> {
     return this.saveInstallation({
       firewallId,
       mode: CrowdSecInstallationMode.Lapi,
@@ -64,6 +110,8 @@ export class CrowdSecInstallationRepository extends Repository<CrowdSecInstallat
       lapiUrl: null,
       machineName: null,
       localRemediation: true,
+      bouncerSetupState: bouncer?.bouncerSetupState ?? CrowdSecBouncerSetupState.Pending,
+      bouncerConfiguredBackend: bouncer?.bouncerConfiguredBackend ?? null,
       machineConnectivityPending: false,
       centralLapiEnabled: false,
       consoleEnrollmentConfirmed: false,
@@ -75,6 +123,12 @@ export class CrowdSecInstallationRepository extends Repository<CrowdSecInstallat
   ): Promise<CrowdSecInstallation> {
     return this.saveInstallation({
       ...installation,
+      bouncerSetupState: installation.localRemediation
+        ? (installation.bouncerSetupState ?? CrowdSecBouncerSetupState.Pending)
+        : CrowdSecBouncerSetupState.NotApplicable,
+      bouncerConfiguredBackend: installation.localRemediation
+        ? (installation.bouncerConfiguredBackend ?? null)
+        : null,
       mode: CrowdSecInstallationMode.Machine,
       machineConnectivityPending: installation.machineConnectivityPending ?? false,
       centralLapiEnabled: false,
@@ -95,6 +149,13 @@ export class CrowdSecInstallationRepository extends Repository<CrowdSecInstallat
     installation: CrowdSecInstallationRestore,
   ): Promise<CrowdSecInstallation> {
     return this.saveInstallation(installation);
+  }
+
+  public async setBouncerSetup(
+    firewallId: number,
+    setup: CrowdSecBouncerSetup,
+  ): Promise<CrowdSecInstallation> {
+    return this.saveInstallation({ firewallId, ...setup });
   }
 
   public async findByFirewallId(firewallId: number): Promise<CrowdSecInstallation | null> {

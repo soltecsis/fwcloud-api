@@ -31,7 +31,10 @@ import { ResponseBuilder } from '../../../fonaments/http/response-builder';
 import { Firewall, FirewallInstallCommunication } from '../../../models/firewall/Firewall';
 import { FirewallRepository } from '../../../models/firewall/firewall.repository';
 import { Cluster } from '../../../models/firewall/Cluster';
-import { CrowdSecInstallationRepository } from '../../../models/system/crowdsec/crowdsec.repository';
+import {
+  CrowdSecInstallationRepository,
+  crowdSecBouncerSetup,
+} from '../../../models/system/crowdsec/crowdsec.repository';
 import { CrowdSecPolicy } from '../../../policies/crowdsec.policy';
 import { Channel } from '../../../sockets/channels/channel';
 import { ProgressPayload } from '../../../sockets/messages/socket-message';
@@ -585,6 +588,18 @@ export class CrowdSecController extends Controller {
         false,
       );
 
+      if (installation.machineConnectivityPending) {
+        const backend = installation.localRemediation
+          ? ((await Firewall.getCrowdSecFirewallBouncerBackend(
+              this._firewall.fwCloudId,
+              this._firewall.id,
+            )) ?? 'iptables')
+          : 'iptables';
+        await this.getCrowdSecInstallationRepository().setBouncerSetup(
+          this._firewall.id,
+          crowdSecBouncerSetup(installation.localRemediation, backend, activation),
+        );
+      }
       return ResponseBuilder.buildResponse().status(200).body({ machine, validation, activation });
     } catch (error) {
       if (!reauthenticated) {
@@ -804,6 +819,7 @@ export class CrowdSecController extends Controller {
         lapiUrl,
         machineName: req.body.machineName,
         localRemediation: req.body.localRemediation,
+        ...crowdSecBouncerSetup(req.body.localRemediation, backend, activation),
       });
 
       channel.emit(
@@ -908,6 +924,7 @@ export class CrowdSecController extends Controller {
       machineName: req.body.machineName,
       localRemediation: req.body.localRemediation,
       machineConnectivityPending: pendingConnectivity,
+      ...crowdSecBouncerSetup(req.body.localRemediation, backend, machine),
     });
 
     channel.emit(
@@ -1042,6 +1059,8 @@ export class CrowdSecController extends Controller {
         lapiUrl,
         machineName: installation.machineName,
         localRemediation: installation.localRemediation,
+        bouncerSetupState: installation.bouncerSetupState,
+        bouncerConfiguredBackend: installation.bouncerConfiguredBackend,
       });
       const finalization = await remoteCommunication.finalizeCrowdSecTransition(transitionId);
       channel.emit(
@@ -1182,6 +1201,7 @@ export class CrowdSecController extends Controller {
         lapiUrl,
         machineName: installation.machineName,
         localRemediation: installation.localRemediation,
+        ...crowdSecBouncerSetup(installation.localRemediation, backend ?? 'iptables', activation),
       });
       const finalization = await remoteCommunication.finalizeCrowdSecTransition(transitionId);
       let sourceMachineRemoved = false;
@@ -1296,6 +1316,7 @@ export class CrowdSecController extends Controller {
       machineName: installation.machineName,
       localRemediation: installation.localRemediation,
       machineConnectivityPending: pendingConnectivity,
+      ...crowdSecBouncerSetup(installation.localRemediation, backend, machine),
     });
     let sourceMachineRemoved = false;
     if (installation.centralFirewallId !== null) {
@@ -1447,6 +1468,7 @@ export class CrowdSecController extends Controller {
           lapiUrl: installation.lapiUrl,
           machineName: installation.machineName,
           localRemediation: req.body.localRemediation,
+          ...crowdSecBouncerSetup(req.body.localRemediation, backend, activation),
         });
       } else {
         await this.getCrowdSecInstallationRepository().saveMachineInstallation({
@@ -1455,6 +1477,7 @@ export class CrowdSecController extends Controller {
           lapiUrl: installation.lapiUrl,
           machineName: installation.machineName,
           localRemediation: req.body.localRemediation,
+          ...crowdSecBouncerSetup(req.body.localRemediation, backend, activation),
         });
       }
       this._firewall = await this.getFirewallRepository().setCrowdSecCompatibility(
@@ -1617,6 +1640,7 @@ export class CrowdSecController extends Controller {
           lapiUrl,
           machineName: req.body.machineName,
           localRemediation: req.body.localRemediation,
+          ...crowdSecBouncerSetup(req.body.localRemediation, backend ?? 'iptables', activation),
         });
         this._firewall = await this.getFirewallRepository().setCrowdSecCompatibility(
           this._firewall,
@@ -1734,7 +1758,10 @@ export class CrowdSecController extends Controller {
         channel,
       );
       activated = true;
-      await this.getCrowdSecInstallationRepository().saveLapiInstallation(this._firewall.id);
+      await this.getCrowdSecInstallationRepository().saveLapiInstallation(
+        this._firewall.id,
+        crowdSecBouncerSetup(true, backend, activation),
+      );
       this._firewall = await this.getFirewallRepository().setCrowdSecCompatibility(
         this._firewall,
         true,
@@ -1867,6 +1894,7 @@ export class CrowdSecController extends Controller {
       machineName: req.body.machineName,
       localRemediation: req.body.localRemediation,
       machineConnectivityPending: pendingConnectivity,
+      ...crowdSecBouncerSetup(req.body.localRemediation, backend, machine),
     });
     this._firewall = await this.getFirewallRepository().setCrowdSecCompatibility(
       this._firewall,
@@ -2090,7 +2118,10 @@ export class CrowdSecController extends Controller {
       this._firewall,
       true,
     );
-    await this.getCrowdSecInstallationRepository().saveLapiInstallation(this._firewall.id);
+    await this.getCrowdSecInstallationRepository().saveLapiInstallation(
+      this._firewall.id,
+      crowdSecBouncerSetup(true, backend ?? 'iptables', crowdsec),
+    );
 
     const lapiService = this.lapiService();
     const localLapiNodes = [{ firewall: this._firewall, communication }];

@@ -31,7 +31,11 @@ import {
   CrowdSecInstallation,
   CrowdSecInstallationMode,
 } from '../../../models/system/crowdsec/crowdsec-installation.model';
-import { CrowdSecInstallationRepository } from '../../../models/system/crowdsec/crowdsec.repository';
+import {
+  CrowdSecInstallationRepository,
+  CrowdSecBouncerSetup,
+  crowdSecBouncerSetup,
+} from '../../../models/system/crowdsec/crowdsec.repository';
 import { FirewallRepository } from '../../../models/firewall/firewall.repository';
 import { CrowdSecPolicy } from '../../../policies/crowdsec.policy';
 import { PgpHelper } from '../../../utils/pgp';
@@ -76,6 +80,8 @@ type ClusterCrowdSecInstallationSnapshot = Pick<
   | 'lapiUrl'
   | 'machineName'
   | 'localRemediation'
+  | 'bouncerSetupState'
+  | 'bouncerConfiguredBackend'
   | 'machineConnectivityPending'
   | 'centralLapiEnabled'
   | 'consoleEnrollmentConfirmed'
@@ -342,7 +348,7 @@ export class CrowdSecClusterController extends Controller {
             centralLapiProgress,
           );
         }
-        await remoteCommunication.activateCrowdSecMachine(
+        const activation = await remoteCommunication.activateCrowdSecMachine(
           {
             machineName,
             localRemediation: req.body.localRemediation,
@@ -357,6 +363,7 @@ export class CrowdSecClusterController extends Controller {
           lapiUrl,
           machineName,
           localRemediation: req.body.localRemediation,
+          bouncer: crowdSecBouncerSetup(req.body.localRemediation, backend, activation),
         });
         results.push({
           firewall_id: node.id,
@@ -493,13 +500,16 @@ export class CrowdSecClusterController extends Controller {
       const backend =
         (await Firewall.getCrowdSecFirewallBouncerBackend(master.fwCloudId, master.id)) ??
         'iptables';
-      await communication.installCrowdSec(
+      const installation = await communication.installCrowdSec(
         channel,
         backend,
         CrowdSecLapiSharedService.managedBouncerNameForCluster(this._cluster),
       );
       await new FirewallRepository(db.getSource().manager).setCrowdSecCompatibility(master, true);
-      await installationRepository.saveLapiInstallation(master.id);
+      await installationRepository.saveLapiInstallation(
+        master.id,
+        crowdSecBouncerSetup(true, backend, installation),
+      );
     } else if (topologyMode === CrowdSecInstallationMode.Machine) {
       await this.convertTopologyMasterToLapi(
         master,
@@ -662,7 +672,7 @@ export class CrowdSecClusterController extends Controller {
         const bouncerApiKey = CrowdSecLapiSharedService.generateBouncerApiKey();
         await lapiService.replicateBouncer([masterNode], machineName, bouncerApiKey, progress);
         attempt.centralBouncerRegistered = true;
-        await communication.activateCrowdSecMachine(
+        const activation = await communication.activateCrowdSecMachine(
           { machineName, localRemediation: true, backend, bouncerApiKey },
           channel,
         );
@@ -672,6 +682,7 @@ export class CrowdSecClusterController extends Controller {
           lapiUrl,
           machineName,
           localRemediation: true,
+          bouncer: crowdSecBouncerSetup(true, backend, activation),
         });
         results.push({
           firewall_id: slave.id,
@@ -984,7 +995,10 @@ export class CrowdSecClusterController extends Controller {
             progress,
           );
         }
-        await communication.activateCrowdSecTransition({ transitionId, bouncerApiKey }, channel);
+        const activation = await communication.activateCrowdSecTransition(
+          { transitionId, bouncerApiKey },
+          channel,
+        );
         activated = true;
         await this.persistMachineNode({
           node,
@@ -992,6 +1006,11 @@ export class CrowdSecClusterController extends Controller {
           lapiUrl,
           machineName,
           localRemediation: req.body.localRemediation,
+          bouncer: crowdSecBouncerSetup(
+            req.body.localRemediation,
+            backend ?? 'iptables',
+            activation,
+          ),
         });
         results.push({
           firewall_id: node.id,
@@ -1182,7 +1201,10 @@ export class CrowdSecClusterController extends Controller {
             progress,
           );
         }
-        await communication.activateCrowdSecTransition({ transitionId, bouncerApiKey }, channel);
+        const activation = await communication.activateCrowdSecTransition(
+          { transitionId, bouncerApiKey },
+          channel,
+        );
         activated = true;
         await this.persistMachineNode({
           node,
@@ -1190,6 +1212,11 @@ export class CrowdSecClusterController extends Controller {
           lapiUrl,
           machineName,
           localRemediation: installation.localRemediation,
+          bouncer: crowdSecBouncerSetup(
+            installation.localRemediation,
+            backend ?? 'iptables',
+            activation,
+          ),
         });
         results.push({
           firewall_id: node.id,
@@ -1343,6 +1370,7 @@ export class CrowdSecClusterController extends Controller {
           machineName: installation.machineName,
           localRemediation: installation.localRemediation,
           machineConnectivityPending: pendingConnectivity,
+          bouncer: crowdSecBouncerSetup(installation.localRemediation, backend, machine),
         });
         results.push({
           firewall_id: node.id,
@@ -1532,6 +1560,10 @@ export class CrowdSecClusterController extends Controller {
           lapiUrl,
           machineName,
           localRemediation: installation.localRemediation,
+          bouncer: {
+            bouncerSetupState: installation.bouncerSetupState,
+            bouncerConfiguredBackend: installation.bouncerConfiguredBackend,
+          },
         });
         results.push({
           firewall_id: node.id,
@@ -1785,7 +1817,10 @@ export class CrowdSecClusterController extends Controller {
             bouncerApiKey,
           );
         }
-        await communication.activateCrowdSecTransition({ transitionId, bouncerApiKey }, channel);
+        const activation = await communication.activateCrowdSecTransition(
+          { transitionId, bouncerApiKey },
+          channel,
+        );
         activated = true;
         if (externalLapi) {
           await this.persistExternalMachineNode({
@@ -1793,6 +1828,11 @@ export class CrowdSecClusterController extends Controller {
             lapiUrl: installation.lapiUrl,
             machineName,
             localRemediation: req.body.localRemediation,
+            bouncer: crowdSecBouncerSetup(
+              req.body.localRemediation,
+              backend ?? 'iptables',
+              activation,
+            ),
           });
         } else {
           await this.persistMachineNode({
@@ -1801,6 +1841,11 @@ export class CrowdSecClusterController extends Controller {
             lapiUrl: installation.lapiUrl,
             machineName,
             localRemediation: req.body.localRemediation,
+            bouncer: crowdSecBouncerSetup(
+              req.body.localRemediation,
+              backend ?? 'iptables',
+              activation,
+            ),
           });
         }
         results.push({
@@ -2379,10 +2424,14 @@ export class CrowdSecClusterController extends Controller {
         await communication.prepareCrowdSecTransition(transition, channel);
         prepared = true;
         transitionAttempts.push({ node, transitionId });
-        await communication.activateCrowdSecTransition({ transitionId }, channel);
+        const activation = await communication.activateCrowdSecTransition(
+          { transitionId },
+          channel,
+        );
         activated = true;
         await new CrowdSecInstallationRepository(db.getSource().manager).saveLapiInstallation(
           node.id,
+          crowdSecBouncerSetup(true, backend, activation),
         );
         await new FirewallRepository(db.getSource().manager).setCrowdSecCompatibility(node, true);
         const localLapiNodes = [{ firewall: node, communication }];
@@ -2714,6 +2763,8 @@ export class CrowdSecClusterController extends Controller {
               lapiUrl: installation.lapiUrl,
               machineName: installation.machineName,
               localRemediation: installation.localRemediation,
+              bouncerSetupState: installation.bouncerSetupState,
+              bouncerConfiguredBackend: installation.bouncerConfiguredBackend,
               machineConnectivityPending: installation.machineConnectivityPending,
               centralLapiEnabled: installation.centralLapiEnabled,
               consoleEnrollmentConfirmed: installation.consoleEnrollmentConfirmed,
@@ -2814,6 +2865,7 @@ export class CrowdSecClusterController extends Controller {
           machineName,
           localRemediation: req.body.localRemediation,
           machineConnectivityPending: pendingConnectivity,
+          bouncer: crowdSecBouncerSetup(req.body.localRemediation, backend, machine),
         });
         results.push({
           firewall_id: node.id,
@@ -2891,12 +2943,14 @@ export class CrowdSecClusterController extends Controller {
     machineName,
     localRemediation,
     machineConnectivityPending = false,
+    bouncer,
   }: {
     node: Firewall;
     lapiUrl: string;
     machineName: string;
     localRemediation: boolean;
     machineConnectivityPending?: boolean;
+    bouncer?: CrowdSecBouncerSetup;
   }): Promise<void> {
     await new FirewallRepository(db.getSource().manager).setCrowdSecCompatibility(
       node,
@@ -2909,6 +2963,7 @@ export class CrowdSecClusterController extends Controller {
       lapiUrl,
       machineName,
       localRemediation,
+      ...bouncer,
       ...(machineConnectivityPending ? { machineConnectivityPending: true } : {}),
     });
   }
@@ -2988,9 +3043,10 @@ export class CrowdSecClusterController extends Controller {
       channel,
     );
     try {
-      await communication.activateCrowdSecTransition({ transitionId }, channel);
+      const activation = await communication.activateCrowdSecTransition({ transitionId }, channel);
       await new CrowdSecInstallationRepository(db.getSource().manager).saveLapiInstallation(
         master.id,
+        crowdSecBouncerSetup(true, backend, activation),
       );
       await new FirewallRepository(db.getSource().manager).setCrowdSecCompatibility(master, true);
       await communication.finalizeCrowdSecTransition(transitionId);
@@ -3057,13 +3113,17 @@ export class CrowdSecClusterController extends Controller {
       );
       const bouncerApiKey = CrowdSecLapiSharedService.generateBouncerApiKey();
       await this.lapiService().replicateBouncer([masterNode], machineName, bouncerApiKey, progress);
-      await communication.activateCrowdSecTransition({ transitionId, bouncerApiKey }, channel);
+      const activation = await communication.activateCrowdSecTransition(
+        { transitionId, bouncerApiKey },
+        channel,
+      );
       await this.persistMachineNode({
         node: slave,
         centralFirewallId: masterNode.firewall.id,
         lapiUrl,
         machineName,
         localRemediation: true,
+        bouncer: crowdSecBouncerSetup(true, backend, activation),
       });
       await communication.finalizeCrowdSecTransition(transitionId);
       await this.cleanupTopologySourceMachine(installation, machineName, masterNode);
@@ -3109,6 +3169,7 @@ export class CrowdSecClusterController extends Controller {
     machineName,
     localRemediation,
     machineConnectivityPending = false,
+    bouncer,
   }: {
     node: Firewall;
     centralFirewallId: number;
@@ -3116,6 +3177,7 @@ export class CrowdSecClusterController extends Controller {
     machineName: string;
     localRemediation: boolean;
     machineConnectivityPending?: boolean;
+    bouncer?: CrowdSecBouncerSetup;
   }): Promise<void> {
     await new FirewallRepository(db.getSource().manager).setCrowdSecCompatibility(
       node,
@@ -3127,6 +3189,7 @@ export class CrowdSecClusterController extends Controller {
       lapiUrl,
       machineName,
       localRemediation,
+      ...bouncer,
       ...(machineConnectivityPending ? { machineConnectivityPending: true } : {}),
     });
   }
