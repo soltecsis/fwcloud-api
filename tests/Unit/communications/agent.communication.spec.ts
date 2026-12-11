@@ -233,7 +233,7 @@ describe(AgentCommunication.name, () => {
       }
       expect(post.calledTwice).to.equal(true);
     });
-    it('retries a rejected backup parameter once using a new stream and form', async () => {
+    it('retries without CrowdSec options and then without backup when both are rejected', async () => {
       const cancel = sinon.spy();
       const firstWait = sinon.spy(async () => true);
       const sockets = sinon.stub(agent as any, 'createPolicyWebSocket');
@@ -241,12 +241,19 @@ describe(AgentCommunication.name, () => {
       sockets
         .onSecondCall()
         .resolves({ id: 'second', cancel: sinon.spy(), waitForCompletion: async () => true });
+      sockets
+        .onThirdCall()
+        .resolves({ id: 'third', cancel: sinon.spy(), waitForCompletion: async () => true });
       const post = sinon.stub(axios, 'post');
       post.onFirstCall().rejects({
         isAxiosError: true,
         response: { status: 400, data: { message: 'Not allowed parameter in request' } },
       });
-      post.onSecondCall().resolves({ data: '' });
+      post.onSecondCall().rejects({
+        isAxiosError: true,
+        response: { status: 400, data: { message: 'Not allowed parameter in request' } },
+      });
+      post.onThirdCall().resolves({ data: '' });
       const events = new EventEmitter();
       const legacy = sinon.spy();
       events.on('policy_legacy_installation', legacy);
@@ -260,11 +267,12 @@ describe(AgentCommunication.name, () => {
       ).to.equal(null);
       expect(cancel.calledOnce).to.equal(true);
       expect(firstWait.called).to.equal(false);
-      expect(sockets.calledTwice && post.calledTwice && legacy.calledOnce).to.equal(true);
+      expect(sockets.calledThrice && post.calledThrice && legacy.calledOnce).to.equal(true);
       const firstForm = post.firstCall.args[1] as any;
       const secondForm = post.secondCall.args[1] as any;
+      const thirdForm = post.thirdCall.args[1] as any;
       expect(firstForm).not.to.equal(secondForm);
-      for (const form of [firstForm, secondForm]) {
+      for (const form of [firstForm, secondForm, thirdForm]) {
         expect(
           form._streams.filter(
             (part: unknown) => typeof part === 'string' && part.includes('name="ws_id"'),
@@ -295,10 +303,54 @@ describe(AgentCommunication.name, () => {
         ),
       ).to.equal(true);
       expect(
-        secondForm._streams.some(
+        thirdForm._streams.some(
           (part: unknown) => typeof part === 'string' && part.includes('name="backup_name"'),
         ),
       ).to.equal(false);
+    });
+
+    it('keeps coordinated recovery if only the CrowdSec option is rejected', async () => {
+      const sockets = sinon.stub(agent as any, 'createPolicyWebSocket');
+      sockets
+        .onFirstCall()
+        .resolves({ id: 'first', cancel: sinon.spy(), waitForCompletion: async () => true });
+      sockets
+        .onSecondCall()
+        .resolves({ id: 'second', cancel: sinon.spy(), waitForCompletion: async () => true });
+      const post = sinon.stub(axios, 'post');
+      post.onFirstCall().rejects({
+        isAxiosError: true,
+        response: { status: 400, data: { message: 'Not allowed parameter in request' } },
+      });
+      post.onSecondCall().resolves({
+        data: {
+          backup_name: 'fwcloud-20261116123045.sh',
+          script_path: '/etc/fwcloud/fwcloud.sh',
+        },
+      });
+      const events = new EventEmitter();
+      const legacy = sinon.spy();
+      events.on('policy_legacy_crowdsec', legacy);
+      const result = await agent.installCoordinatedFirewallPolicy(
+        __filename,
+        'fwcloud-20261116123045.sh',
+        events,
+        true,
+      );
+      expect(result?.backupName).to.equal('fwcloud-20261116123045.sh');
+      expect(post.calledTwice && legacy.calledOnce).to.be.true;
+      const retry = post.secondCall.args[1] as any;
+      expect(
+        retry._streams.some(
+          (part: unknown) => typeof part === 'string' && part.includes('name="backup_name"'),
+        ),
+      ).to.be.true;
+      expect(
+        retry._streams.some(
+          (part: unknown) =>
+            typeof part === 'string' && part.includes('name="crowdsec_reset_statistics"'),
+        ),
+      ).to.be.false;
     });
 
     it('does not retry unrelated errors or retry a second time after failure', async () => {
@@ -1428,6 +1480,63 @@ describe(AgentCommunication.name, () => {
   });
 
   describe('Firewall policy installation', () => {
+    it('retries an individual policy without CrowdSec options when the agent rejects them', async () => {
+      const cancel = sinon.spy();
+      const sockets = sinon.stub(agent as any, 'createPolicyWebSocket');
+      sockets.onFirstCall().resolves({ id: 'first', cancel, waitForCompletion: async () => true });
+      sockets
+        .onSecondCall()
+        .resolves({ id: 'second', cancel: sinon.spy(), waitForCompletion: async () => true });
+      const post = sinon.stub(axios, 'post');
+      post.onFirstCall().rejects({
+        isAxiosError: true,
+        response: { status: 400, data: { message: 'Not allowed parameter in request' } },
+      });
+      post.onSecondCall().resolves({ status: 200, data: '' });
+      const events = new EventEmitter();
+      const legacy = sinon.spy();
+      events.on('policy_legacy_installation', legacy);
+      expect(await agent.installFirewallPolicy(__filename, events, true)).to.equal('DONE');
+      expect(cancel.calledOnce && sockets.calledTwice && post.calledTwice && legacy.calledOnce).to
+        .be.true;
+      const first = post.firstCall.args[1] as any;
+      const second = post.secondCall.args[1] as any;
+      expect(
+        first._streams.some(
+          (part: unknown) =>
+            typeof part === 'string' && part.includes('name="crowdsec_reset_statistics"'),
+        ),
+      ).to.be.true;
+      expect(
+        second._streams.some(
+          (part: unknown) =>
+            typeof part === 'string' && part.includes('name="crowdsec_reset_statistics"'),
+        ),
+      ).to.be.false;
+      for (const form of [first, second]) {
+        expect(
+          form._streams.filter(
+            (part: unknown) => typeof part === 'string' && part.includes('name="ws_id"'),
+          ),
+        ).to.have.length(1);
+      }
+    });
+
+    it('does not retry unrelated individual policy errors', async () => {
+      sinon.stub(agent as any, 'createPolicyWebSocket').resolves({
+        id: 'stream',
+        cancel: sinon.spy(),
+        waitForCompletion: async () => true,
+      });
+      const post = sinon.stub(axios, 'post').rejects({
+        isAxiosError: true,
+        message: 'forbidden',
+        response: { status: 403, data: {} },
+      });
+      await expect(agent.installFirewallPolicy(__filename, undefined, true)).to.be.rejected;
+      expect(post.calledOnce).to.be.true;
+    });
+
     it('should activate the prepared CrowdSec Bouncer through its dedicated route', async () => {
       const post = sinon.stub(axios, 'post').resolves({
         status: 200,

@@ -84,7 +84,7 @@ interface PolicyAgentProgress {
   cancel(): void;
 }
 
-function rejectsCoordinatedBackup(error: unknown): boolean {
+function rejectsPolicyParameter(error: unknown): boolean {
   return (
     axios.isAxiosError(error) &&
     error.response?.status === 400 &&
@@ -594,18 +594,18 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
   private async withPolicyProgress<T>(
     eventEmitter: EventEmitter,
     request: (streamId: string) => Promise<T>,
-    skipRejectedBackup = false,
+    skipRejectedParameter = false,
   ): Promise<T> {
     const stream = await this.createPolicyWebSocket(eventEmitter);
-    let rejectedBackup = false;
+    let rejectedParameter = false;
     try {
       return await request(stream.id);
     } catch (error) {
-      rejectedBackup = skipRejectedBackup && rejectsCoordinatedBackup(error);
-      if (rejectedBackup) stream.cancel();
+      rejectedParameter = skipRejectedParameter && rejectsPolicyParameter(error);
+      if (rejectedParameter) stream.cancel();
       throw error;
     } finally {
-      if (!rejectedBackup && !(await stream.waitForCompletion())) {
+      if (!rejectedParameter && !(await stream.waitForCompletion())) {
         eventEmitter.emit('policy_stream_unconfirmed');
         eventEmitter.emit(
           'message',
@@ -623,49 +623,66 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
     try {
       const pathUrl: string = this.url + '/api/v1/fwcloud_script/upload';
 
-      const form = new FormData();
-      form.append('dst_dir', './tmp');
-      form.append('perms', 700);
-      form.append('upload', fs.createReadStream(scriptPath));
-      if (resetCrowdSecStatistics) {
-        form.append('crowdsec_reset_statistics', 'true');
-      }
-      await this.withPolicyProgress(eventEmitter, async (streamId) => {
-        form.append('ws_id', streamId);
+      const upload = (includeStatistics: boolean) =>
+        this.withPolicyProgress(
+          eventEmitter,
+          async (streamId) => {
+            const form = new FormData();
+            form.append('dst_dir', './tmp');
+            form.append('perms', 700);
+            form.append('upload', fs.createReadStream(scriptPath));
+            if (includeStatistics) form.append('crowdsec_reset_statistics', 'true');
+            form.append('ws_id', streamId);
+            eventEmitter.emit(
+              'message',
+              new ProgressInfoPayload(`Uploading firewall policy (${this.connectionData.host})`),
+            );
+            const config: AxiosRequestConfig = {
+              ...this.config,
+              timeout: 0,
+              headers: {
+                ...this.config.headers,
+                ...form.getHeaders(),
+                'X-FWCloud-Policy-Progress': 'structured',
+              },
+            };
+            const response: AxiosResponse<string | { crowdsec?: { statistics_reset?: string } }> =
+              await axios.post(pathUrl, form, config);
+            if (typeof response.data === 'string' && response.data) {
+              response.data
+                .split('\n')
+                .forEach((item) => eventEmitter.emit('message', new ProgressSSHCmdPayload(item)));
+            }
+            if (
+              includeStatistics &&
+              (typeof response.data !== 'object' ||
+                response.data === null ||
+                response.data.crowdsec?.statistics_reset !== 'completed')
+            ) {
+              eventEmitter.emit(
+                'message',
+                new ProgressWarningPayload(
+                  'The firewall policy was installed, but CrowdSec statistics could not be reset or confirmed',
+                ),
+              );
+            }
+          },
+          includeStatistics,
+        );
+
+      try {
+        await upload(resetCrowdSecStatistics);
+      } catch (error) {
+        if (!resetCrowdSecStatistics || !rejectsPolicyParameter(error)) throw error;
+        await upload(false);
+        eventEmitter.emit('policy_legacy_installation');
         eventEmitter.emit(
           'message',
-          new ProgressInfoPayload(`Uploading firewall policy (${this.connectionData.host})`),
+          new ProgressWarningPayload(
+            'The firewall policy was installed, but CrowdSec statistics were not reset by the legacy agent',
+          ),
         );
-        const config: AxiosRequestConfig = {
-          ...this.config,
-          timeout: 0,
-          headers: {
-            ...this.config.headers,
-            ...form.getHeaders(),
-            'X-FWCloud-Policy-Progress': 'structured',
-          },
-        };
-        const response: AxiosResponse<string | { crowdsec?: { statistics_reset?: string } }> =
-          await axios.post(pathUrl, form, config);
-        if (typeof response.data === 'string' && response.data) {
-          response.data
-            .split('\n')
-            .forEach((item) => eventEmitter.emit('message', new ProgressSSHCmdPayload(item)));
-        }
-        if (
-          resetCrowdSecStatistics &&
-          (typeof response.data !== 'object' ||
-            response.data === null ||
-            response.data.crowdsec?.statistics_reset !== 'completed')
-        ) {
-          eventEmitter.emit(
-            'message',
-            new ProgressWarningPayload(
-              'The firewall policy was installed, but CrowdSec statistics could not be reset or confirmed',
-            ),
-          );
-        }
-      });
+      }
 
       return 'DONE';
     } catch (error) {
@@ -702,7 +719,7 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
       throw new Error('Invalid policy backup name');
     }
     try {
-      const upload = (coordinated: boolean) =>
+      const upload = (coordinated: boolean, includeStatistics: boolean) =>
         this.withPolicyProgress(
           eventEmitter,
           async (streamId) => {
@@ -710,8 +727,7 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
             form.append('dst_dir', './tmp');
             form.append('perms', 700);
             if (coordinated) form.append('backup_name', backupName);
-            if (coordinated && resetCrowdSecStatistics)
-              form.append('crowdsec_reset_statistics', 'true');
+            if (coordinated && includeStatistics) form.append('crowdsec_reset_statistics', 'true');
             form.append('upload', fs.createReadStream(scriptPath));
             form.append('ws_id', streamId);
             eventEmitter.emit(
@@ -732,40 +748,61 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
           coordinated,
         );
       let response: AxiosResponse;
+      let statisticsRequested = resetCrowdSecStatistics;
       try {
-        response = await upload(true);
+        response = await upload(true, statisticsRequested);
       } catch (error) {
-        if (!rejectsCoordinatedBackup(error)) throw error;
-        try {
-          await upload(false);
-        } catch (retryError) {
-          if (
-            axios.isAxiosError(retryError) &&
-            retryError.response?.status === 500 &&
-            retryError.response?.data?.message === 'Command exit status not 0'
-          ) {
-            throw new PolicyInstallationError(
-              retryError.response.data.message,
-              'unavailable',
-              retryError,
-              'failed',
+        if (!rejectsPolicyParameter(error)) throw error;
+        let coordinatedRetry: AxiosResponse | undefined;
+        if (statisticsRequested) {
+          try {
+            coordinatedRetry = await upload(true, false);
+            statisticsRequested = false;
+            eventEmitter.emit('policy_legacy_crowdsec');
+            eventEmitter.emit(
+              'message',
+              new ProgressWarningPayload(
+                'The firewall policy was installed, but CrowdSec statistics were not reset by the legacy agent',
+              ),
+            );
+          } catch (retryError) {
+            if (!rejectsPolicyParameter(retryError)) throw retryError;
+          }
+        }
+        if (coordinatedRetry) {
+          response = coordinatedRetry;
+        } else {
+          try {
+            await upload(false, false);
+          } catch (retryError) {
+            if (
+              axios.isAxiosError(retryError) &&
+              retryError.response?.status === 500 &&
+              retryError.response?.data?.message === 'Command exit status not 0'
+            ) {
+              throw new PolicyInstallationError(
+                retryError.response.data.message,
+                'unavailable',
+                retryError,
+                'failed',
+              );
+            }
+            throw retryError;
+          }
+          eventEmitter.emit('policy_legacy_installation');
+          if (resetCrowdSecStatistics) {
+            eventEmitter.emit(
+              'message',
+              new ProgressWarningPayload(
+                'The firewall policy was installed, but CrowdSec statistics were not reset by the legacy agent',
+              ),
             );
           }
-          throw retryError;
+          return null;
         }
-        eventEmitter.emit('policy_legacy_installation');
-        if (resetCrowdSecStatistics) {
-          eventEmitter.emit(
-            'message',
-            new ProgressWarningPayload(
-              'The firewall policy was installed, but CrowdSec statistics were not reset by the legacy agent',
-            ),
-          );
-        }
-        return null;
       }
       const result = response.data;
-      if (resetCrowdSecStatistics && result?.crowdsec?.statistics_reset !== 'completed') {
+      if (statisticsRequested && result?.crowdsec?.statistics_reset !== 'completed') {
         eventEmitter.emit(
           'message',
           new ProgressWarningPayload(

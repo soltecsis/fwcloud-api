@@ -109,6 +109,9 @@ export async function installClusterPolicy(
         ),
       );
     });
+    nodeEvents.on('policy_legacy_crowdsec', () => {
+      node.legacyPolicyInstallation = true;
+    });
     let installationReported = false;
     let recoveryStarted = false;
     nodeEvents.on('policy_phase_start', (phase) => {

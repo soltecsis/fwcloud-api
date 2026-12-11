@@ -22,6 +22,15 @@ describe(SystemCtlDto.name, () => {
 
   it('should accept CrowdSec as a systemctl service name', async () => {
     expect(await validate(buildDto('crowdsec'))).to.be.empty;
+    expect(await validate(buildDto('crowdsec-firewall-bouncer'))).to.be.empty;
+  });
+
+  it('should reject altered CrowdSec Bouncer service names', async () => {
+    for (const service of ['crowdsec-firewall-bouncer-extra', 'crowdsec-firewall-bouncer;id']) {
+      expect((await validate(buildDto(service))).map((error) => error.property)).to.include(
+        'service',
+      );
+    }
   });
 
   it('should reject invalid OpenVPN systemctl service names', async () => {

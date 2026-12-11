@@ -73,6 +73,8 @@ router.post('/', async (req, res, next) => {
   try {
     const channel = await Channel.fromRequest(req);
     progress = new PolicyProgress(channel, req.query.operation_id);
+    let legacyPolicyInstallation = false;
+    progress.on('policy_legacy_installation', () => { legacyPolicyInstallation = true; });
     const firewall = await db.getSource().manager.getRepository(Firewall).findOneOrFail({where: {id: req.body.firewall}});
     let nodeId = firewall.id;
     if (firewall.clusterId && firewall.clusterId > 0) {
@@ -111,7 +113,7 @@ router.post('/', async (req, res, next) => {
     if (communication instanceof AgentCommunication && crowdSecInstallation?.localRemediation) {
       await activateCrowdSecBouncerAfterPolicy({
         firewallId: nodeId, backend, installation: crowdSecInstallation,
-        communication, repository: installationRepository, progress,
+        communication, repository: installationRepository, progress, legacy: legacyPolicyInstallation,
       });
     }
     res.status(204).end();
