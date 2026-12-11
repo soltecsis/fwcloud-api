@@ -9,18 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CrowdSec REST API for firewalls and clusters, covering installation, status, Console enrollment, collections, decisions, alerts, Machines, Bouncers, and system-tree access.
 - CrowdSec Local API and Machine deployment modes, including cluster orchestration and manually configured external Local APIs.
 - CrowdSec Firewall Bouncer compatibility, blocking statistics, collection acquisition log-path management, and Systemctl service actions.
-
-### Changed
-- Runtime and development dependencies were updated to resolve known security vulnerabilities.
-
-### Fixed
-- Suricata activation on cluster nodes now accepts interfaces defined on the cluster master.
-- Firewall policy installation now resolves DNS objects used as rule sources or destinations.
-- Policy loading now handles unavailable or disabled IPv6 and reports failed policy loads correctly.
-
-
-## [Unreleased]
-### Added
+- FWCloud imports return `migration_warnings` for affected credentials, including those discarded from older exports encrypted with another console’s key.
+- WireGuard configurations with missing keys can have their keys restored or regenerated.
 - Read-only users (`role: 3`, Viewer) can be created or assigned by administrators and consult explicitly permitted endpoints for their assigned FWClouds. Requests to modify data, manage locks or access unclassified endpoints return HTTP 403.
 - Audit log events are classified by category (`compilation`, `installation`, `creation`, `modification`, `deletion`, `login`, `logout` and `other`), and the audit log list can be filtered by one or more categories with the `event_type` query parameter. Unsupported or empty values return HTTP 422.
 - Login and logout requests are now recorded as authentication events with a `success` or `failure` outcome, excluding credentials, request bodies and session cookies. Failed logins are stored without user or session references.
@@ -38,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Policy, routing, DHCP, HAProxy and Keepalived rules can be created outside rule groups.
 
 ### Changed
+- Runtime and development dependencies were updated to resolve known security vulnerabilities.
+- FWCloud exports omit console-encrypted credentials from the archive and its snapshots, including SSH credentials, FWCloud-Agent API keys, WireGuard key pairs, and IPsec pre-shared keys.
+- CrowdSec Firewall Bouncer activation is reported separately from firewall policy installation; its setup state is tracked per node.
 - Route operation policies now control read-only access, confirmation token requirements and FWCloud locking independently. Permitted consultations do not acquire locks or require confirmation tokens, and tree queries no longer initialize missing data.
 - A new database migration adds the audit log category, outcome and confirmation token challenge columns, and backfills missing durations of historical records from their stored payloads.
 - Compiled policy scripts record local and UTC compilation and installation dates and use strict error handling.
@@ -45,6 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Runtime and development dependencies were updated, including security-related dependency updates.
 
 ### Fixed
+- Suricata activation on cluster nodes now accepts interfaces defined on the cluster master.
+- Firewall policy installation now resolves DNS objects used as rule sources or destinations.
+- Policy loading now handles unavailable or disabled IPv6 and reports failed policy loads correctly.
+- Imported FWClouds no longer inherit session locks.
+- Imports regenerate missing WireGuard key pairs and mark affected servers for reinstallation. Peers must be updated with the new public keys.
+- Policy history requests report missing firewall connection settings instead of failing with an invalid URL.
 - FWCloud lock acquisition is now atomic, lock release only affects locks owned by the requesting session, and expiration checks preserve locks transferred or renewed concurrently.
 - Confirmation token checks are restored for routes without an explicit operation policy, preserving the existing exemptions for consultation and session endpoints.
 - Negative, non-numeric or out-of-range audit log durations are now ignored instead of being reported as zero.
