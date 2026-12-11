@@ -19,14 +19,16 @@ import {
   removeNonPortableCredentials,
 } from './credentials/non-portable-credentials';
 import {
+  CredentialMigrationReason,
   CredentialMigrationWarning,
   buildCredentialMigrationWarnings,
 } from './credentials/credential-migration-warnings';
 import { ExporterResultData } from './database-exporter/exporter-result';
+import { clearFwCloudSessionLock } from './clear-fwcloud-session-lock';
 
 export type FwCloudImportResult = {
   fwCloud: FwCloud;
-  /** Imported resources whose credentials must be configured again. */
+  /** Imported resources whose credentials were removed or regenerated. */
   migrationWarnings: CredentialMigrationWarning[];
 };
 
@@ -99,8 +101,7 @@ export class FwCloudExport implements Responsable {
     await FSHelper.copy(snapshot.path, exportedSnapshotPath);
     await FSHelper.remove(path.dirname(snapshot.path));
 
-    const omitted: RemovedCredentials[] =
-      FwCloudExport.removeSnapshotCredentials(exportedSnapshotPath);
+    const omitted: RemovedCredentials[] = FwCloudExport.sanitizeSnapshotCopy(exportedSnapshotPath);
     fs.writeFileSync(
       path.join(this._path, FwCloudExport.OMITTED_CREDENTIALS_FILENAME),
       JSON.stringify({ omitted }, null, 2),
@@ -110,16 +111,17 @@ export class FwCloudExport implements Responsable {
   }
 
   /**
-   * Removes, from the data file of a snapshot copy, the credentials encrypted with this console's
-   * key. Returns the ones that held a value.
+   * Clears the console's session lock and encrypted credentials from a snapshot copy.
+   * Returns the credentials that held a value.
    */
-  protected static removeSnapshotCredentials(snapshotPath: string): RemovedCredentials[] {
+  protected static sanitizeSnapshotCopy(snapshotPath: string): RemovedCredentials[] {
     const dataPath: string = path.join(snapshotPath, Snapshot.DATA_FILENAME);
     if (!FSHelper.fileExistsSync(dataPath)) {
       return [];
     }
 
-    const data = JSON.parse(fs.readFileSync(dataPath).toString());
+    const data: ExporterResultData = JSON.parse(fs.readFileSync(dataPath).toString());
+    clearFwCloudSessionLock(data);
     const removed: RemovedCredentials[] = removeNonPortableCredentials(data);
     fs.writeFileSync(dataPath, JSON.stringify(data, null, 2));
 
@@ -160,22 +162,26 @@ export class FwCloudExport implements Responsable {
     const exportedData: ExporterResultData = snapshot.data.getAll();
     const importedId = (table: string, id: number): number =>
       importer.mapper.getMappedId(table, 'id', id);
+    const removed = importer.removedCredentials;
+    const regenerated = importer.regeneratedWireGuardIds;
+    const unreported = new Set(regenerated);
+    for (const { table, id, credentials } of [...omitted, ...removed]) {
+      if (table === 'wireguard' && credentials.includes('wireguard_keys')) unreported.delete(id);
+    }
+    const missing: RemovedCredentials[] = Array.from(unreported, (id) => ({
+      table: 'wireguard',
+      id,
+      credentials: ['wireguard_keys'],
+    }));
+    const buildWarnings = (entries: RemovedCredentials[], reason: CredentialMigrationReason) =>
+      buildCredentialMigrationWarnings(entries, reason, exportedData, importedId, regenerated);
 
     return {
       fwCloud,
       migrationWarnings: [
-        ...buildCredentialMigrationWarnings(
-          omitted,
-          'omitted_from_export',
-          exportedData,
-          importedId,
-        ),
-        ...buildCredentialMigrationWarnings(
-          importer.removedCredentials,
-          'incompatible_encryption_key',
-          exportedData,
-          importedId,
-        ),
+        ...buildWarnings(omitted, 'omitted_from_export'),
+        ...buildWarnings(removed, 'incompatible_encryption_key'),
+        ...buildWarnings(missing, 'missing_from_export'),
       ],
     };
   }
@@ -243,7 +249,7 @@ export class FwCloudExport implements Responsable {
         );
 
         await FSHelper.copy(snapshotPath, destination);
-        FwCloudExport.removeSnapshotCredentials(destination);
+        FwCloudExport.sanitizeSnapshotCopy(destination);
       }
     }
   }

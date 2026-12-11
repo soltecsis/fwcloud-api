@@ -95,7 +95,7 @@ export class FwCloudExportController extends Controller {
           channel,
         );
 
-      // The imported FWCloud as before, plus the credentials to configure again.
+      // Include credential changes that require attention after import.
       return ResponseBuilder.buildResponse()
         .status(201)
         .body({ ...fwCloud.toJSON<FwCloud>(), migration_warnings: migrationWarnings });
