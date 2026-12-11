@@ -1,4 +1,5 @@
-import { describeName, expect, playgroundPath, testSuite } from '../../mocha/global-setup';
+import { expect } from 'chai';
+import { describeName, playgroundPath, testSuite } from '../../mocha/global-setup';
 import * as fs from 'fs';
 import * as path from 'path';
 import sinon from 'sinon';
@@ -41,6 +42,7 @@ type AddedCredentials = {
 };
 
 type CredentialsFixture = AddedCredentials & { fwc: FwCloudProduct };
+type StoredWireGuardKeys = Pick<WireGuard, 'id' | 'public_key' | 'private_key'>;
 
 /**
  * Stores credentials encrypted by this console in the FWCloud of the firewall: SSH credentials on
@@ -92,6 +94,7 @@ async function addCredentials(
   for (const wireGuard of wireGuards) {
     const keys = await WireGuard.generateKeyPair();
     await manager.getRepository(WireGuard).update(wireGuard.id, {
+      status: 0,
       public_key: await encrypt(keys.public_key),
       private_key: await encrypt(keys.private_key),
     });
@@ -218,7 +221,7 @@ describe(describeName('FwCloudExport credentials Unit Tests'), () => {
   /** The stored credentials of a FWCloud, as encrypted values. */
   const storedCredentials = async (
     fwCloudId: number = fixture.fwc.fwcloud.id,
-  ): Promise<Record<string, unknown>[][]> => {
+  ): Promise<[Record<string, unknown>[], StoredWireGuardKeys[], Record<string, unknown>[]]> => {
     return Promise.all([
       manager.query(
         'SELECT id, install_user, install_pass, install_apikey FROM firewall WHERE fwcloud = ? ORDER BY id',
@@ -235,12 +238,47 @@ describe(describeName('FwCloudExport credentials Unit Tests'), () => {
     ]);
   };
 
-  /** The stored credentials of a FWCloud that still hold a value. */
-  const configuredCredentials = async (fwCloudId: number): Promise<unknown[]> =>
-    (await storedCredentials(fwCloudId))
+  const configuredValues = (tables: Record<string, unknown>[][]): unknown[] =>
+    tables
       .flat()
       .flatMap(({ id, ...values }) => Object.values(values))
       .filter((value) => value !== null && value !== '');
+
+  const expectNewWireGuardPairs = async (
+    rows: StoredWireGuardKeys[],
+    originalCiphertexts: string[],
+    count: number,
+  ): Promise<void> => {
+    expect(rows).to.have.length(count);
+    const publicKeys = new Set<string>();
+    for (const { public_key, private_key } of rows) {
+      expect(originalCiphertexts).not.to.include(public_key);
+      expect(originalCiphertexts).not.to.include(private_key);
+      const publicKey: string = utilsModel.decrypt(public_key);
+      const privateKey: string = utilsModel.decrypt(private_key);
+      expect(publicKey).to.equal(await WireGuard.derivePublicKey(privateKey));
+      publicKeys.add(publicKey);
+    }
+    expect(publicKeys.size).to.equal(count);
+  };
+
+  const expectOnlyRegeneratedCredentials = async (
+    fwCloudId: number,
+    originalCiphertexts: string[],
+    wireGuardCount: number,
+  ): Promise<void> => {
+    const [firewalls, wireGuards, ipsec] = await storedCredentials(fwCloudId);
+    expect(configuredValues([firewalls, ipsec])).to.be.empty;
+    await expectNewWireGuardPairs(wireGuards, originalCiphertexts, wireGuardCount);
+  };
+
+  const getWireGuardId = async (firewallId: number, cn: string): Promise<number> => {
+    const [{ id }] = await manager.query(
+      'SELECT W.id FROM wireguard W INNER JOIN crt C ON C.id = W.crt WHERE W.firewall = ? AND C.cn = ?',
+      [firewallId, cn],
+    );
+    return id;
+  };
 
   /** Exports the fixture FWCloud into the directory of the test. */
   const exportFixture = (): Promise<FwCloudExport> =>
@@ -367,6 +405,22 @@ describe(describeName('FwCloudExport credentials Unit Tests'), () => {
   });
 
   describe('import', () => {
+    const wireGuardWarning = async (
+      firewall: Firewall,
+      cn: string,
+      reason: CredentialMigrationWarning['reason'],
+    ): Promise<CredentialMigrationWarning> => {
+      return {
+        reason,
+        type: 'wireguard',
+        id: await getWireGuardId(firewall.id, cn),
+        name: cn,
+        parent: { type: 'firewall', id: firewall.id, name: firewall.name },
+        credentials: ['wireguard_keys'],
+        regenerated: true,
+      };
+    };
+
     /** The warnings expected for the fixture, with the ids the import gave its resources. */
     const expectedWarnings = async (
       fwCloud: FwCloud,
@@ -385,21 +439,6 @@ describe(describeName('FwCloudExport credentials Unit Tests'), () => {
         .getRepository(IPSec)
         .findOneByOrFail({ firewallId: firewall.id, name: fixture.ipsecPeer.name });
       const firewallReference = { type: 'firewall', id: firewall.id, name: firewall.name };
-      const wireGuardWarning = async (cn: string): Promise<CredentialMigrationWarning> => {
-        const [{ id }] = await manager.query(
-          'SELECT W.id FROM wireguard W INNER JOIN crt C ON C.id = W.crt WHERE W.firewall = ? AND C.cn = ?',
-          [firewall.id, cn],
-        );
-        return {
-          reason,
-          type: 'wireguard',
-          id,
-          name: cn,
-          parent: firewallReference,
-          credentials: ['wireguard_keys'],
-        };
-      };
-
       return [
         {
           reason,
@@ -414,9 +453,14 @@ describe(describeName('FwCloudExport credentials Unit Tests'), () => {
           parent: { type: 'cluster', id: cluster.id, name: cluster.name },
           credentials: ['agent_api_key'],
         },
-        await wireGuardWarning(fixture.fwc.crts.get('Wireguard-Server').cn),
-        await wireGuardWarning(fixture.fwc.crts.get('WireGuard-Cli-1').cn),
-        await wireGuardWarning(fixture.fwc.crts.get('WireGuard-Cli-2').cn),
+        await wireGuardWarning(firewall, fixture.fwc.crts.get('Wireguard-Server').cn, reason),
+        await wireGuardWarning(firewall, fixture.fwc.crts.get('WireGuard-Cli-1').cn, reason),
+        await wireGuardWarning(firewall, fixture.fwc.crts.get('WireGuard-Cli-2').cn, reason),
+        await wireGuardWarning(
+          firewall,
+          fixture.fwc.crts.get('WireGuard-Cli-3').cn,
+          'missing_from_export',
+        ),
         {
           reason,
           type: 'ipsec',
@@ -441,12 +485,16 @@ describe(describeName('FwCloudExport credentials Unit Tests'), () => {
       fs.rmSync(path.join(fwCloudExport.path, FwCloudExport.OMITTED_CREDENTIALS_FILENAME));
     };
 
-    it('should import the omitted credentials as not configured and warn about them', async () => {
+    it('should regenerate the WireGuard keys, leave other omitted credentials unset, and report both', async () => {
       const fwCloudExport: FwCloudExport = await exportFixture();
 
       const { fwCloud, migrationWarnings }: FwCloudImportResult = await fwCloudExport.import();
 
-      expect(await configuredCredentials(fwCloud.id)).to.be.empty;
+      await expectOnlyRegeneratedCredentials(
+        fwCloud.id,
+        fixture.ciphertexts,
+        fixture.fwc.wireguardClients.size + 1,
+      );
       expect(migrationWarnings).to.have.deep.members(
         await expectedWarnings(fwCloud, 'omitted_from_export'),
       );
@@ -474,7 +522,11 @@ describe(describeName('FwCloudExport credentials Unit Tests'), () => {
 
         expect(persistedData).to.include(fixture.fwc.firewall.name);
         expect(fixture.ciphertexts.filter((value) => persistedData.includes(value))).to.be.empty;
-        expect(await configuredCredentials(fwCloud.id)).to.be.empty;
+        await expectOnlyRegeneratedCredentials(
+          fwCloud.id,
+          fixture.ciphertexts,
+          fixture.fwc.wireguardClients.size + 1,
+        );
         expect(migrationWarnings).to.have.deep.members(
           await expectedWarnings(fwCloud, 'incompatible_encryption_key'),
         );
@@ -483,14 +535,40 @@ describe(describeName('FwCloudExport credentials Unit Tests'), () => {
       }
     });
 
-    it('should keep the credentials of a legacy export made by this console', async () => {
+    it('should keep compatible legacy credentials and regenerate the missing WireGuard keys', async () => {
       const fwCloudExport: FwCloudExport = await exportFixture();
       await makeLegacyExport(fwCloudExport);
 
       const { fwCloud, migrationWarnings }: FwCloudImportResult = await fwCloudExport.import();
 
-      expect(await configuredCredentials(fwCloud.id)).to.have.members(fixture.ciphertexts);
-      expect(migrationWarnings).to.be.empty;
+      const importedCredentials = await storedCredentials(fwCloud.id);
+      expect(configuredValues(importedCredentials)).to.include.members(fixture.ciphertexts);
+      const [, originalWireGuards] = await storedCredentials();
+      const importedPairs = importedCredentials[1].map(({ id, ...keys }) => keys);
+      for (const { id, ...keys } of originalWireGuards.filter(({ public_key }) => public_key)) {
+        expect(importedPairs).to.deep.include(keys);
+      }
+      const newPair = importedCredentials[1].filter(
+        ({ public_key }) => !fixture.ciphertexts.includes(public_key),
+      );
+      await expectNewWireGuardPairs(newPair, fixture.ciphertexts, 1);
+
+      const firewall = await manager
+        .getRepository(Firewall)
+        .findOneByOrFail({ fwCloudId: fwCloud.id, name: fixture.fwc.firewall.name });
+      const serverId = await getWireGuardId(
+        firewall.id,
+        fixture.fwc.crts.get('Wireguard-Server').cn,
+      );
+      const server = await manager.getRepository(WireGuard).findOneByOrFail({ id: serverId });
+      expect(server.status & 1).to.equal(1);
+      expect(migrationWarnings).to.have.deep.members([
+        await wireGuardWarning(
+          firewall,
+          fixture.fwc.crts.get('WireGuard-Cli-3').cn,
+          'missing_from_export',
+        ),
+      ]);
     });
 
     it('should not warn about FWClouds without credentials', async () => {
@@ -522,13 +600,17 @@ describe(describeName('FwCloudExport credentials Unit Tests'), () => {
       testSuite.app.config.set('crypt.secret', sourceSecret);
     });
 
-    it('should open the imported resources and require their credentials to install them', async () => {
+    it('should open imported WireGuard configurations with new keys and require SSH and IPsec credentials', async () => {
       const [firewallRow] = await manager.query('SELECT * FROM firewall WHERE id = ?', [
         firewall.id,
       ]);
-      const [{ id: wireGuardServerId }] = await manager.query(
-        'SELECT W.id FROM wireguard W INNER JOIN crt C ON C.id = W.crt WHERE W.firewall = ? AND C.cn = ?',
-        [firewall.id, fixture.fwc.crts.get('Wireguard-Server').cn],
+      const wireGuardServerId = await getWireGuardId(
+        firewall.id,
+        fixture.fwc.crts.get('Wireguard-Server').cn,
+      );
+      const wireGuardClientId = await getWireGuardId(
+        firewall.id,
+        fixture.fwc.crts.get('WireGuard-Cli-3').cn,
       );
       const ipsecPeer: IPSec = await manager
         .getRepository(IPSec)
@@ -538,9 +620,13 @@ describe(describeName('FwCloudExport credentials Unit Tests'), () => {
         install_user: null,
         install_pass: null,
       });
-      expect(await WireGuard.getCfg(db.getQuery(), wireGuardServerId)).to.include({
-        public_key: '',
-        private_key: '',
+      const server = await WireGuard.getCfg(db.getQuery(), wireGuardServerId);
+      const client = await WireGuard.getCfg(db.getQuery(), wireGuardClientId);
+      expect(server.public_key).to.equal(await WireGuard.derivePublicKey(server.private_key));
+      expect(server.status & 1).to.equal(1);
+      expect(client).to.include({
+        public_key: await WireGuard.derivePublicKey(client.private_key),
+        server_public_key: server.public_key,
       });
       const ipsecOptions: IPSecOption[] = (await IPSec.getCfg(db.getQuery(), ipsecPeer.id)).options;
       expect(ipsecOptions.find((option) => option.name === PSK_KEY_OPTION)).to.include({ arg: '' });
@@ -549,10 +635,11 @@ describe(describeName('FwCloudExport credentials Unit Tests'), () => {
         HttpException,
         `SSH credentials are required to connect to firewall '${firewall.name}'`,
       );
-      await expect(WireGuard.dumpCfg(db.getQuery(), wireGuardServerId)).to.be.rejectedWith(
-        HttpException,
-        `The WireGuard keys of '${fixture.fwc.crts.get('Wireguard-Server').cn}' are not configured`,
-      );
+      const { cfg } = (await WireGuard.dumpCfg(db.getQuery(), wireGuardServerId)) as {
+        cfg: string;
+      };
+      expect(cfg).to.include(`PrivateKey = ${server.private_key}`);
+      expect(cfg).to.include(`PublicKey = ${client.public_key}`);
       await expect(
         IPSec.getClientWithoutServerSecretsData(db.getQuery(), firewall.id),
       ).to.be.rejectedWith(
@@ -589,16 +676,18 @@ describe(describeName('FwCloudExport credentials Unit Tests'), () => {
 
       const restored: FwCloud = await snapshot.restore();
 
-      expect(await configuredCredentials(restored.id)).to.have.members(source.ciphertexts);
+      expect(configuredValues(await storedCredentials(restored.id))).to.have.members(
+        source.ciphertexts,
+      );
     });
 
-    it('should drop the credentials of a snapshot encrypted by another console', async () => {
+    it('should regenerate WireGuard keys and drop other credentials in a snapshot from another console', async () => {
       const created: Snapshot = await createSnapshot(source.fwCloud);
       setSnapshotHash(created.path, 'other-console');
 
       const restored: FwCloud = await (await Snapshot.load(created.path)).restore();
 
-      expect(await configuredCredentials(restored.id)).to.be.empty;
+      await expectOnlyRegeneratedCredentials(restored.id, source.ciphertexts, 1);
     });
   });
 });

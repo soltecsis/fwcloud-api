@@ -113,6 +113,42 @@ describe(describeName('FwCloudExport Unit Tests'), () => {
         ),
       ).to.be.true;
     });
+
+    it('should omit session locks from the exported cloud and its snapshots', async () => {
+      const repository = manager.getRepository(FwCloud);
+      const sourceLock = {
+        locked: true,
+        locked_by: 'source-session-id',
+        locked_at: new Date('2026-01-02T03:04:05.000Z'),
+      };
+      const unlocked = { locked: false, locked_by: null, locked_at: null };
+      const readCloudData = (snapshotPath: string) =>
+        JSON.parse(fs.readFileSync(path.join(snapshotPath, Snapshot.DATA_FILENAME), 'utf8'))[
+          fwCloud.getTableName()
+        ][0];
+
+      await repository.update(fwCloud.id, sourceLock);
+      try {
+        const snapshot = await Snapshot.create(snapshotService.config.data_dir, fwCloud);
+        const fwCloudExport = await FwCloudExport.create(directory, fwCloud, user);
+        const exportedCloud = path.join(fwCloudExport.path, FwCloudExport.FWCLOUD_DATA_DIRECTORY);
+        const exportedSnapshot = path.join(
+          fwCloudExport.path,
+          FwCloudExport.SNAPSHOTS_DIRECTORY,
+          snapshot.id.toString(),
+        );
+
+        expect(readCloudData(exportedCloud)).to.include(unlocked);
+        expect(readCloudData(exportedSnapshot)).to.include(unlocked);
+        expect(await repository.findOneByOrFail({ id: fwCloud.id })).to.deep.include(sourceLock);
+        expect(readCloudData(snapshot.path)).to.include({
+          ...sourceLock,
+          locked_at: sourceLock.locked_at.toISOString(),
+        });
+      } finally {
+        await repository.update(fwCloud.id, unlocked);
+      }
+    });
   });
 
   describe('compress()', () => {

@@ -1,3 +1,4 @@
+import { expect } from 'chai';
 import { EntityManager } from 'typeorm';
 import { Application } from '../../../../src/Application';
 import rule from '../../../../src/middleware/joi_schemas/policy/rule';
@@ -9,7 +10,7 @@ import { RoutingRule } from '../../../../src/models/routing/routing-rule/routing
 import { RoutingRuleRepository } from '../../../../src/models/routing/routing-rule/routing-rule.repository';
 import { RoutingTable } from '../../../../src/models/routing/routing-table/routing-table.model';
 import StringHelper from '../../../../src/utils/string.helper';
-import { expect, testSuite } from '../../../mocha/global-setup';
+import { testSuite } from '../../../mocha/global-setup';
 import db from '../../../../src/database/database-manager';
 import sinon from 'sinon';
 

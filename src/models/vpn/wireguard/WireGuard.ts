@@ -58,6 +58,7 @@ const utilsModel = require('../../../utils/utils.js');
 const sodium = require('libsodium-wrappers');
 
 const tableName: string = 'wireguard';
+type WireGuardKeyPair = Pick<WireGuard, 'public_key' | 'private_key'>;
 
 @Entity(tableName)
 export class WireGuard extends Model {
@@ -161,7 +162,7 @@ export class WireGuard extends Model {
     return tableName;
   }
 
-  public static async generateKeyPair(): Promise<{ public_key: string; private_key: string }> {
+  public static async generateKeyPair(): Promise<WireGuardKeyPair> {
     // Ensure the library is initialized
     await sodium.ready;
 
@@ -173,6 +174,21 @@ export class WireGuard extends Model {
       public_key: sodium.to_base64(publicKey, sodium.base64_variants.ORIGINAL),
       private_key: sodium.to_base64(privateKey, sodium.base64_variants.ORIGINAL),
     };
+  }
+
+  private static async encryptKeyPair(keys: WireGuardKeyPair): Promise<WireGuardKeyPair> {
+    return {
+      public_key: await utilsModel.encrypt(keys.public_key),
+      private_key: await utilsModel.encrypt(keys.private_key),
+    };
+  }
+
+  public static async generateEncryptedKeyPair(): Promise<WireGuardKeyPair> {
+    return this.encryptKeyPair(await this.generateKeyPair());
+  }
+
+  public static hasConfiguredKeyPair(keys: WireGuardKeyPair): boolean {
+    return isConfiguredCredential(keys.public_key) && isConfiguredCredential(keys.private_key);
   }
 
   /** The public key of a WireGuard private key, as `wg pubkey` derives it. */
@@ -200,24 +216,18 @@ export class WireGuard extends Model {
   public static async setMissingKeys(
     dbCon: Query,
     wireGuardId: number,
-    keys: { public_key: string; private_key: string },
+    keys: WireGuardKeyPair,
   ): Promise<void> {
     const repository = db.getSource().manager.getRepository(WireGuard);
     const wireGuard: WireGuard = await repository.findOneByOrFail({ id: wireGuardId });
-    if (
-      isConfiguredCredential(wireGuard.public_key) &&
-      isConfiguredCredential(wireGuard.private_key)
-    ) {
+    if (this.hasConfiguredKeyPair(wireGuard)) {
       throw new HttpException(
         'The WireGuard keys of this configuration are already configured',
         400,
       );
     }
 
-    await repository.update(wireGuardId, {
-      public_key: await utilsModel.encrypt(keys.public_key),
-      private_key: await utilsModel.encrypt(keys.private_key),
-    });
+    await repository.update(wireGuardId, await this.encryptKeyPair(keys));
     // The server configuration holds the public keys of its clients.
     await this.updateWireGuardStatus(dbCon, wireGuard.parentId ?? wireGuard.id, '|1');
   }
@@ -226,7 +236,7 @@ export class WireGuard extends Model {
   public static addCfg(req: Request): Promise<number> {
     return new Promise(async (resolve, reject) => {
       try {
-        const keys = await this.generateKeyPair();
+        const keys = await this.generateEncryptedKeyPair();
 
         const cfg = {
           firewall: req.body.firewall,
@@ -235,8 +245,7 @@ export class WireGuard extends Model {
           install_name: req.body.install_name,
           comment: req.body.comment || null,
           status: req.body.wireguard !== undefined ? 0 : 1, // Remove "install" flag for clients.
-          public_key: await utilsModel.encrypt(keys.public_key),
-          private_key: await utilsModel.encrypt(keys.private_key),
+          ...keys,
           wireguard: req.body.wireguard || null,
         };
 
@@ -478,43 +487,36 @@ export class WireGuard extends Model {
 
   public static getCfg(dbCon: Query, wireGuard: number): Promise<any> {
     return new Promise((resolve, reject) => {
-      let sql = `select * from ${tableName} where id=${wireGuard}`;
-      dbCon.query(sql, (error, wireguard_result) => {
+      const sql = `SELECT config.*, parent.public_key AS server_public_key
+                   FROM ${tableName} config
+                   LEFT JOIN ${tableName} parent ON parent.id = config.wireguard
+                   WHERE config.id = ?`;
+      dbCon.query(sql, [wireGuard], (error, configs) => {
         if (error) return reject(error);
+        if (!configs.length) return resolve(null);
 
-        const data = wireguard_result[0];
-        const type = data.wireguard === null ? 322 : 321;
+        const { server_public_key, ...data } = configs[0];
+        const isServer = data.wireguard === null;
 
-        if (data.wireguard !== null) {
-          sql = `select * from ${tableName} where id=${data.wireguard}`;
-          dbCon.query(sql, async (error, result) => {
+        dbCon.query(
+          'SELECT * FROM wireguard_opt WHERE wireguard = ?',
+          [wireGuard],
+          async (error, options) => {
             if (error) return reject(error);
-            const serverPublicKey = await utilsModel.decryptWireguardData(result[0]);
-            data.server_public_key = serverPublicKey.public_key;
-          });
-        }
 
-        sql = `select * from wireguard_opt where wireguard=${wireGuard}`;
-        dbCon.query(sql, async (error, result) => {
-          if (error) return reject(error);
-
-          data.options = result;
-          try {
-            const wireguard_data = (
-              await Promise.all(
-                wireguard_result.map((wireguard: WireGuard) =>
-                  utilsModel.decryptWireguardData(wireguard),
-                ),
-              )
-            )[0];
-
-            wireguard_data.type = type;
-
-            resolve(wireguard_data);
-          } catch (error) {
-            return reject(error);
-          }
-        });
+            try {
+              const config = await utilsModel.decryptWireguardData(data);
+              if (!isServer) {
+                config.server_public_key = server_public_key
+                  ? utilsModel.decrypt(server_public_key)
+                  : '';
+              }
+              resolve({ ...config, type: isServer ? 322 : 321, options });
+            } catch (error) {
+              reject(error);
+            }
+          },
+        );
       });
     });
   }
