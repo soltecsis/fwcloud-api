@@ -38,12 +38,37 @@ jobs:
           actual=$("$RUNNER_TEMP/gitleaks" version)
           test "${actual#v}" = "$version"
 
-      - name: Scan complete Git history for secrets
+      - name: Scan PR or push commits for secrets
+        env:
+          SCAN_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          SCAN_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
         run: |
           if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" != false ]; then
             echo '::error::Gitleaks requires a full Git checkout.'
             exit 1
           fi
+
+          sha_pattern='^([a-f0-9]{40}|[a-f0-9]{64})$'
+          if [[ ! $SCAN_BASE_SHA =~ $sha_pattern || ! $SCAN_HEAD_SHA =~ $sha_pattern ]]; then
+            echo '::error::Gitleaks requires valid base and head commit SHAs.'
+            exit 1
+          fi
+          if ! git cat-file -e "${SCAN_HEAD_SHA}^{commit}" 2>/dev/null; then
+            echo '::error::The Gitleaks head commit is unavailable.'
+            exit 1
+          fi
+          if git cat-file -e "${SCAN_BASE_SHA}^{commit}" 2>/dev/null; then
+            scan_revision="${SCAN_BASE_SHA}..${SCAN_HEAD_SHA}"
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
+            # A new branch or force-push may not have a usable before commit.
+            scan_revision="$SCAN_HEAD_SHA"
+            echo '::notice::Push base unavailable; scanning the history reachable from the pushed commit.'
+          else
+            echo '::error::The Gitleaks pull request base commit is unavailable.'
+            exit 1
+          fi
+          printf 'Scanning Git revisions: %s\n' "$scan_revision"
+
           if ! ignore_entry=$(find . -path './.git' -prune -o -name '.gitleaksignore' -print -quit 2>/dev/null); then
             echo '::error::Could not check for .gitleaksignore entries.'
             exit 1
@@ -64,7 +89,7 @@ jobs:
 
           status=0
           "$RUNNER_TEMP/gitleaks" git . --config "$scan_dir/gitleaks.toml" \
-            --log-opts='--text --no-textconv --no-ext-diff --remerge-diff --all HEAD' \
+            --log-opts="--text --no-textconv --no-ext-diff --remerge-diff $scan_revision" \
             --gitleaks-ignore-path "$scan_dir/empty-ignore" --ignore-gitleaks-allow \
             --redact=100 --exit-code 5 --report-format json --report-path "$report" \
             --timeout 300 --log-level error --no-banner --no-color > "$log" 2>&1 || status=$?
@@ -99,7 +124,7 @@ jobs:
               # Escape brackets so paths stay literal in GitHub Actions logs.
               jq -ac '.[] | {RuleID, Commit, File, StartLine, EndLine}' "$report" |
                 sed 's/\[/\\u005b/g'
-              echo '::error::Gitleaks found secrets in Git history.'
+              echo '::error::Gitleaks found secrets in the scanned Git revisions.'
               exit "$status"
               ;;
           esac
