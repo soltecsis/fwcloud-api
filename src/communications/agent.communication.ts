@@ -696,7 +696,7 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
     scriptPath: string,
     backupName: string,
     eventEmitter: EventEmitter = new EventEmitter(),
-    crowdSecBackend?: CrowdSecFirewallBackend,
+    resetCrowdSecStatistics = false,
   ): Promise<PolicyInstallationBackup | null> {
     if (!/^fwcloud-[0-9]{14}\.sh$/.test(backupName)) {
       throw new Error('Invalid policy backup name');
@@ -710,8 +710,8 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
             form.append('dst_dir', './tmp');
             form.append('perms', 700);
             if (coordinated) form.append('backup_name', backupName);
-            if (coordinated && crowdSecBackend !== undefined)
-              form.append('crowdsec_backend', crowdSecBackend);
+            if (coordinated && resetCrowdSecStatistics)
+              form.append('crowdsec_reset_statistics', 'true');
             form.append('upload', fs.createReadStream(scriptPath));
             form.append('ws_id', streamId);
             eventEmitter.emit(
@@ -754,9 +754,25 @@ export class AgentCommunication extends Communication<AgentCommunicationData> {
           throw retryError;
         }
         eventEmitter.emit('policy_legacy_installation');
+        if (resetCrowdSecStatistics) {
+          eventEmitter.emit(
+            'message',
+            new ProgressWarningPayload(
+              'The firewall policy was installed, but CrowdSec statistics were not reset by the legacy agent',
+            ),
+          );
+        }
         return null;
       }
       const result = response.data;
+      if (resetCrowdSecStatistics && result?.crowdsec?.statistics_reset !== 'completed') {
+        eventEmitter.emit(
+          'message',
+          new ProgressWarningPayload(
+            'The firewall policy was installed, but CrowdSec statistics could not be reset or confirmed',
+          ),
+        );
+      }
       if (result?.backup_name === null && result?.script_path === null) return null;
       if (result?.backup_name !== backupName || typeof result?.script_path !== 'string') {
         throw new Error('Unexpected coordinated policy installation response');

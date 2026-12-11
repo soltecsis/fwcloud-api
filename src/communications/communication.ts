@@ -384,7 +384,7 @@ export abstract class Communication<ConnectionData> {
     sourcePath: string,
     backupName: string,
     eventEmitter?: EventEmitter,
-    crowdSecBackend?: CrowdSecFirewallBackend,
+    resetCrowdSecStatistics?: boolean,
   ): Promise<PolicyInstallationBackup | null>;
   abstract recoverFirewallPolicy(
     backup: PolicyInstallationBackup,

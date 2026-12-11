@@ -35,6 +35,14 @@ describe('cluster policy installation', () => {
     expect(second.recover.called).to.equal(false);
   });
 
+  it('requests a statistics reset only for nodes that need it', async () => {
+    const first = { ...node(1), resetCrowdSecStatistics: true };
+    const second = node(2);
+    await installClusterPolicy([first, second], '/tmp/fwcloud.sh');
+    expect(first.install.firstCall.args[3]).to.equal(true);
+    expect(second.install.firstCall.args[3]).to.equal(undefined);
+  });
+
   it('waits half a second between nodes before announcing and starting the next installation', async () => {
     const clock = sinon.useFakeTimers();
     try {

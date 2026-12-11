@@ -255,7 +255,7 @@ describe(AgentCommunication.name, () => {
           __filename,
           'fwcloud-20261116123045.sh',
           events,
-          'iptables',
+          true,
         ),
       ).to.equal(null);
       expect(cancel.calledOnce).to.equal(true);
@@ -270,16 +270,23 @@ describe(AgentCommunication.name, () => {
             (part: unknown) => typeof part === 'string' && part.includes('name="ws_id"'),
           ),
         ).to.have.length(1);
+        expect(
+          form._streams.some(
+            (part: unknown) => typeof part === 'string' && part.includes('name="crowdsec_backend"'),
+          ),
+        ).to.equal(false);
       }
       expect(
         firstForm._streams.filter(
-          (part: unknown) => typeof part === 'string' && part.includes('name="crowdsec_backend"'),
+          (part: unknown) =>
+            typeof part === 'string' && part.includes('name="crowdsec_reset_statistics"'),
         ),
       ).to.have.length(1);
-      expect(firstForm._streams).to.include('iptables');
+      expect(firstForm._streams).to.include('true');
       expect(
         secondForm._streams.some(
-          (part: unknown) => typeof part === 'string' && part.includes('name="crowdsec_backend"'),
+          (part: unknown) =>
+            typeof part === 'string' && part.includes('name="crowdsec_reset_statistics"'),
         ),
       ).to.equal(false);
       expect(

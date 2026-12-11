@@ -19,6 +19,9 @@ import { ClusterPolicyInstallDto } from '../firewalls/dtos/cluster-policy-instal
 import { Cluster } from '../../models/firewall/Cluster';
 import { Firewall, FirewallInstallCommunication } from '../../models/firewall/Firewall';
 import { CrowdSecInstallationRepository } from '../../models/system/crowdsec/crowdsec.repository';
+import { CrowdSecBouncerSetupState } from '../../models/system/crowdsec/crowdsec-installation.model';
+import { AgentCommunication } from '../../communications/agent.communication';
+import { ProgressInfoPayload, ProgressWarningPayload } from '../../sockets/messages/socket-message';
 import { FirewallPolicy } from '../../policies/firewall.policy';
 import {
   ClusterPolicyResult,
@@ -228,13 +231,16 @@ export class ClusterController extends Controller {
           ).findByFirewallId(firewall.id);
           const crowdSecBackend = crowdSecInstallation?.localRemediation
             ? ((await Firewall.getCrowdSecFirewallBouncerBackend(fwcloud, firewall.id)) ??
-              undefined)
+              'iptables')
             : undefined;
           nodes.push({
             firewallId: firewall.id,
             firewallName: firewall.name,
             communication: await firewall.getCommunication(),
             crowdSecBackend,
+            crowdSecInstallation,
+            resetCrowdSecStatistics: Boolean(crowdSecInstallation?.localRemediation),
+            legacyPolicyInstallation: false,
           });
         } else {
           throw new HttpException('Unsupported firewall communication method', 400);
@@ -249,6 +255,46 @@ export class ClusterController extends Controller {
         for (const node of nodes) {
           await Firewall.updateFirewallStatus(cloudId, node.firewallId, '&~2');
           await Firewall.updateFirewallInstallDate(cloudId, node.firewallId);
+        }
+        for (const node of nodes) {
+          if (
+            !(node.communication instanceof AgentCommunication) ||
+            !node.crowdSecInstallation?.localRemediation
+          )
+            continue;
+          const installation = node.crowdSecInstallation;
+          const repository = new CrowdSecInstallationRepository(db.getSource().manager);
+          const emitNodeMessage = (payload: ProgressInfoPayload | ProgressWarningPayload) =>
+            progress.emit('message', { ...payload, firewall_id: node.firewallId });
+          try {
+            await repository.setBouncerSetup(node.firewallId, {
+              bouncerSetupState: CrowdSecBouncerSetupState.Pending,
+              bouncerConfiguredBackend: installation.bouncerConfiguredBackend ?? null,
+            });
+            if (node.legacyPolicyInstallation) throw new Error('Legacy policy installation');
+            if (
+              installation.bouncerConfiguredBackend &&
+              installation.bouncerConfiguredBackend !== node.crowdSecBackend
+            ) {
+              throw new Error(
+                'The firewall backend differs from the configured CrowdSec Bouncer backend',
+              );
+            }
+            emitNodeMessage(
+              new ProgressInfoPayload('Enabling and restarting CrowdSec Firewall Bouncer'),
+            );
+            await node.communication.enableAndRestartCrowdSecBouncer();
+            await repository.setBouncerSetup(node.firewallId, {
+              bouncerSetupState: CrowdSecBouncerSetupState.Configured,
+              bouncerConfiguredBackend: node.crowdSecBackend,
+            });
+          } catch {
+            emitNodeMessage(
+              new ProgressWarningPayload(
+                'The firewall policy was installed, but the CrowdSec Firewall Bouncer could not be activated or confirmed',
+              ),
+            );
+          }
         }
       }
       completed = true;
