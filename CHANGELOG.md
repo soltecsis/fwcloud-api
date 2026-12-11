@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- CI workflows for SonarQube code analysis, Trivy dependency vulnerability scanning, and Gitleaks secret scanning.
 - CrowdSec REST API for firewalls and clusters, covering installation, status, Console enrollment, collections, decisions, alerts, Machines, Bouncers, and system-tree access.
 - CrowdSec Local API and Machine deployment modes, including cluster orchestration and manually configured external Local APIs.
 - CrowdSec Firewall Bouncer compatibility, blocking statistics, collection acquisition log-path management, and Systemctl service actions.
