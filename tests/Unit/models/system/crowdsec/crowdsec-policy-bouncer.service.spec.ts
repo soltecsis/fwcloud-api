@@ -86,7 +86,7 @@ describe('CrowdSec Bouncer after policy installation', () => {
     const { input, messages, activate, save } = target();
     save.rejects(new Error('database unavailable'));
     await activateCrowdSecBouncerAfterPolicy(input);
-    expect(activate.notCalled).to.be.true;
+    expect(activate.notCalled).to.equal(true);
     expect(messages.some((message) => message.type === 'warning')).to.be.true;
   });
 

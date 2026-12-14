@@ -54,7 +54,7 @@ describe('cluster policy installation', () => {
       return backup;
     });
     const result = await installClusterPolicy([first, second], '/tmp/fwcloud.sh', events);
-    expect(result.success).to.be.true;
+    expect(result.success).to.equal(true);
     expect(first.legacyPolicyInstallation).to.be.true;
     expect(second.legacyPolicyInstallation).to.be.false;
     expect(

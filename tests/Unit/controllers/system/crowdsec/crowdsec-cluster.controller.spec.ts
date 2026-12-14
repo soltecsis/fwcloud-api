@@ -567,7 +567,7 @@ describe(describeName(CrowdSecClusterController.name + ' Unit Tests'), () => {
 
     await controller.cancelLapiMasterTopology(request({ confirm: true }));
 
-    expect(removeMachine.calledOnceWithExactly('cluster-slave')).to.be.true;
+    expect(removeMachine.calledOnceWithExactly('cluster-slave')).to.equal(true);
     expect(removeBouncer.calledOnceWithExactly('cluster-slave')).to.be.true;
     expect(uninstallSlave.calledOnce).to.be.true;
   });
@@ -1477,14 +1477,14 @@ describe(describeName(CrowdSecClusterController.name + ' Unit Tests'), () => {
     await expect(
       controller.transitionRole(request({ confirm: true, mode: CrowdSecInstallationMode.Machine })),
     ).to.be.rejected;
-    expect(configureCentralLapiStub.called).to.be.false;
+    expect(configureCentralLapiStub.called).to.equal(false);
   });
 
   it('should reject unauthorized cluster Machine installation before contacting agents', async () => {
     managePolicyStub.resolves(Authorization.revoke());
 
     await expect(controller.installMachine(request())).to.be.rejected;
-    expect(configureCentralLapiStub.called).to.be.false;
+    expect(configureCentralLapiStub.called).to.equal(false);
   });
 
   it('should return blocking statistics for the selected cluster node', async () => {
