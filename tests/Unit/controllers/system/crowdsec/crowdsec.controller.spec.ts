@@ -63,9 +63,15 @@ import { CrowdSecInstallationRepository } from '../../../../../src/models/system
 import {
   CrowdSecInstallation,
   CrowdSecInstallationMode,
+  CrowdSecBouncerSetupState,
 } from '../../../../../src/models/system/crowdsec/crowdsec-installation.model';
 import { PgpHelper } from '../../../../../src/utils/pgp';
 import { CrowdSecBlockingStatisticsSharedService } from '../../../../../src/controllers/system/crowdsec/crowdsec-blocking-statistics-shared.service';
+
+const pendingBouncer = {
+  bouncerSetupState: CrowdSecBouncerSetupState.Pending,
+  bouncerConfiguredBackend: null,
+};
 
 describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
   let app: Application;
@@ -1175,6 +1181,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
         lapiUrl: 'http://192.0.2.20:8080',
         machineName: 'fwcloud-machine-01',
         localRemediation: true,
+        ...pendingBouncer,
       }),
     ).to.be.true;
     const installedFirewall = await db
@@ -1228,6 +1235,8 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
         machineName: 'external-machine',
         localRemediation: true,
         machineConnectivityPending: false,
+        bouncerSetupState: CrowdSecBouncerSetupState.Configured,
+        bouncerConfiguredBackend: 'nftables',
       }),
     ).to.be.true;
     expect(response.toJSON().data).to.deep.equal({
@@ -1540,6 +1549,8 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
       machineName: 'fwcloud-machine-01',
       lapiUrl: 'http://192.0.2.20:8080',
       localRemediation: false,
+      bouncerSetupState: CrowdSecBouncerSetupState.NotApplicable,
+      bouncerConfiguredBackend: null,
     });
     findInstallationStub.withArgs(fwcProduct.firewall.id).resolves(installation);
     sinon.stub(db.getSource().manager.getRepository(Firewall), 'findOne').resolves(centralFirewall);
@@ -1586,6 +1597,8 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
         lapiUrl: 'http://192.0.2.21:8081',
         machineName: 'fwcloud-machine-01',
         localRemediation: false,
+        bouncerSetupState: CrowdSecBouncerSetupState.NotApplicable,
+        bouncerConfiguredBackend: null,
       }),
     ).to.be.true;
     expect(response.toJSON()).to.include({ status: 200 });
@@ -1738,6 +1751,8 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
         lapiUrl: 'http://192.0.2.30:8080',
         machineName: 'fwcloud-machine-01',
         localRemediation: false,
+        bouncerSetupState: CrowdSecBouncerSetupState.NotApplicable,
+        bouncerConfiguredBackend: null,
       }),
     ).to.be.true;
     expect(response.toJSON()).to.include({ status: 200 });
@@ -1802,6 +1817,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
         lapiUrl: 'http://192.0.2.20:8080',
         machineName: 'fwcloud-machine-01',
         localRemediation: true,
+        ...pendingBouncer,
       }),
     ).to.be.true;
     expect(response.toJSON()).to.include({ status: 200 });
@@ -1864,6 +1880,8 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
         lapiUrl: 'http://192.0.2.20:8080',
         machineName: 'fwcloud-machine-01',
         localRemediation: false,
+        bouncerSetupState: CrowdSecBouncerSetupState.NotApplicable,
+        bouncerConfiguredBackend: null,
       }),
     ).to.be.true;
   });
@@ -1961,7 +1979,8 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
 
     expect(removeMachineStub.calledOnceWithExactly('fwcloud-machine-01')).to.be.true;
     expect(activateStub.calledBefore(removeMachineStub)).to.be.true;
-    expect(saveLapiInstallationStub.calledOnceWithExactly(fwcProduct.firewall.id)).to.be.true;
+    expect(saveLapiInstallationStub.calledOnceWithExactly(fwcProduct.firewall.id, pendingBouncer))
+      .to.be.true;
     expect(configureStub.calledOnceWithExactly('0.0.0.0:8080')).to.be.true;
     expect(setCentralLapiEnabledStub.calledOnceWithExactly(fwcProduct.firewall.id, true)).to.be
       .true;
@@ -2010,7 +2029,8 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
         machineConnectivityPending: true,
       }),
     ).to.be.true;
-    expect(saveLapiInstallationStub.calledOnceWithExactly(fwcProduct.firewall.id)).to.be.true;
+    expect(saveLapiInstallationStub.calledOnceWithExactly(fwcProduct.firewall.id, pendingBouncer))
+      .to.be.true;
     expect(response.toJSON().data).to.include({
       source_machine_removed: true,
       source_bouncer_cleanup_required: false,
@@ -2113,7 +2133,8 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
       session: { user: null },
     } as unknown as Request);
 
-    expect(saveLapiInstallationStub.calledOnceWithExactly(fwcProduct.firewall.id)).to.be.true;
+    expect(saveLapiInstallationStub.calledOnceWithExactly(fwcProduct.firewall.id, pendingBouncer))
+      .to.be.true;
     expect(response.toJSON()).to.include({ status: 200 });
     expect(response.toJSON().data).to.include({ source_machine_removed: false });
   });
@@ -2902,7 +2923,8 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
     expect(configureStub.calledOnceWithExactly('0.0.0.0:8080')).to.be.true;
     expect(setCentralLapiEnabledStub.calledOnceWithExactly(fwcProduct.firewall.id, true)).to.be
       .true;
-    expect(saveLapiInstallationStub.calledOnceWithExactly(fwcProduct.firewall.id)).to.be.true;
+    expect(saveLapiInstallationStub.calledOnceWithExactly(fwcProduct.firewall.id, pendingBouncer))
+      .to.be.true;
     expect(messages).to.deep.equal([
       new ProgressPayload('start', false, 'Installing CrowdSec'),
       new ProgressPayload('info', false, 'Enabling remote CrowdSec Local API access'),
@@ -3003,7 +3025,8 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
       session: { user: null },
     } as unknown as Request);
 
-    expect(saveLapiInstallationStub.calledOnceWithExactly(fwcProduct.firewall.id)).to.be.true;
+    expect(saveLapiInstallationStub.calledOnceWithExactly(fwcProduct.firewall.id, pendingBouncer))
+      .to.be.true;
     expect(messages).to.deep.equal([
       new ProgressPayload('start', false, 'Installing CrowdSec'),
       new ProgressPayload('info', false, 'Enabling remote CrowdSec Local API access'),
@@ -3043,7 +3066,8 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
     expect(configureStub.calledOnceWithExactly('0.0.0.0:8080')).to.be.true;
     expect(configureStub.calledBefore(enrollStub)).to.be.true;
     expect(setCentralLapiEnabledStub.called).to.be.false;
-    expect(saveLapiInstallationStub.calledOnceWithExactly(fwcProduct.firewall.id)).to.be.true;
+    expect(saveLapiInstallationStub.calledOnceWithExactly(fwcProduct.firewall.id, pendingBouncer))
+      .to.be.true;
     expect(messages).to.deep.equal([
       new ProgressPayload('start', false, 'Installing CrowdSec'),
       new ProgressPayload('info', false, 'Enabling remote CrowdSec Local API access'),

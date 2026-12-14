@@ -46,10 +46,16 @@ import db from '../../../../../src/database/database-manager';
 import {
   CrowdSecInstallation,
   CrowdSecInstallationMode,
+  CrowdSecBouncerSetupState,
 } from '../../../../../src/models/system/crowdsec/crowdsec-installation.model';
 import { CrowdSecBlockingStatisticsSharedService } from '../../../../../src/controllers/system/crowdsec/crowdsec-blocking-statistics-shared.service';
 import { CrowdSecLapiSharedService } from '../../../../../src/controllers/system/crowdsec/crowdsec-lapi-shared.service';
 import { PgpHelper } from '../../../../../src/utils/pgp';
+
+const pendingBouncer = {
+  bouncerSetupState: CrowdSecBouncerSetupState.Pending,
+  bouncerConfiguredBackend: null,
+};
 
 describe(describeName(CrowdSecClusterController.name + ' Unit Tests'), () => {
   let app: Application;
@@ -394,8 +400,7 @@ describe(describeName(CrowdSecClusterController.name + ' Unit Tests'), () => {
     expect(installMaster.calledBefore(installSlave)).to.be.true;
     expect(replicateMachineStub.calledOnceWithExactly('cluster-slave', 'machine-password')).to.be
       .true;
-    expect(saveLapiInstallation.calledOnce && saveLapiInstallation.calledWithExactly(firstNode.id))
-      .to.be.true;
+    expect(saveLapiInstallation.calledOnceWithExactly(firstNode.id, pendingBouncer)).to.be.true;
     expect(
       saveMachineInstallationStub.calledOnce &&
         saveMachineInstallationStub.calledWithMatch({
@@ -509,7 +514,7 @@ describe(describeName(CrowdSecClusterController.name + ' Unit Tests'), () => {
 
     const response = await controller.installLapiMaster(request({ lapiUrl }));
 
-    expect(saveLapiInstallation.calledOnceWithExactly(firstNode.id)).to.be.true;
+    expect(saveLapiInstallation.calledOnceWithExactly(firstNode.id, pendingBouncer)).to.be.true;
     expect(response.toJSON().data).to.deep.include({ completed: false });
     expect((response.toJSON().data as any).nodes).to.deep.include({
       firewall_id: secondNode.id,
@@ -781,7 +786,7 @@ describe(describeName(CrowdSecClusterController.name + ' Unit Tests'), () => {
     );
 
     expect(prepare.calledOnce).to.be.true;
-    expect(saveLapiInstallation.calledOnceWithExactly(firstNode.id)).to.be.true;
+    expect(saveLapiInstallation.calledOnceWithExactly(firstNode.id, pendingBouncer)).to.be.true;
     expect(configureStub.calledOnceWithExactly('0.0.0.0:8080')).to.be.true;
     expect(setCentralLapiEnabledStub.calledOnceWithExactly(firstNode.id, true)).to.be.true;
     expect(removeMachine.calledOnceWithExactly('cluster-master')).to.be.true;
