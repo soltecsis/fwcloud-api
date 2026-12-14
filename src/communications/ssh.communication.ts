@@ -1,5 +1,5 @@
 /*
-    Copyright 2022 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
+    Copyright 2026 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
     https://soltecsis.com
     info@soltecsis.com
 
@@ -23,18 +23,48 @@
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as path from 'path';
+import { v4 as uuidv4 } from 'uuid';
 import { app } from '../fonaments/abstract-application';
 import { FwCloudError } from '../fonaments/exceptions/error';
 import { FireWallOptMask } from '../models/firewall/Firewall';
-import { ProgressInfoPayload, ProgressNoticePayload } from '../sockets/messages/socket-message';
+import {
+  ProgressErrorPayload,
+  ProgressInfoPayload,
+  ProgressNoticePayload,
+} from '../sockets/messages/socket-message';
 import sshTools from '../utils/ssh';
 import {
   CCDHash,
   Communication,
+  CrowdSecAlertsQuery,
+  CrowdSecCollectionAcquisition,
+  CrowdSecCollectionAcquisitionParserSelection,
+  CrowdSecCollectionAcquisitionUpdate,
+  CrowdSecConsoleEnrollment,
+  CrowdSecDecisionsQuery,
+  CrowdSecBouncers,
+  CrowdSecFirewallBackend,
+  CrowdSecFirewallBouncerStatisticsSamples,
+  CrowdSecFirewallBouncerStatisticsSamplingConfig,
+  CrowdSecLapiConnectivityCheck,
+  CrowdSecMachineActivation,
+  CrowdSecMachineCredentials,
+  CrowdSecMachineInstall,
+  CrowdSecLapiMachines,
+  CrowdSecMachineReauthentication,
+  CrowdSecTransitionActivation,
+  CrowdSecTransitionPrepare,
+  CurrentPolicyComparison,
   FwcAgentInfo,
   OpenVPNHistoryRecord,
   OpenVPNStatusSamplingAgentState,
   PluginInstallOptions,
+  PolicyInstallationBackup,
+  PolicyInstallationError,
+  PolicyScriptComparison,
+  PolicyScriptContent,
+  PolicyScriptHistoryEntry,
+  TEMPORARY_POLICY_SCRIPT_NAME,
 } from './communication';
 const config = require('../config/config');
 const fwcError = require('../utils/error_table');
@@ -120,8 +150,109 @@ const getOpenVPN2FACheckScriptPath = (): string => {
 };
 
 const shellQuote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`;
+const backupPathOutputMarker = '__FWCLOUD_BACKUP_PATH__=';
+const policyScriptOutputMarker = '__FWCLOUD_POLICY_SCRIPT__=';
+const policyScriptCleanupMarker = '__FWCLOUD_POLICY_CLEANUP__=';
+const policyScriptBackupName = /^fwcloud-\d{14}\.sh$/;
+export const buildPolicyScriptCleanupCommand = (
+  directories: string[],
+  scriptName: string,
+  cutoff: string,
+): string =>
+  `
+LC_ALL=C
+export LC_ALL
+deleted=0
+for directory in ${directories.map(shellQuote).join(' ')}; do
+  [ -e "$directory" ] || continue
+  [ -d "$directory" ] && [ -r "$directory" ] && [ -x "$directory" ] || exit 1
+  checked_directory="$directory"
+  while [ "$checked_directory" != / ]; do
+    [ ! -L "$checked_directory" ] || exit 1
+    checked_directory="$(dirname "$checked_directory")"
+  done
+  for file in "$directory"/fwcloud-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].sh; do
+    [ "$file" != "$directory"/${shellQuote(scriptName)} ] || continue
+    [ ! -L "$file" ] && [ -f "$file" ] || continue
+    name="\${file##*/}"
+    timestamp="\${name#fwcloud-}"
+    timestamp="\${timestamp%.sh}"
+    year="\${timestamp%??????????}"
+    rest="\${timestamp#????}"
+    month="\${rest%????????}"
+    rest="\${rest#??}"
+    day="\${rest%??????}"
+    rest="\${rest#??}"
+    hour="\${rest%????}"
+    rest="\${rest#??}"
+    minute="\${rest%??}"
+    second="\${rest#??}"
+    year=$((1$year - 10000))
+    month=$((1$month - 100))
+    day=$((1$day - 100))
+    hour=$((1$hour - 100))
+    minute=$((1$minute - 100))
+    second=$((1$second - 100))
+    [ "$month" -ge 1 ] && [ "$month" -le 12 ] || continue
+    [ "$hour" -le 23 ] && [ "$minute" -le 59 ] && [ "$second" -le 60 ] || continue
+    case "$month" in
+      4|6|9|11) max_day=30 ;;
+      2)
+        max_day=28
+        if [ $((year % 4)) -eq 0 ] && { [ $((year % 100)) -ne 0 ] || [ $((year % 400)) -eq 0 ]; }; then
+          max_day=29
+        fi ;;
+      *) max_day=31 ;;
+    esac
+    [ "$day" -ge 1 ] && [ "$day" -le "$max_day" ] || continue
+    [ "$timestamp" \\< ${shellQuote(cutoff)} ] || continue
+    if rm -- "$file" </dev/null 2>/dev/null; then deleted=$((deleted + 1)); fi
+  done
+done
+printf '${policyScriptCleanupMarker}%s\\n' "$deleted"
+`.trim();
+export const validatePolicyScriptDates = `
+has_policy_script_dates() {
+  [ ! -L "$1" ] || return 1
+  [ -f "$1" ] || return 1
+  policy_dir="$(dirname "$1")"
+  while [ "$policy_dir" != / ]; do
+    [ ! -L "$policy_dir" ] || return 1
+    policy_dir="$(dirname "$policy_dir")"
+  done
+  header="$(head -n 25 "$1")" || return 1
+  compilation_date="$(printf '%s\\n' "$header" | sed -n 's/^FWCLOUD_COMPILATION_DATE="\\(.*\\)"$/\\1/p' | head -n 1)"
+  installation_date="$(printf '%s\\n' "$header" | sed -n 's/^FWCLOUD_INSTALLATION_DATE="\\(.*\\)"$/\\1/p' | head -n 1)"
+  [ -n "$compilation_date" ] && [ -n "$installation_date" ]
+}
+`.trim();
 
 export class SSHCommunication extends Communication<SSHConnectionData> {
+  private async policyPhase<T>(
+    phase: string,
+    events: EventEmitter,
+    action: (phaseEvents: EventEmitter) => Promise<T>,
+    forwardOutput = true,
+  ): Promise<T> {
+    const phaseId = uuidv4();
+    const phaseEvents = new EventEmitter();
+    if (forwardOutput) {
+      phaseEvents.on('message', (message) =>
+        events.emit('message', Object.assign(message, { phase_id: phaseId, phase })),
+      );
+    }
+    phaseEvents.on('policy_stream_unconfirmed', () => events.emit('policy_stream_unconfirmed'));
+    events.emit('policy_phase_start', { phase_id: phaseId, phase });
+    try {
+      const result = await action(phaseEvents);
+      events.emit('policy_phase_end', { phase_id: phaseId, phase, status: 'success' });
+      return result;
+    } catch (error) {
+      events.emit('policy_phase_end', { phase_id: phaseId, phase, status: 'failed' });
+      throw error;
+    }
+  }
+
   getOpenVPNHistoryFile(filepath: string): Promise<OpenVPNHistoryRecord[]> {
     throw new Error('Method not implemented.');
   }
@@ -137,39 +268,470 @@ export class SSHCommunication extends Communication<SSHConnectionData> {
   async installFirewallPolicy(
     scriptPath: string,
     eventEmitter: EventEmitter = new EventEmitter(),
+    _crowdSecBackend?: CrowdSecFirewallBackend,
   ): Promise<string> {
+    await this.installPolicy(scriptPath, eventEmitter);
+    return 'DONE';
+  }
+
+  async installCoordinatedFirewallPolicy(
+    scriptPath: string,
+    backupName: string,
+    eventEmitter: EventEmitter = new EventEmitter(),
+  ): Promise<PolicyInstallationBackup | null> {
+    if (!/^fwcloud-[0-9]{14}\.sh$/.test(backupName)) {
+      throw new Error('Invalid policy backup name');
+    }
+    return this.installPolicy(scriptPath, eventEmitter, backupName);
+  }
+
+  private async installPolicy(
+    scriptPath: string,
+    eventEmitter: EventEmitter,
+    backupName?: string,
+  ): Promise<PolicyInstallationBackup | null> {
+    let backupPath = '';
+    let installedScriptPath = '';
+    let shDebug = '';
+    let sudo = '';
+    let failedAction = 'installation';
+    let backupChecked = false;
+
     try {
       if (!app().config.get('firewall_communication.ssh_enable')) {
         throw fwcError.SSH_COMMUNICATION_DISABLE;
       }
+      const scriptName = config.get('policy').script_name;
+      const uploadedScriptPath = `./${scriptName}`;
+      const standardScriptPath = `/etc/fwcloud/${scriptName}`;
+      const edgeOSScriptPath = `/config/scripts/post-config.d/${scriptName}`;
       eventEmitter.emit(
         'message',
-        new ProgressNoticePayload(`Uploading firewall script (${this.connectionData.host})`),
+        new ProgressInfoPayload(`Uploading firewall script (${this.connectionData.host})`),
       );
-      await sshTools.uploadFile(this.connectionData, scriptPath, config.get('policy').script_name);
+      await sshTools.uploadFile(this.connectionData, scriptPath, scriptName);
 
       // Enable sh debug if it is selected in firewalls/cluster options.
-      const sh_debug = this.connectionData.options & FireWallOptMask.DEBUG ? '-x' : '';
+      shDebug = this.connectionData.options & FireWallOptMask.DEBUG ? '-x' : '';
 
-      const sudo = this.connectionData.username === 'root' ? '' : 'sudo';
+      sudo = this.connectionData.username === 'root' ? '' : 'sudo';
 
-      eventEmitter.emit('message', new ProgressNoticePayload('Installing firewall script.'));
-      await sshTools.runCommand(
-        this.connectionData,
-        `${sudo} sh ${sh_debug} ./${config.get('policy').script_name} install`,
+      eventEmitter.emit('message', new ProgressInfoPayload('Checking previous firewall script'));
+      const backupCommand = `
+if [ -f ${shellQuote(standardScriptPath)} ]; then
+  installed_script_path=${shellQuote(standardScriptPath)}
+elif [ -f ${shellQuote(edgeOSScriptPath)} ]; then
+  installed_script_path=${shellQuote(edgeOSScriptPath)}
+else
+  exit 0
+fi
+backup_path="$(dirname "$installed_script_path")/${backupName ?? 'fwcloud-$(date +%Y%m%d%H%M%S).sh'}"
+[ ! -e "$backup_path" ] && [ ! -L "$backup_path" ] || exit 1
+mv "$installed_script_path" "$backup_path" || exit 1
+printf '${backupPathOutputMarker}%s\\n' "$backup_path"
+`.trim();
+      const backupOutput = (
+        await this.policyPhase(
+          'backup',
+          eventEmitter,
+          (phaseEvents) =>
+            sshTools.runCommand(
+              this.connectionData,
+              `${sudo} sh -c ${shellQuote(backupCommand)}`,
+              phaseEvents,
+            ),
+          false,
+        )
+      ).trim();
+      const backupPathLine = backupOutput
+        .split(/\r?\n/)
+        .find((line) => line.includes(backupPathOutputMarker));
+      backupPath = backupPathLine
+        ? backupPathLine.slice(
+            backupPathLine.indexOf(backupPathOutputMarker) + backupPathOutputMarker.length,
+          )
+        : '';
+      backupChecked = true;
+      if (backupPath) {
+        installedScriptPath = path.posix.join(path.posix.dirname(backupPath), scriptName);
+        eventEmitter.emit('message', new ProgressInfoPayload('Previous firewall script backed up'));
+      }
+
+      eventEmitter.emit('message', new ProgressInfoPayload('Installing firewall script'));
+      await this.policyPhase(
+        'install',
+        eventEmitter,
+        (phaseEvents) =>
+          sshTools.runCommand(
+            this.connectionData,
+            `${sudo} sh ${shDebug} ${shellQuote(uploadedScriptPath)} install`,
+            phaseEvents,
+          ),
+        false,
       );
 
-      eventEmitter.emit('message', new ProgressNoticePayload('Loading firewall policy.'));
-      const cmd = `${sudo} sh ${sh_debug} -c 'if [ -d /etc/fwcloud ]; then
-                sh ${sh_debug} /etc/fwcloud/${config.get('policy').script_name} start;
-                else sh ${sh_debug} /config/scripts/post-config.d/${config.get('policy').script_name} start;
-            fi'`;
-      await sshTools.runCommand(this.connectionData, cmd, eventEmitter);
+      eventEmitter.emit('message', new ProgressInfoPayload('Loading firewall policy'));
+      failedAction = 'loading';
+      const cmd = `${sudo} sh ${shDebug} -c ${shellQuote(`if [ -f ${shellQuote(standardScriptPath)} ]; then
+  sh ${shDebug} ${shellQuote(standardScriptPath)} start
+else
+  sh ${shDebug} ${shellQuote(edgeOSScriptPath)} start
+fi`)}`;
+      await this.policyPhase('start', eventEmitter, (phaseEvents) =>
+        sshTools.runCommand(this.connectionData, cmd, phaseEvents),
+      );
 
-      return 'DONE';
+      return backupPath
+        ? { backupName: path.posix.basename(backupPath), scriptPath: installedScriptPath }
+        : null;
     } catch (error) {
+      if (backupPath) {
+        try {
+          eventEmitter.emit(
+            'message',
+            new ProgressErrorPayload(
+              `Firewall policy ${failedAction} failed. Restoring previous firewall script`,
+            ),
+          );
+          await new Promise<void>((resolve) => setTimeout(resolve, 1000));
+          const restoreCommand = [
+            `rm -f ${shellQuote(`./${config.get('policy').script_name}`)} ${shellQuote(installedScriptPath)}`,
+            `mv ${shellQuote(backupPath)} ${shellQuote(installedScriptPath)}`,
+          ].join('\n');
+          await this.policyPhase(
+            'restore',
+            eventEmitter,
+            (phaseEvents) =>
+              sshTools.runCommand(
+                this.connectionData,
+                `${sudo} sh -c ${shellQuote(restoreCommand)}`,
+                phaseEvents,
+              ),
+            false,
+          );
+          eventEmitter.emit(
+            'message',
+            new ProgressInfoPayload('Restoring previous firewall policy'),
+          );
+          await this.policyPhase('restore_start', eventEmitter, (phaseEvents) =>
+            sshTools.runCommand(
+              this.connectionData,
+              `${sudo} sh ${shDebug} ${shellQuote(installedScriptPath)} start`,
+              phaseEvents,
+            ),
+          );
+          eventEmitter.emit('message', new ProgressInfoPayload('Previous policy restored'));
+        } catch (recoveryError) {
+          throw new PolicyInstallationError(
+            `Firewall policy installation failed and the previous policy could not be restored: ${recoveryError.message}`,
+            'failed',
+            recoveryError,
+          );
+        }
+      }
+      if (backupName || backupChecked) {
+        throw new PolicyInstallationError(
+          error.message,
+          backupPath ? 'restored' : backupChecked ? 'unavailable' : 'unknown',
+          error,
+        );
+      }
       this.handleRequestException(error, eventEmitter);
     }
+  }
+
+  async recoverFirewallPolicy(
+    backup: PolicyInstallationBackup,
+    eventEmitter: EventEmitter = new EventEmitter(),
+  ): Promise<void> {
+    if (!app().config.get('firewall_communication.ssh_enable'))
+      throw fwcError.SSH_COMMUNICATION_DISABLE;
+    if (
+      !/^fwcloud-[0-9]{14}\.sh$/.test(backup.backupName) ||
+      !this.getPolicyScriptInstallationDirectories().includes(
+        path.posix.dirname(backup.scriptPath),
+      ) ||
+      path.posix.basename(backup.scriptPath) !== config.get('policy').script_name
+    ) {
+      throw new Error('Invalid policy backup');
+    }
+    const backupPath = path.posix.join(path.posix.dirname(backup.scriptPath), backup.backupName);
+    const sudo = this.connectionData.username === 'root' ? '' : 'sudo';
+    const debug = this.connectionData.options & FireWallOptMask.DEBUG ? '-x' : '';
+    const command = `[ -f ${shellQuote(backupPath)} ] && [ ! -L ${shellQuote(backupPath)} ] || exit 1\nmv -f ${shellQuote(backupPath)} ${shellQuote(backup.scriptPath)}`;
+    await this.policyPhase(
+      'restore',
+      eventEmitter,
+      (phaseEvents) =>
+        sshTools.runCommand(
+          this.connectionData,
+          `${sudo} sh -c ${shellQuote(command)}`,
+          phaseEvents,
+        ),
+      false,
+    );
+    eventEmitter.emit('message', new ProgressInfoPayload('Restoring previous firewall policy'));
+    await this.policyPhase('restore_start', eventEmitter, (phaseEvents) =>
+      sshTools.runCommand(
+        this.connectionData,
+        `${sudo} sh ${debug} ${shellQuote(backup.scriptPath)} start`,
+        phaseEvents,
+      ),
+    );
+    eventEmitter.emit('message', new ProgressInfoPayload('Previous policy restored'));
+  }
+
+  async cleanupFirewallPolicyScripts(cutoff: Date): Promise<number> {
+    if (!(cutoff instanceof Date) || !Number.isFinite(cutoff.getTime())) {
+      throw new Error('Invalid policy script cleanup cutoff');
+    }
+    const formattedCutoff = cutoff.toISOString().replace(/\.\d{3}Z$/, 'Z');
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(formattedCutoff)) {
+      throw new Error('Invalid policy script cleanup cutoff');
+    }
+
+    try {
+      if (!app().config.get('firewall_communication.ssh_enable')) {
+        throw fwcError.SSH_COMMUNICATION_DISABLE;
+      }
+      const command = buildPolicyScriptCleanupCommand(
+        this.getPolicyScriptInstallationDirectories(),
+        config.get('policy').script_name,
+        formattedCutoff.replace(/[-:TZ]/g, ''),
+      );
+      const sudo = this.connectionData.username === 'root' ? '' : 'sudo';
+      const output = await sshTools.runCommand(
+        this.connectionData,
+        `${sudo} sh -c ${shellQuote(command)}`,
+      );
+      const matches = output
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith(policyScriptCleanupMarker));
+      if (
+        matches.length !== 1 ||
+        !/^\d+$/.test(matches[0].slice(policyScriptCleanupMarker.length))
+      ) {
+        throw new Error('Unexpected policy script cleanup response');
+      }
+      const deleted = Number(matches[0].slice(policyScriptCleanupMarker.length));
+      if (!Number.isSafeInteger(deleted))
+        throw new Error('Unexpected policy script cleanup response');
+      return deleted;
+    } catch (error) {
+      this.handleRequestException(error);
+    }
+  }
+
+  async getFirewallPolicyScriptHistory(): Promise<PolicyScriptHistoryEntry[]> {
+    try {
+      if (!app().config.get('firewall_communication.ssh_enable')) {
+        throw fwcError.SSH_COMMUNICATION_DISABLE;
+      }
+
+      const sudo = this.connectionData.username === 'root' ? '' : 'sudo';
+      const scriptName = config.get('policy').script_name;
+      const installationDirectories = this.getPolicyScriptInstallationDirectories();
+      const timestampPattern =
+        '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]';
+      const listCommand = `
+print_policy_script() {
+  script_path="$1"
+  has_policy_script_dates "$script_path" || return
+  printf '${policyScriptOutputMarker}%s\\t%s\\t%s\\n' "$script_path" "$compilation_date" "$installation_date"
+}
+
+{
+  for installation_dir in ${installationDirectories.map(shellQuote).join(' ')}; do
+    active_script_path="$installation_dir"/${shellQuote(scriptName)}
+    if [ -f "$active_script_path" ]; then
+      print_policy_script "$active_script_path"
+    fi
+
+    for script_path in "$installation_dir"/fwcloud-${timestampPattern}.sh; do
+      [ -f "$script_path" ] || continue
+      print_policy_script "$script_path"
+    done
+  done
+} | LC_ALL=C sort -r
+`.trim();
+      const output = await sshTools.runCommand(
+        this.connectionData,
+        `${sudo} sh -c ${shellQuote(`${validatePolicyScriptDates}\n${listCommand}`)}`,
+      );
+
+      return output
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith(policyScriptOutputMarker))
+        .map((line) => line.slice(policyScriptOutputMarker.length).split('\t'))
+        .filter(
+          ([scriptPath, compilationDate, installationDate]) =>
+            scriptPath !== undefined && compilationDate !== '' && installationDate !== '',
+        )
+        .map(([scriptPath, compilationDate, installationDate]) => ({
+          path: scriptPath,
+          compilation_date: compilationDate,
+          installation_date: installationDate,
+        }));
+    } catch (error) {
+      this.handleRequestException(error);
+    }
+  }
+
+  async getFirewallPolicyScriptContent(file: string): Promise<PolicyScriptContent> {
+    try {
+      if (!app().config.get('firewall_communication.ssh_enable')) {
+        throw fwcError.SSH_COMMUNICATION_DISABLE;
+      }
+
+      const sudo = this.connectionData.username === 'root' ? '' : 'sudo';
+      const scriptPath = this.getValidPolicyScriptPath(file);
+      const content = await sshTools.runCommand(
+        this.connectionData,
+        `${sudo} sh -c ${shellQuote(`${validatePolicyScriptDates}\nhas_policy_script_dates ${shellQuote(scriptPath)} || exit 1\ncat ${shellQuote(scriptPath)}`)}`,
+      );
+
+      return { content };
+    } catch (error) {
+      this.handleRequestException(error);
+    }
+  }
+
+  async compareFirewallPolicyScripts(
+    file1: string,
+    file2: string,
+  ): Promise<PolicyScriptComparison> {
+    try {
+      if (!app().config.get('firewall_communication.ssh_enable')) {
+        throw fwcError.SSH_COMMUNICATION_DISABLE;
+      }
+
+      const sudo = this.connectionData.username === 'root' ? '' : 'sudo';
+      const scriptPath1 = this.getValidPolicyScriptPath(file1, true);
+      const scriptPath2 = this.getValidPolicyScriptPath(file2, true);
+      const validateFile = (file: string): string =>
+        path.posix.basename(file) === TEMPORARY_POLICY_SCRIPT_NAME
+          ? `safe_policy_file ${shellQuote(file)}`
+          : `has_policy_script_dates ${shellQuote(file)}`;
+      const comparisonCommand = `
+${validatePolicyScriptDates}
+safe_policy_file() {
+  [ ! -L "$1" ] && [ -f "$1" ] || return 1
+  policy_dir="$(dirname "$1")"
+  while [ "$policy_dir" != / ]; do
+    [ ! -L "$policy_dir" ] || return 1
+    policy_dir="$(dirname "$policy_dir")"
+  done
+}
+${validateFile(scriptPath1)} || exit 1
+${validateFile(scriptPath2)} || exit 1
+if diff ${shellQuote(scriptPath1)} ${shellQuote(scriptPath2)}; then
+  exit 0
+else
+  status=$?
+fi
+
+[ "$status" -eq 1 ] && exit 0
+exit "$status"
+`.trim();
+      const diff = await sshTools.runCommand(
+        this.connectionData,
+        `${sudo} sh -c ${shellQuote(comparisonCommand)}`,
+      );
+
+      return { diff };
+    } catch (error) {
+      this.handleRequestException(error);
+    }
+  }
+
+  private getPolicyScriptInstallationDirectories(): string[] {
+    return ['/etc/fwcloud', '/config/scripts/post-config.d'];
+  }
+
+  private getValidPolicyScriptPath(file: string, allowTemporary = false): string {
+    const scriptName = config.get('policy').script_name;
+    const directory = path.posix.dirname(file);
+    const filename = path.posix.basename(file);
+    const isExpectedDirectory = this.getPolicyScriptInstallationDirectories().includes(directory);
+    const isActiveScript = filename === scriptName;
+
+    if (
+      !isExpectedDirectory ||
+      (!isActiveScript &&
+        !policyScriptBackupName.test(filename) &&
+        !(allowTemporary && filename === TEMPORARY_POLICY_SCRIPT_NAME))
+    ) {
+      throw new Error('Invalid policy script path');
+    }
+
+    return file;
+  }
+
+  async compareCurrentFirewallPolicy(sourcePath: string): Promise<CurrentPolicyComparison> {
+    const scriptName: string = config.get('policy').script_name;
+    const sudo = this.connectionData.username === 'root' ? '' : 'sudo';
+    let temporaryPath: string;
+    let uploadAttempted = false;
+    let result: CurrentPolicyComparison;
+    const cleanupErrors: string[] = [];
+    try {
+      if (!app().config.get('firewall_communication.ssh_enable')) {
+        throw fwcError.SSH_COMMUNICATION_DISABLE;
+      }
+      if (
+        scriptName === TEMPORARY_POLICY_SCRIPT_NAME ||
+        path.posix.basename(scriptName) !== scriptName
+      ) {
+        throw new Error('Invalid installed policy script name');
+      }
+      const candidates = this.getPolicyScriptInstallationDirectories().map((directory) =>
+        path.posix.join(directory, scriptName),
+      );
+      const marker = '__FWCLOUD_ACTIVE_POLICY__=';
+      const check =
+        candidates
+          .map(
+            (file) =>
+              `[ -f ${shellQuote(file)} ] && { printf '${marker}%s\\n' ${shellQuote(file)}; exit 0; }`,
+          )
+          .join('\n') + '\nexit 0';
+      const output = await sshTools.runCommand(
+        this.connectionData,
+        `${sudo} sh -c ${shellQuote(check)}`,
+      );
+      const installed = output
+        .split(/\r?\n/)
+        .find((line) => line.startsWith(marker))
+        ?.slice(marker.length);
+      if (!installed) return { status: 'installed_script_missing' };
+      if (!candidates.includes(installed)) throw new Error('Invalid installed policy script path');
+      temporaryPath = path.posix.join(path.posix.dirname(installed), TEMPORARY_POLICY_SCRIPT_NAME);
+      uploadAttempted = true;
+      const directoryChecks = `d=${shellQuote(path.posix.dirname(temporaryPath))}; while [ "$d" != / ]; do [ ! -L "$d" ] || exit 1; d="$(dirname "$d")"; done`;
+      const upload = `${directoryChecks}; [ ! -L ${shellQuote(temporaryPath)} ] && { [ ! -e ${shellQuote(temporaryPath)} ] || [ -f ${shellQuote(temporaryPath)} ]; } && rm -f -- ${shellQuote(temporaryPath)} && umask 077 && set -C && cat > ${shellQuote(temporaryPath)}`;
+      await sshTools.uploadFileWithCommand(this.connectionData, sourcePath, upload, !!sudo);
+      const comparison = await this.compareFirewallPolicyScripts(installed, temporaryPath);
+      result = { status: 'compared', diff: comparison.diff, cleanupError: null };
+    } catch (error) {
+      result = {
+        status: 'failed',
+        error: error instanceof Error ? error.message : String(error),
+        cleanupError: null,
+      };
+    } finally {
+      if (uploadAttempted) {
+        if (temporaryPath) {
+          try {
+            const directoryChecks = `d=${shellQuote(path.posix.dirname(temporaryPath))}; while [ "$d" != / ]; do [ ! -L "$d" ] || exit 1; d="$(dirname "$d")"; done`;
+            const remove = `${directoryChecks}; [ ! -L ${shellQuote(temporaryPath)} ] && { [ ! -e ${shellQuote(temporaryPath)} ] || [ -f ${shellQuote(temporaryPath)} ]; } && rm -f -- ${shellQuote(temporaryPath)}`;
+            await sshTools.runCommand(this.connectionData, `${sudo} sh -c ${shellQuote(remove)}`);
+          } catch (error) {
+            cleanupErrors.push(error instanceof Error ? error.message : String(error));
+          }
+        }
+      }
+    }
+    return { ...result, cleanupError: cleanupErrors.join('; ') || null };
   }
 
   async installOpenVPNServerConfigs(
@@ -727,6 +1289,219 @@ export class SSHCommunication extends Communication<SSHConnectionData> {
     } catch (error) {
       this.handleRequestException(error, eventEmitter);
     }
+  }
+
+  getCrowdSecStatus(): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  installCrowdSec(
+    _eventEmitter?: EventEmitter,
+    _backend?: CrowdSecFirewallBackend,
+    _managedBouncerName?: string,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  installCrowdSecBouncer(
+    _eventEmitter?: EventEmitter,
+    _managedBouncerName?: string,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  uninstallCrowdSec(
+    _confirm: boolean,
+    _eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecCollections(_installed?: boolean): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecCollectionAcquisition(_name: string): Promise<CrowdSecCollectionAcquisition> {
+    throw new Error('Method not implemented.');
+  }
+
+  updateCrowdSecCollectionAcquisition(
+    _acquisition: CrowdSecCollectionAcquisitionUpdate,
+  ): Promise<CrowdSecCollectionAcquisition> {
+    throw new Error('Method not implemented.');
+  }
+
+  selectCrowdSecCollectionAcquisitionParser(
+    _selection: CrowdSecCollectionAcquisitionParserSelection,
+  ): Promise<CrowdSecCollectionAcquisition> {
+    throw new Error('Method not implemented.');
+  }
+
+  installCrowdSecCollection(_name: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  removeCrowdSecCollection(_name: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  updateCrowdSecCollections(): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecConsoleStatus(): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  enrollCrowdSecConsole(_enrollment: CrowdSecConsoleEnrollment): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecDecisions(_query?: CrowdSecDecisionsQuery): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  deleteCrowdSecDecision(_id: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  flushCrowdSecDecisions(_confirm: boolean): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecAlerts(_query?: CrowdSecAlertsQuery): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecBouncers(): Promise<CrowdSecBouncers> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecFirewallBouncerStatistics(): Promise<CrowdSecFirewallBouncerStatisticsSamples> {
+    throw new Error('Method not implemented.');
+  }
+
+  takeCrowdSecFirewallBouncerStatistics(): Promise<CrowdSecFirewallBouncerStatisticsSamples> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecFirewallBouncerStatisticsSampling(): Promise<CrowdSecFirewallBouncerStatisticsSamplingConfig> {
+    throw new Error('Method not implemented.');
+  }
+
+  updateCrowdSecFirewallBouncerStatisticsSampling(
+    _config: CrowdSecFirewallBouncerStatisticsSamplingConfig,
+  ): Promise<void> {
+    throw new Error('Method not implemented.');
+  }
+
+  registerCrowdSecBouncer(_name: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  removeCrowdSecBouncer(_name: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  uninstallCrowdSecBouncer(
+    _confirm: boolean,
+    _eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  configureCrowdSecCentralLapi(_listenUri: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  checkCrowdSecLapiConnectivity(_lapiUrl: string): Promise<CrowdSecLapiConnectivityCheck> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecLapiReplicationReadiness(): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  exportCrowdSecMachineCredentials(_name: string): Promise<CrowdSecMachineCredentials> {
+    throw new Error('Method not implemented.');
+  }
+
+  replicateCrowdSecLapiMachine(_name: string, _password: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  replicateCrowdSecLapiBouncer(_name: string, _apiKey: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecLapiMachines(): Promise<CrowdSecLapiMachines> {
+    throw new Error('Method not implemented.');
+  }
+
+  validateCrowdSecLapiMachine(_name: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  removeCrowdSecLapiMachine(_name: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  installCrowdSecMachine(
+    _installation: CrowdSecMachineInstall,
+    _eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  activateCrowdSecMachine(
+    _activation: CrowdSecMachineActivation,
+    _eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  reauthenticateCrowdSecMachine(
+    _reauthentication: CrowdSecMachineReauthentication,
+    _eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  resumeCrowdSecMachine(
+    _machineName: string,
+    _localRemediation: boolean,
+    _eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  preflightCrowdSecTransition(
+    _transition: CrowdSecTransitionPrepare,
+    _eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  prepareCrowdSecTransition(
+    _transition: CrowdSecTransitionPrepare,
+    _eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  activateCrowdSecTransition(
+    _transition: CrowdSecTransitionActivation,
+    _eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  recoverCrowdSecTransition(_transitionId: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  finalizeCrowdSecTransition(_transitionId: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
   }
 
   installDHCPConfigs(

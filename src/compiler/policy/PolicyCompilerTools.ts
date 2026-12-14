@@ -1,5 +1,5 @@
 /*
-    Copyright 2025 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
+    Copyright 2026 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
     https://soltecsis.com
     info@soltecsis.com
 
@@ -45,6 +45,14 @@ POLICY_TYPE[64] = 'POSTROUTING'; // IPv6
 POLICY_TYPE[65] = 'PREROUTING'; // IPv6
 
 export const MARK_CHAIN = ['', 'INPUT', 'OUTPUT', 'FORWARD'];
+
+export function crowdSecBlockingIptablesChain(family: string, chain: string): string {
+  return `FWC_CROWDSEC${family === 'ip6' ? '6' : '4'}_${chain === 'FORWARD' ? 'FWD' : 'IN'}.ACC`;
+}
+
+export function crowdSecBlockingNftCounter(family: string, chain: string): string {
+  return `fwcloud_crowdsec_${family === 'ip6' ? 'v6' : 'v4'}_${chain.toLowerCase()}`;
+}
 
 const CompilerDir = new Map<string, string>([
   ['IPTables:IN', '-i'],
@@ -97,6 +105,11 @@ export abstract class PolicyCompilerTools {
   private _action = '';
   protected _comment: string;
   private _compiledPositions: CompiledPosition[];
+  private _crowdSecIptablesBlockingChains: Set<string>;
+
+  constructor(crowdSecIptablesBlockingChains?: Set<string>) {
+    this._crowdSecIptablesBlockingChains = crowdSecIptablesBlockingChains || new Set<string>();
+  }
 
   private validPolicyType(): boolean {
     return (
@@ -180,7 +193,22 @@ export abstract class PolicyCompilerTools {
           throw fwcError.other('Invalid chain for CrowdSec special rule');
 
         const setName = `crowdsec${this._family === 'ip6' ? '6' : ''}-blacklists`;
-        this._csEnd = `${this._compiler == 'IPTables' ? `-m set --match-set ${setName} src -j` : `ip saddr . ip daddr vmap @${setName}`} ${this._action}\n`;
+        const sourceAddress = this._family === 'ip6' ? 'ip6 saddr' : 'ip saddr';
+        const chain = POLICY_TYPE[this._policyType];
+
+        if (this._ruleData.action === RuleActionsMap.get('DROP')) {
+          if (this._compiler === 'IPTables') {
+            const blockingChain = crowdSecBlockingIptablesChain(this._family, chain);
+            if (!this._crowdSecIptablesBlockingChains.has(blockingChain)) {
+              this._crowdSecIptablesBlockingChains.add(blockingChain);
+              this._cs = `${this._cmd} -N ${blockingChain}\n${this._cmd} -A ${blockingChain} -j DROP\n${this._cs}`;
+            }
+            this._csEnd = `-m set --match-set ${setName} src -j ${blockingChain}\n`;
+          } else
+            this._csEnd = `${sourceAddress} @${setName} counter name ${crowdSecBlockingNftCounter(this._family, chain)} drop\n`;
+        } else {
+          this._csEnd = `${this._compiler == 'IPTables' ? `-m set --match-set ${setName} src -j` : `${sourceAddress} @${setName}`} ${this._action}\n`;
+        }
         break;
       }
       case SpecialPolicyRules.FAIL2BAN:
@@ -561,23 +589,23 @@ export abstract class PolicyCompilerTools {
           // ICMP
           const iptablesOpt =
             ipv === 4 ? '-p icmp -m icmp --icmp-type' : '-p icmpv6 -m ipv6-icmp --icmpv6-type';
+          const icmpType = svc[i].icmp_type ?? -1;
+          const icmpCode = svc[i].icmp_code ?? -1;
 
-          if (svc[i].icmp_type === -1 && svc[i].icmp_code === -1)
+          if (icmpType === -1 && icmpCode === -1)
             // Any ICMP
             cmpPos.items.push(
               `${this._compiler == 'IPTables' ? `${iptablesOpt} any` : `${this._family} protocol icmp`}`,
             );
-          else if (svc[i].icmp_type !== -1 && svc[i].icmp_code === -1)
+          else if (icmpType !== -1 && icmpCode === -1)
             cmpPos.items.push(
-              this._compiler == 'IPTables'
-                ? `${iptablesOpt} ${svc[i].icmp_type}`
-                : `icmp type ${svc[i].icmp_type}`,
+              this._compiler == 'IPTables' ? `${iptablesOpt} ${icmpType}` : `icmp type ${icmpType}`,
             );
-          else if (svc[i].icmp_type !== -1 && svc[i].icmp_code !== -1)
+          else if (icmpType !== -1 && icmpCode !== -1)
             cmpPos.items.push(
               this._compiler == 'IPTables'
-                ? `${iptablesOpt} ${svc[i].icmp_type}/${svc[i].icmp_code}`
-                : `icmp type ${svc[i].icmp_type} icmp code ${svc[i].icmp_code}`,
+                ? `${iptablesOpt} ${icmpType}/${icmpCode}`
+                : `icmp type ${icmpType} icmp code ${icmpCode}`,
             );
           break;
         }

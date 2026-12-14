@@ -1,5 +1,5 @@
 /*
-  Copyright 2025 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
+  Copyright 2026 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
   https://soltecsis.com
   info@soltecsis.com
 
@@ -29,11 +29,12 @@
 import { Firewall, FireWallOptMask, PolicyCompilationMode } from '../../models/firewall/Firewall';
 import { ProgressNoticePayload, ProgressPayload } from '../../sockets/messages/socket-message';
 import { AvailablePolicyCompilers, PolicyCompiler } from './PolicyCompiler';
-import { RuleCompilationResult } from './PolicyCompilerTools';
+import { crowdSecBlockingNftCounter, RuleCompilationResult } from './PolicyCompilerTools';
 import { PolicyTypesMap } from '../../models/policy/PolicyType';
 import { PolicyRule } from '../../models/policy/PolicyRule';
 import { RoutingCompiled, RoutingCompiler } from '../routing/RoutingCompiler';
 import fs from 'fs';
+import { finished } from 'stream/promises';
 import {
   RouteData,
   RoutingTableService,
@@ -52,6 +53,15 @@ import { typeMap } from '../../config/policy/dangerousRules';
 
 const config = require('../../config/config');
 const fwcError = require('../../utils/error_table');
+
+const formatLocalDate = (date: Date): string =>
+  `${date.getFullYear()}-${(date.getMonth() + 1).toString().padStart(2, '0')}-${date
+    .getDate()
+    .toString()
+    .padStart(2, '0')} ${date.getHours().toString().padStart(2, '0')}:${date
+    .getMinutes()
+    .toString()
+    .padStart(2, '0')}:${date.getSeconds().toString().padStart(2, '0')}`;
 
 export class PolicyScript {
   private routingCompiler: RoutingCompiler;
@@ -90,7 +100,7 @@ export class PolicyScript {
   private greetingMessage(): Promise<void> {
     this.stream.write(
       'greeting_msg() {\n' +
-        `  log "FWCloud.net - Loading firewall policy generated: ${Date()} "\n` +
+        '  log "FWCloud.net - Loading firewall policy compiled at $FWCLOUD_COMPILATION_DATE (UTC: $FWCLOUD_COMPILATION_DATE_UTC)"\n' +
         '}\n',
     );
     return;
@@ -751,9 +761,26 @@ export class PolicyScript {
               this.policyCompiler === 'VyOS' && policyConfig.vyos_header_file
                 ? policyConfig.vyos_header_file
                 : policyConfig.header_file;
-            this.stream.write(fs.readFileSync(headerFilePath, 'utf8'));
-
             const isVyOS = this.policyCompiler === 'VyOS';
+            const header = fs.readFileSync(headerFilePath, 'utf8');
+            const compilationDate = new Date();
+            const compilationDateLocal = formatLocalDate(compilationDate);
+            const compilationDateUtc = compilationDate.toISOString().replace(/\.\d{3}Z$/, 'Z');
+            const lifecycleHeader = [
+              `FWCLOUD_COMPILATION_DATE="${compilationDateLocal}"`,
+              `FWCLOUD_COMPILATION_DATE_UTC="${compilationDateUtc}"`,
+              'FWCLOUD_INSTALLATION_DATE=""',
+              'FWCLOUD_INSTALLATION_DATE_UTC=""',
+            ].join('\n');
+            this.stream.write(
+              isVyOS
+                ? header
+                : header.includes('__FWCLOUD_COMPILATION_DATE__')
+                  ? header
+                      .replace('__FWCLOUD_COMPILATION_DATE_UTC__', compilationDateUtc)
+                      .replace('__FWCLOUD_COMPILATION_DATE__', compilationDateLocal)
+                  : `${header}\n${lifecycleHeader}\n`,
+            );
 
             if (!isVyOS) {
               this.stream.write(`\nPOLICY_COMPILER="${this.policyCompiler}"\n\n`);
@@ -780,10 +807,6 @@ export class PolicyScript {
                 );
                 this.stream.write('iptables_default_filter_policy ACCEPT\n');
                 await this.dumpNFTablesStd(); // Create the standard NFTables tables and chains.
-              } else {
-                // IPTables compiler.
-                this.stream.write('\n# Default IPTables chains policy.\n');
-                this.stream.write('iptables_default_filter_policy DROP\n');
               }
 
               if (await PolicyRule.firewallWithMarkRules(this.dbCon, this.firewall))
@@ -890,6 +913,11 @@ export class PolicyScript {
                 await this.dumpCompilation(PolicyTypesMap.get('IPv6:DNAT')),
               );
 
+              if (this.policyCompiler == 'IPTables') {
+                this.stream.write('\n# Default IPTables chains policy.\n');
+                this.stream.write('iptables_default_filter_policy DROP\n');
+              }
+
               this.stream.write('\n}\n\n');
 
               await this.dumpRouting();
@@ -907,6 +935,8 @@ export class PolicyScript {
 
             /* Close stream. */
             this.stream.end();
+            // end() queues the remaining writes; consumers must only see a complete script.
+            await finished(this.stream, { cleanup: true });
 
             // Update firewall status flags.
             await Firewall.updateFirewallStatus(this.fwcloud, this.firewall, '&~1');
@@ -929,13 +959,15 @@ export class PolicyScript {
     });
   }
 
-  private dumpNFTablesStd(): Promise<void> {
+  private async dumpNFTablesStd(): Promise<void> {
     // Code for create the standard nftables tables and chain.
     this.stream.write('\n\necho\n');
     this.stream.write('echo "******************************"\n');
     this.stream.write('echo "* NFTABLES TABLES AND CHAINS *"\n');
     this.stream.write('echo "******************************"\n');
     const families = ['ip', 'ip6'];
+    const firewallOptions = await Firewall.getFirewallOptions(this.fwcloud, this.firewall);
+    const crowdSecCompatibility = firewallOptions & FireWallOptMask.CROWDSEC_COMPAT;
     const nftablesStdCommands: string[] = [];
     for (const family of families) {
       nftablesStdCommands.push(`add table ${family} filter`);
@@ -948,6 +980,19 @@ export class PolicyScript {
       nftablesStdCommands.push(
         `add chain ${family} filter OUTPUT { type filter hook output priority 0; policy drop; }`,
       );
+      if (crowdSecCompatibility) {
+        const setName = `crowdsec${family === 'ip6' ? '6' : ''}-blacklists`;
+        const addressType = family === 'ip6' ? 'ipv6_addr' : 'ipv4_addr';
+        nftablesStdCommands.push(
+          `add set ${family} filter ${setName} { type ${addressType}; flags timeout; counter; }`,
+        );
+
+        for (const chain of ['INPUT', 'FORWARD']) {
+          nftablesStdCommands.push(
+            `add counter ${family} filter ${crowdSecBlockingNftCounter(family, chain)}`,
+          );
+        }
+      }
       nftablesStdCommands.push(`add table ${family} nat`);
       nftablesStdCommands.push(
         `add chain ${family} nat PREROUTING { type nat hook prerouting priority - 100; policy accept; }`,
@@ -1059,7 +1104,7 @@ export class PolicyScript {
       this.stream.write('$IP route flush cache\n');
       this.stream.write('T=1\n');
       this.stream.write('while [ $T -lt 251 ]; do\n');
-      this.stream.write('  $IP route flush table $T 2>/dev/null\n');
+      this.stream.write('  $IP route flush table $T 2>/dev/null || true\n');
       this.stream.write('  T=`expr $T + 1`\n');
       this.stream.write('done\n');
       this.stream.write('$IP rule flush\n');

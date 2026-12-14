@@ -1,5 +1,5 @@
 /*!
-    Copyright 2019 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
+    Copyright 2026 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
     https://soltecsis.com
     info@soltecsis.com
 
@@ -105,6 +105,10 @@ import { AIModel } from '../models/ai-assistant/ai-assistant-models.model';
 import { AICredentials } from '../models/ai-assistant/ai-assistant-credentials.model';
 import { AI } from '../models/ai-assistant/ai-assistant.model';
 import { AuditLog } from '../models/audit/AuditLog';
+import { CrowdSecInstallation } from '../models/system/crowdsec/crowdsec-installation.model';
+import { CrowdSecBlockingStatisticsSampling } from '../models/system/crowdsec/crowdsec-blocking-statistics-sampling.model';
+import { CrowdSecBlockingStatistics } from '../models/system/crowdsec/crowdsec-blocking-statistics.model';
+import { CrowdSecBlockingStatisticsAddress } from '../models/system/crowdsec/crowdsec-blocking-statistics-address.model';
 
 export interface DatabaseConfig {
   host: string;
@@ -127,7 +131,7 @@ export class DatabaseService extends Service {
     this._dataSource = null;
     this._id = moment().valueOf();
 
-    this._dataSource = await this.getDataSource({ name: 'default' });
+    this._dataSource = await this.getDataSource({});
 
     return this;
   }
@@ -383,6 +387,10 @@ export class DatabaseService extends Service {
         AICredentials,
         AIModel,
         AI,
+        CrowdSecInstallation,
+        CrowdSecBlockingStatisticsSampling,
+        CrowdSecBlockingStatistics,
+        CrowdSecBlockingStatisticsAddress,
       ],
     };
   }

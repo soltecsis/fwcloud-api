@@ -1,0 +1,85 @@
+name: SonarQube
+
+on:
+  push:
+    branches: [devel, fixes]
+  pull_request:
+    branches: [devel, fixes]
+
+permissions:
+  contents: read
+
+jobs:
+  sonar:
+    # Fork and Dependabot PRs do not get SONAR_TOKEN. Analyze after merge instead.
+    if: >-
+      ${{ github.repository == 'soltecsis/fwcloud-api' &&
+          github.actor != 'dependabot[bot]' &&
+          ((github.event_name == 'push' && !github.event.deleted) ||
+           (github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            github.event.pull_request.user.login != 'dependabot[bot]')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    services:
+      mysql:
+        image: mysql:8.0
+        ports:
+          - 8890:3306
+        env:
+          MYSQL_RANDOM_ROOT_PASSWORD: 'yes'
+          MYSQL_USER: fwcdbusr
+          MYSQL_PASSWORD: fwcdbusr
+          MYSQL_DATABASE: fwcloud
+        options: >-
+          --health-cmd="mysqladmin ping --host=127.0.0.1 --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Disable mysqldump column statistics
+        run: echo 'column-statistics=0' | sudo tee -a /etc/mysql/conf.d/mysqldump.cnf
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build FWCloud
+        run: npm run build
+
+      - name: Run tests and generate LCOV
+        env:
+          CI: 'true'
+          NODE_ENV: test
+          TYPEORM_HOST: 127.0.0.1
+          TYPEORM_PORT: '8890'
+        run: |
+          node_modules/.bin/c8 --config .github/c8.json \
+            node --no-warnings node_modules/mocha/bin/mocha.js \
+            --timeout 99999 --exit --forbid-only --fail-zero "dist/tests/**/*spec.js"
+
+          if ! grep -qs '^SF:src/' dist/coverage/lcov.info; then
+            echo '::error::Mocha coverage did not produce LCOV records for src/.'
+            exit 1
+          fi
+
+      - name: Run SonarQube analysis and wait for the Quality Gate
+        uses: SonarSource/sonarqube-scan-action@d209202bc7d53ff1cc128f7f907dac145c9d6ae9 # v8.3.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: https://sonarcloud.io
+        with:
+          scannerVersion: 8.1.0.6389
+          skipSignatureVerification: false

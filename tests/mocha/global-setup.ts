@@ -28,6 +28,7 @@ import { DatabaseService } from '../../src/database/database.service';
 import * as fse from 'fs-extra';
 import * as path from 'path';
 import StringHelper from '../../src/utils/string.helper';
+import { DatabaseReset } from '../utils/database-reset';
 
 chai.should();
 chai.use(ChaiAsPromised);
@@ -39,6 +40,7 @@ export const playgroundPath: string = path.join(process.cwd(), 'tests', 'playgro
 
 export class TestSuite {
   public app: Application;
+  private databaseReset = new DatabaseReset();
 
   public async runApplication(): Promise<Application> {
     if (this.app) {
@@ -49,20 +51,17 @@ export class TestSuite {
     return this.app;
   }
 
-  public async resetDatabaseData(): Promise<void> {
-    if (this.app === null) {
+  public async resetDatabaseData(options: { rebuildSchema?: boolean } = {}): Promise<void> {
+    if (!this.app) {
       await this.runApplication();
     }
 
     if (this.app) {
-      const dbService: DatabaseService = await testSuite.app.getService<DatabaseService>(
+      const dbService: DatabaseService = await this.app.getService<DatabaseService>(
         DatabaseService.name,
       );
 
-      await dbService.resetMigrations();
-      await dbService.runMigrations();
-      //await dbService.removeData();
-      await dbService.feedDefaultData();
+      await this.databaseReset.reset(dbService, options.rebuildSchema);
     }
   }
 
@@ -97,13 +96,7 @@ function _getCallerFile(): string {
 
 before(async () => {
   await testSuite.runApplication();
-
-  const dbService: DatabaseService = await testSuite.app.getService<DatabaseService>(
-    DatabaseService.name,
-  );
-  await dbService.emptyDatabase();
-
-  await testSuite.resetDatabaseData();
+  await testSuite.resetDatabaseData({ rebuildSchema: true });
 });
 
 async function emptyPlayground(): Promise<void> {
