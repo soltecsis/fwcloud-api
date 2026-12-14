@@ -113,6 +113,42 @@ describe(describeName('FwCloudExport Unit Tests'), () => {
         ),
       ).to.be.true;
     });
+
+    it('should omit session locks from the exported cloud and its snapshots', async () => {
+      const repository = manager.getRepository(FwCloud);
+      const sourceLock = {
+        locked: true,
+        locked_by: 'source-session-id',
+        locked_at: new Date('2026-01-02T03:04:05.000Z'),
+      };
+      const unlocked = { locked: false, locked_by: null, locked_at: null };
+      const readCloudData = (snapshotPath: string) =>
+        JSON.parse(fs.readFileSync(path.join(snapshotPath, Snapshot.DATA_FILENAME), 'utf8'))[
+          fwCloud.getTableName()
+        ][0];
+
+      await repository.update(fwCloud.id, sourceLock);
+      try {
+        const snapshot = await Snapshot.create(snapshotService.config.data_dir, fwCloud);
+        const fwCloudExport = await FwCloudExport.create(directory, fwCloud, user);
+        const exportedCloud = path.join(fwCloudExport.path, FwCloudExport.FWCLOUD_DATA_DIRECTORY);
+        const exportedSnapshot = path.join(
+          fwCloudExport.path,
+          FwCloudExport.SNAPSHOTS_DIRECTORY,
+          snapshot.id.toString(),
+        );
+
+        expect(readCloudData(exportedCloud)).to.include(unlocked);
+        expect(readCloudData(exportedSnapshot)).to.include(unlocked);
+        expect(await repository.findOneByOrFail({ id: fwCloud.id })).to.deep.include(sourceLock);
+        expect(readCloudData(snapshot.path)).to.include({
+          ...sourceLock,
+          locked_at: sourceLock.locked_at.toISOString(),
+        });
+      } finally {
+        await repository.update(fwCloud.id, unlocked);
+      }
+    });
   });
 
   describe('compress()', () => {
@@ -171,14 +207,14 @@ describe(describeName('FwCloudExport Unit Tests'), () => {
     });
 
     it('should import the fwcloud as a new fwcloud', async () => {
-      const restoredFwCloud: FwCloud = await fwCloudExporter.import();
+      const restoredFwCloud: FwCloud = (await fwCloudExporter.import()).fwCloud;
 
       expect(fwCloud).to.be.instanceOf(FwCloud);
       expect(restoredFwCloud.id).to.be.deep.eq(fwCloud.id + 1);
     });
 
     it('should copy snapshots', async () => {
-      const restoredFwCloud: FwCloud = await fwCloudExporter.import();
+      const restoredFwCloud: FwCloud = (await fwCloudExporter.import()).fwCloud;
 
       expect(FSHelper.directoryExistsSync(restoredFwCloud.getSnapshotDirectoryPath())).to.be.true;
       expect(
@@ -235,7 +271,7 @@ describe(describeName('FwCloudExport Unit Tests'), () => {
         JSON.stringify(snapshotMetadata, null, 2),
       );
 
-      const restoredFwCloud: FwCloud = await fwCloudExporter.import();
+      const restoredFwCloud: FwCloud = (await fwCloudExporter.import()).fwCloud;
 
       const firewall: Firewall = (
         await Firewall.find({ where: { fwCloudId: restoredFwCloud.id } })

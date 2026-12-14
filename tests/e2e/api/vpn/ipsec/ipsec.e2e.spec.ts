@@ -476,6 +476,60 @@ describe(describeName('IPSec E2E Tests'), () => {
           `'left-install-id' 'right-install-id' : PSK "psk-first-client"\n1.1.1.1 : PSK "psk-second-client"\n`,
         );
       });
+
+      it('should install nothing when a client without server authenticated by PSK has no PSK', async () => {
+        await unlockFwcloud();
+        const { ipsecOnlyClientId: clientId } = await createIPSecClientWithoutServer(
+          loggedUserSessionId,
+          'IPSec-Only-Client-Without-Psk',
+        );
+        await IPSec.updateCfg({
+          dbCon: db.getQuery(),
+          body: {
+            ipsec: clientId,
+            name: 'IPSec-Only-Client-Without-Psk',
+            install_dir: '/tmp',
+            install_name: 'ipsec-only-client-without-psk.conf',
+            comment: '',
+          },
+        } as any);
+        const optReq: any = { dbCon: db.getQuery() };
+        for (const [order, name, arg] of [
+          [1, 'right', '1.1.1.1'],
+          [2, 'leftauth', 'psk'],
+          // As imported from another console.
+          [3, '<<psk>>', ''],
+        ] as const) {
+          await IPSec.addCfgOpt(optReq, {
+            ipsec: clientId,
+            ipsec_cli: null,
+            name,
+            arg,
+            comment: null,
+            order,
+            scope: 2,
+          });
+        }
+        await unlockFwcloud();
+
+        const response = await request(app.express)
+          .put(_URL().getURL('vpn.ipsec.install'))
+          .set('Cookie', [attachSession(loggedUserSessionId)])
+          .send({
+            fwcloud: fwcProduct.fwcloud.id,
+            firewall: fwcProduct.firewall.id,
+            ipsec: clientId,
+            sshuser: '',
+            sshpass: '',
+          });
+
+        expect(response.status).to.equal(400);
+        expect(response.body.data.message).to.equal(
+          `The PSK of IPsec configuration 'IPSec-Only-Client-Without-Psk' is not configured`,
+        );
+        sinon.assert.notCalled(installStub);
+        sinon.assert.notCalled(uninstallStub);
+      });
     });
 
     describe('@uninstall', async () => {

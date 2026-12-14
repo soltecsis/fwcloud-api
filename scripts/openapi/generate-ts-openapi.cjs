@@ -46,6 +46,123 @@ try {
     spec.info.description = introMarkdown;
   }
 
+  const clusterInstall =
+    spec.paths?.['/fwclouds/{fwcloud}/clusters/{cluster}/policy/install']?.post;
+  if (clusterInstall?.responses?.['200']?.content?.['application/json']) {
+    clusterInstall.responses['200'].content['application/json'].schema = {
+      type: 'object',
+      required: ['status', 'response', 'message', 'data'],
+      properties: {
+        status: { type: 'integer' },
+        response: { type: 'string' },
+        message: { type: 'string' },
+        data: {
+          type: 'object',
+          required: ['success', 'nodes'],
+          properties: {
+            success: { type: 'boolean' },
+            nodes: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: ['firewallId', 'installation', 'recovery'],
+                properties: {
+                  firewallId: { type: 'integer' },
+                  installation: {
+                    type: 'string',
+                    enum: ['pending', 'installed', 'failed', 'unknown'],
+                  },
+                  recovery: {
+                    type: 'string',
+                    enum: ['not_needed', 'restored', 'failed', 'unavailable', 'unknown'],
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+  }
+
+  const cleanupResult = {
+    type: 'object',
+    required: ['firewallId', 'status', 'deleted_count'],
+    properties: {
+      firewallId: { type: 'integer' },
+      status: { type: 'string', enum: ['completed', 'connection_failed', 'failed'] },
+      deleted_count: { type: 'integer', minimum: 0, nullable: true },
+    },
+  };
+  for (const [route, cluster] of [
+    ['/fwclouds/{fwcloud}/firewalls/{firewall}/policyScripts/cleanup', false],
+    ['/fwclouds/{fwcloud}/clusters/{cluster}/policyScripts/cleanup', true],
+  ]) {
+    const operation = spec.paths?.[route]?.post;
+    const json = operation?.responses?.['200']?.content?.['application/json'];
+    if (!json) continue;
+    json.schema = {
+      type: 'object',
+      required: ['status', 'response', 'message', 'data'],
+      properties: {
+        status: { type: 'integer' },
+        response: { type: 'string' },
+        message: { type: 'string' },
+        data: cluster
+          ? {
+              type: 'object',
+              required: ['nodes'],
+              properties: { nodes: { type: 'array', items: cleanupResult } },
+            }
+          : cleanupResult,
+      },
+    };
+    operation.responses['409'] = { description: 'Policy script cleanup is already running' };
+  }
+
+  const currentPolicyComparison =
+    spec.paths?.['/fwclouds/{fwcloud}/firewalls/{firewall}/policyScripts/current/diff']?.post
+      ?.responses?.['200']?.content?.['application/json'];
+  if (currentPolicyComparison) {
+    const cleanupError = { type: 'string', nullable: true };
+    currentPolicyComparison.schema = {
+      type: 'object',
+      required: ['status', 'response', 'message', 'data'],
+      properties: {
+        status: { type: 'integer' },
+        response: { type: 'string' },
+        message: { type: 'string' },
+        data: {
+          oneOf: [
+            {
+              type: 'object',
+              required: ['status'],
+              properties: { status: { type: 'string', enum: ['installed_script_missing'] } },
+            },
+            {
+              type: 'object',
+              required: ['status', 'diff', 'cleanupError'],
+              properties: {
+                status: { type: 'string', enum: ['compared'] },
+                diff: { type: 'string' },
+                cleanupError,
+              },
+            },
+            {
+              type: 'object',
+              required: ['status', 'error', 'cleanupError'],
+              properties: {
+                status: { type: 'string', enum: ['failed'] },
+                error: { type: 'string' },
+                cleanupError,
+              },
+            },
+          ],
+        },
+      },
+    };
+  }
+
   fs.writeFileSync(specFile, JSON.stringify(spec, null, 2) + '\n');
 } catch (error) {
   console.error(error);

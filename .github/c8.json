@@ -1,0 +1,11 @@
+{
+  "all": true,
+  "src": ["src"],
+  "include": ["src/**/*.ts", "src/**/*.js", "dist/src/**/*.js"],
+  "exclude": ["**/*.d.ts", "**/*.spec.ts", "**/*.spec.js", "tests/**", "node_modules/**"],
+  "extension": [".ts", ".js"],
+  "exclude-after-remap": false,
+  "reporter": ["text-summary", "lcovonly"],
+  "reports-dir": "dist/coverage",
+  "temp-directory": "dist/.c8-tmp"
+}

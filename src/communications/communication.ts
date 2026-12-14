@@ -1,5 +1,5 @@
 /*
-    Copyright 2022 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
+    Copyright 2026 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
     https://soltecsis.com
     info@soltecsis.com
 
@@ -28,6 +28,34 @@ export type CCDHash = {
   filename: string;
   hash: string;
 };
+
+export type PolicyInstallationBackup = {
+  backupName: string;
+  scriptPath: string;
+};
+
+export type PolicyRecoveryStatus = 'restored' | 'failed' | 'unavailable' | 'unknown';
+
+export class PolicyScriptCleanupUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super('Agent policy script cleanup endpoint returned 404');
+    this.name = 'PolicyScriptCleanupUnavailableError';
+    Object.assign(this, { cause });
+  }
+}
+
+export class PolicyInstallationError extends Error {
+  constructor(
+    message: string,
+    public readonly recoveryStatus: PolicyRecoveryStatus,
+    cause: unknown,
+    public readonly installationStatus?: 'failed' | 'unknown',
+  ) {
+    super(message);
+    this.name = 'PolicyInstallationError';
+    Object.assign(this, { cause });
+  }
+}
 
 export type OpenVPNHistoryRecord = {
   timestamp: number;
@@ -89,6 +117,194 @@ export type PluginInstallOptions = {
   serverCN?: string;
   pluginParams?: string[];
 };
+
+export type PolicyScriptHistoryEntry = {
+  path: string;
+  compilation_date: string;
+  installation_date: string;
+};
+
+export type PolicyScriptContent = {
+  content: string;
+};
+
+export type PolicyScriptComparison = {
+  diff: string;
+};
+
+export type CrowdSecConsoleEnrollment = {
+  enrollmentKey: string;
+  name?: string;
+  tags?: string[];
+};
+
+export type CrowdSecFirewallBackend = 'iptables' | 'nftables';
+
+export type CrowdSecCollectionAcquisitionState =
+  'ready' | 'automatic_configuration_unavailable' | 'manual_review_required';
+
+export type CrowdSecCollectionAcquisition = {
+  collection: string;
+  filePath: string;
+  state: CrowdSecCollectionAcquisitionState;
+  labelType?: string;
+  candidateLabelTypes: string[];
+  logPaths: string[];
+  message: string;
+};
+
+export type CrowdSecCollectionAcquisitionUpdate = {
+  name: string;
+  logPaths: string[];
+};
+
+export type CrowdSecCollectionAcquisitionParserSelection = {
+  name: string;
+  labelType: string;
+};
+
+export type CrowdSecFirewallBouncerStatisticsState = 'available' | 'unavailable';
+
+export type CrowdSecFirewallBouncerStatisticsSamplingConfig = {
+  enabled: boolean;
+  samplingInterval: number;
+  requestMaxSamples: number;
+  cacheMaxSize: number;
+};
+
+export type CrowdSecFirewallBouncerStatisticsCounter = {
+  packets: number;
+  bytes: number;
+};
+
+export type CrowdSecFirewallBouncerStatisticsAddressCounter = {
+  address: string;
+  packets: number;
+  bytes: number;
+};
+
+export type CrowdSecFirewallBouncerStatisticsSample = {
+  collectedAt: string;
+  policyGeneration: number;
+  ipv4Input: CrowdSecFirewallBouncerStatisticsCounter;
+  ipv4Forward: CrowdSecFirewallBouncerStatisticsCounter;
+  ipv6Input: CrowdSecFirewallBouncerStatisticsCounter;
+  ipv6Forward: CrowdSecFirewallBouncerStatisticsCounter;
+  addresses: CrowdSecFirewallBouncerStatisticsAddressCounter[];
+};
+
+export type CrowdSecFirewallBouncerStatisticsSamples = {
+  state: CrowdSecFirewallBouncerStatisticsState;
+  samples: CrowdSecFirewallBouncerStatisticsSample[];
+};
+
+export type CrowdSecMachineInstall = {
+  machineName: string;
+  lapiUrl: string;
+  localRemediation?: boolean;
+  backend?: CrowdSecFirewallBackend;
+  bouncerApiKey?: string;
+  continueWithoutLapiConnectivity?: boolean;
+};
+
+export type CrowdSecLapiConnectivityCheck = {
+  lapi_url?: string;
+  reachable: boolean;
+  error_code?: string;
+  message: string;
+};
+
+export type CrowdSecMachineCredentials = {
+  login: string;
+  password: string;
+};
+
+export type CrowdSecBouncer = {
+  name: string;
+  type: string | null;
+  ip_address: string | null;
+  os: string | null;
+  revoked: boolean;
+  last_pull: string | null;
+};
+
+export type CrowdSecBouncers = {
+  bouncers: CrowdSecBouncer[];
+};
+
+export type CrowdSecLapiMachine = {
+  name: string;
+  state: 'pending' | 'validated' | 'unknown';
+  ip_address?: string | null;
+  os?: string | null;
+  last_heartbeat?: string | null;
+};
+
+export type CrowdSecLapiMachines = {
+  machines: CrowdSecLapiMachine[];
+};
+
+export type CrowdSecMachineActivation = {
+  machineName: string;
+  localRemediation: boolean;
+  backend: CrowdSecFirewallBackend;
+  bouncerApiKey?: string;
+};
+
+export type CrowdSecMachineReauthentication = {
+  machineName: string;
+  lapiUrl: string;
+};
+
+export type CrowdSecTransitionTarget = {
+  mode: 'lapi' | 'machine';
+  localRemediation: boolean;
+  machineName?: string;
+  lapiUrl?: string;
+};
+
+export type CrowdSecTransitionPrepare = {
+  transitionId: string;
+  confirm: boolean;
+  expected: CrowdSecTransitionTarget;
+  target: CrowdSecTransitionTarget;
+  authorityChanged: boolean;
+  backend?: CrowdSecFirewallBackend;
+  managedBouncerName?: string;
+  machineConnectivityPending?: boolean;
+};
+
+export type CrowdSecTransitionActivation = {
+  transitionId: string;
+  bouncerApiKey?: string;
+};
+
+export type CrowdSecDecisionsQuery = {
+  limit?: number;
+  scope?: string;
+  value?: string;
+  decisionType?: string;
+  origin?: string;
+  scenario?: string;
+};
+
+export type CrowdSecAlertsQuery = {
+  limit?: number;
+  since?: string;
+  until?: string;
+  scenario?: string;
+  decisionType?: string;
+  scope?: string;
+  value?: string;
+  ip?: string;
+  range?: string;
+};
+export type CurrentPolicyComparison =
+  | { status: 'installed_script_missing' }
+  | { status: 'compared'; diff: string; cleanupError: string | null }
+  | { status: 'failed'; error: string; cleanupError: string | null };
+
+export const TEMPORARY_POLICY_SCRIPT_NAME = 'fwcloud-not-installed.sh';
 
 type ErrorWithCode = {
   code: string;
@@ -164,6 +380,24 @@ export abstract class Communication<ConnectionData> {
   ): Promise<void>;
   abstract readOpenVPNFile(dir: string, name: string): Promise<string>;
   abstract installFirewallPolicy(sourcePath: string, eventEmitter?: EventEmitter): Promise<string>;
+  abstract installCoordinatedFirewallPolicy(
+    sourcePath: string,
+    backupName: string,
+    eventEmitter?: EventEmitter,
+    resetCrowdSecStatistics?: boolean,
+  ): Promise<PolicyInstallationBackup | null>;
+  abstract recoverFirewallPolicy(
+    backup: PolicyInstallationBackup,
+    eventEmitter?: EventEmitter,
+  ): Promise<void>;
+  abstract cleanupFirewallPolicyScripts(cutoff: Date): Promise<number>;
+  abstract getFirewallPolicyScriptHistory(): Promise<PolicyScriptHistoryEntry[]>;
+  abstract getFirewallPolicyScriptContent(file: string): Promise<PolicyScriptContent>;
+  abstract compareFirewallPolicyScripts(
+    file1: string,
+    file2: string,
+  ): Promise<PolicyScriptComparison>;
+  abstract compareCurrentFirewallPolicy(sourcePath: string): Promise<CurrentPolicyComparison>;
   abstract getFirewallInterfaces(): Promise<string>;
   abstract getFirewallIptablesSave(): Promise<string[]>;
   abstract ping(): Promise<void>;
@@ -175,6 +409,98 @@ export abstract class Communication<ConnectionData> {
     eventEmitter?: EventEmitter,
     options?: PluginInstallOptions,
   ): Promise<string>;
+  abstract getCrowdSecStatus(): Promise<Record<string, unknown>>;
+  abstract installCrowdSec(
+    eventEmitter?: EventEmitter,
+    backend?: CrowdSecFirewallBackend,
+    managedBouncerName?: string,
+  ): Promise<Record<string, unknown>>;
+  abstract installCrowdSecBouncer(
+    eventEmitter?: EventEmitter,
+    managedBouncerName?: string,
+  ): Promise<Record<string, unknown>>;
+  abstract uninstallCrowdSec(
+    confirm: boolean,
+    eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>>;
+  abstract getCrowdSecCollections(installed?: boolean): Promise<Record<string, unknown>>;
+  abstract getCrowdSecCollectionAcquisition(name: string): Promise<CrowdSecCollectionAcquisition>;
+  abstract updateCrowdSecCollectionAcquisition(
+    acquisition: CrowdSecCollectionAcquisitionUpdate,
+  ): Promise<CrowdSecCollectionAcquisition>;
+  abstract selectCrowdSecCollectionAcquisitionParser(
+    selection: CrowdSecCollectionAcquisitionParserSelection,
+  ): Promise<CrowdSecCollectionAcquisition>;
+  abstract installCrowdSecCollection(name: string): Promise<Record<string, unknown>>;
+  abstract removeCrowdSecCollection(name: string): Promise<Record<string, unknown>>;
+  abstract updateCrowdSecCollections(): Promise<Record<string, unknown>>;
+  abstract getCrowdSecConsoleStatus(): Promise<Record<string, unknown>>;
+  abstract enrollCrowdSecConsole(
+    enrollment: CrowdSecConsoleEnrollment,
+  ): Promise<Record<string, unknown>>;
+  abstract getCrowdSecDecisions(query?: CrowdSecDecisionsQuery): Promise<Record<string, unknown>>;
+  abstract deleteCrowdSecDecision(id: string): Promise<Record<string, unknown>>;
+  abstract flushCrowdSecDecisions(confirm: boolean): Promise<Record<string, unknown>>;
+  abstract getCrowdSecAlerts(query?: CrowdSecAlertsQuery): Promise<Record<string, unknown>>;
+  abstract getCrowdSecBouncers(): Promise<CrowdSecBouncers>;
+  abstract getCrowdSecFirewallBouncerStatistics(): Promise<CrowdSecFirewallBouncerStatisticsSamples>;
+  abstract takeCrowdSecFirewallBouncerStatistics(): Promise<CrowdSecFirewallBouncerStatisticsSamples>;
+  abstract getCrowdSecFirewallBouncerStatisticsSampling(): Promise<CrowdSecFirewallBouncerStatisticsSamplingConfig>;
+  abstract updateCrowdSecFirewallBouncerStatisticsSampling(
+    config: CrowdSecFirewallBouncerStatisticsSamplingConfig,
+  ): Promise<void>;
+  abstract registerCrowdSecBouncer(name: string): Promise<Record<string, unknown>>;
+  abstract removeCrowdSecBouncer(name: string): Promise<Record<string, unknown>>;
+  abstract uninstallCrowdSecBouncer(
+    confirm: boolean,
+    eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>>;
+  abstract configureCrowdSecCentralLapi(listenUri: string): Promise<Record<string, unknown>>;
+  abstract checkCrowdSecLapiConnectivity(lapiUrl: string): Promise<CrowdSecLapiConnectivityCheck>;
+  abstract getCrowdSecLapiReplicationReadiness(): Promise<Record<string, unknown>>;
+  abstract exportCrowdSecMachineCredentials(name: string): Promise<CrowdSecMachineCredentials>;
+  abstract replicateCrowdSecLapiMachine(
+    name: string,
+    password: string,
+  ): Promise<Record<string, unknown>>;
+  abstract replicateCrowdSecLapiBouncer(
+    name: string,
+    apiKey: string,
+  ): Promise<Record<string, unknown>>;
+  abstract getCrowdSecLapiMachines(): Promise<CrowdSecLapiMachines>;
+  abstract validateCrowdSecLapiMachine(name: string): Promise<Record<string, unknown>>;
+  abstract removeCrowdSecLapiMachine(name: string): Promise<Record<string, unknown>>;
+  abstract installCrowdSecMachine(
+    installation: CrowdSecMachineInstall,
+    eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>>;
+  abstract activateCrowdSecMachine(
+    activation: CrowdSecMachineActivation,
+    eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>>;
+  abstract reauthenticateCrowdSecMachine(
+    reauthentication: CrowdSecMachineReauthentication,
+    eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>>;
+  abstract resumeCrowdSecMachine(
+    machineName: string,
+    localRemediation: boolean,
+    eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>>;
+  abstract preflightCrowdSecTransition(
+    transition: CrowdSecTransitionPrepare,
+    eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>>;
+  abstract prepareCrowdSecTransition(
+    transition: CrowdSecTransitionPrepare,
+    eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>>;
+  abstract activateCrowdSecTransition(
+    transition: CrowdSecTransitionActivation,
+    eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>>;
+  abstract recoverCrowdSecTransition(transitionId: string): Promise<Record<string, unknown>>;
+  abstract finalizeCrowdSecTransition(transitionId: string): Promise<Record<string, unknown>>;
 
   protected handleRequestException(error: Error, eventEmitter?: EventEmitter) {
     if (errorHasCode(error)) {
