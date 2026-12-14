@@ -1,5 +1,5 @@
 /*
-    Copyright 2022 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
+    Copyright 2026 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
     https://soltecsis.com
     info@soltecsis.com
 
@@ -36,6 +36,24 @@ import sshTools from '../utils/ssh';
 import {
   CCDHash,
   Communication,
+  CrowdSecAlertsQuery,
+  CrowdSecCollectionAcquisition,
+  CrowdSecCollectionAcquisitionParserSelection,
+  CrowdSecCollectionAcquisitionUpdate,
+  CrowdSecConsoleEnrollment,
+  CrowdSecDecisionsQuery,
+  CrowdSecBouncers,
+  CrowdSecFirewallBackend,
+  CrowdSecFirewallBouncerStatisticsSamples,
+  CrowdSecFirewallBouncerStatisticsSamplingConfig,
+  CrowdSecLapiConnectivityCheck,
+  CrowdSecMachineActivation,
+  CrowdSecMachineCredentials,
+  CrowdSecMachineInstall,
+  CrowdSecLapiMachines,
+  CrowdSecMachineReauthentication,
+  CrowdSecTransitionActivation,
+  CrowdSecTransitionPrepare,
   CurrentPolicyComparison,
   FwcAgentInfo,
   OpenVPNHistoryRecord,
@@ -250,6 +268,7 @@ export class SSHCommunication extends Communication<SSHConnectionData> {
   async installFirewallPolicy(
     scriptPath: string,
     eventEmitter: EventEmitter = new EventEmitter(),
+    _crowdSecBackend?: CrowdSecFirewallBackend,
   ): Promise<string> {
     await this.installPolicy(scriptPath, eventEmitter);
     return 'DONE';
@@ -1270,6 +1289,219 @@ exit "$status"
     } catch (error) {
       this.handleRequestException(error, eventEmitter);
     }
+  }
+
+  getCrowdSecStatus(): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  installCrowdSec(
+    _eventEmitter?: EventEmitter,
+    _backend?: CrowdSecFirewallBackend,
+    _managedBouncerName?: string,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  installCrowdSecBouncer(
+    _eventEmitter?: EventEmitter,
+    _managedBouncerName?: string,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  uninstallCrowdSec(
+    _confirm: boolean,
+    _eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecCollections(_installed?: boolean): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecCollectionAcquisition(_name: string): Promise<CrowdSecCollectionAcquisition> {
+    throw new Error('Method not implemented.');
+  }
+
+  updateCrowdSecCollectionAcquisition(
+    _acquisition: CrowdSecCollectionAcquisitionUpdate,
+  ): Promise<CrowdSecCollectionAcquisition> {
+    throw new Error('Method not implemented.');
+  }
+
+  selectCrowdSecCollectionAcquisitionParser(
+    _selection: CrowdSecCollectionAcquisitionParserSelection,
+  ): Promise<CrowdSecCollectionAcquisition> {
+    throw new Error('Method not implemented.');
+  }
+
+  installCrowdSecCollection(_name: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  removeCrowdSecCollection(_name: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  updateCrowdSecCollections(): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecConsoleStatus(): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  enrollCrowdSecConsole(_enrollment: CrowdSecConsoleEnrollment): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecDecisions(_query?: CrowdSecDecisionsQuery): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  deleteCrowdSecDecision(_id: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  flushCrowdSecDecisions(_confirm: boolean): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecAlerts(_query?: CrowdSecAlertsQuery): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecBouncers(): Promise<CrowdSecBouncers> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecFirewallBouncerStatistics(): Promise<CrowdSecFirewallBouncerStatisticsSamples> {
+    throw new Error('Method not implemented.');
+  }
+
+  takeCrowdSecFirewallBouncerStatistics(): Promise<CrowdSecFirewallBouncerStatisticsSamples> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecFirewallBouncerStatisticsSampling(): Promise<CrowdSecFirewallBouncerStatisticsSamplingConfig> {
+    throw new Error('Method not implemented.');
+  }
+
+  updateCrowdSecFirewallBouncerStatisticsSampling(
+    _config: CrowdSecFirewallBouncerStatisticsSamplingConfig,
+  ): Promise<void> {
+    throw new Error('Method not implemented.');
+  }
+
+  registerCrowdSecBouncer(_name: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  removeCrowdSecBouncer(_name: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  uninstallCrowdSecBouncer(
+    _confirm: boolean,
+    _eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  configureCrowdSecCentralLapi(_listenUri: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  checkCrowdSecLapiConnectivity(_lapiUrl: string): Promise<CrowdSecLapiConnectivityCheck> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecLapiReplicationReadiness(): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  exportCrowdSecMachineCredentials(_name: string): Promise<CrowdSecMachineCredentials> {
+    throw new Error('Method not implemented.');
+  }
+
+  replicateCrowdSecLapiMachine(_name: string, _password: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  replicateCrowdSecLapiBouncer(_name: string, _apiKey: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  getCrowdSecLapiMachines(): Promise<CrowdSecLapiMachines> {
+    throw new Error('Method not implemented.');
+  }
+
+  validateCrowdSecLapiMachine(_name: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  removeCrowdSecLapiMachine(_name: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  installCrowdSecMachine(
+    _installation: CrowdSecMachineInstall,
+    _eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  activateCrowdSecMachine(
+    _activation: CrowdSecMachineActivation,
+    _eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  reauthenticateCrowdSecMachine(
+    _reauthentication: CrowdSecMachineReauthentication,
+    _eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  resumeCrowdSecMachine(
+    _machineName: string,
+    _localRemediation: boolean,
+    _eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  preflightCrowdSecTransition(
+    _transition: CrowdSecTransitionPrepare,
+    _eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  prepareCrowdSecTransition(
+    _transition: CrowdSecTransitionPrepare,
+    _eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  activateCrowdSecTransition(
+    _transition: CrowdSecTransitionActivation,
+    _eventEmitter?: EventEmitter,
+  ): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  recoverCrowdSecTransition(_transitionId: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
+  }
+
+  finalizeCrowdSecTransition(_transitionId: string): Promise<Record<string, unknown>> {
+    throw new Error('Method not implemented.');
   }
 
   installDHCPConfigs(

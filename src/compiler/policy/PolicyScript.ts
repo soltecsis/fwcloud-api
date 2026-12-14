@@ -1,5 +1,5 @@
 /*
-  Copyright 2025 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
+  Copyright 2026 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
   https://soltecsis.com
   info@soltecsis.com
 
@@ -29,7 +29,7 @@
 import { Firewall, FireWallOptMask, PolicyCompilationMode } from '../../models/firewall/Firewall';
 import { ProgressNoticePayload, ProgressPayload } from '../../sockets/messages/socket-message';
 import { AvailablePolicyCompilers, PolicyCompiler } from './PolicyCompiler';
-import { RuleCompilationResult } from './PolicyCompilerTools';
+import { crowdSecBlockingNftCounter, RuleCompilationResult } from './PolicyCompilerTools';
 import { PolicyTypesMap } from '../../models/policy/PolicyType';
 import { PolicyRule } from '../../models/policy/PolicyRule';
 import { RoutingCompiled, RoutingCompiler } from '../routing/RoutingCompiler';
@@ -959,13 +959,15 @@ export class PolicyScript {
     });
   }
 
-  private dumpNFTablesStd(): Promise<void> {
+  private async dumpNFTablesStd(): Promise<void> {
     // Code for create the standard nftables tables and chain.
     this.stream.write('\n\necho\n');
     this.stream.write('echo "******************************"\n');
     this.stream.write('echo "* NFTABLES TABLES AND CHAINS *"\n');
     this.stream.write('echo "******************************"\n');
     const families = ['ip', 'ip6'];
+    const firewallOptions = await Firewall.getFirewallOptions(this.fwcloud, this.firewall);
+    const crowdSecCompatibility = firewallOptions & FireWallOptMask.CROWDSEC_COMPAT;
     const nftablesStdCommands: string[] = [];
     for (const family of families) {
       nftablesStdCommands.push(`add table ${family} filter`);
@@ -978,6 +980,19 @@ export class PolicyScript {
       nftablesStdCommands.push(
         `add chain ${family} filter OUTPUT { type filter hook output priority 0; policy drop; }`,
       );
+      if (crowdSecCompatibility) {
+        const setName = `crowdsec${family === 'ip6' ? '6' : ''}-blacklists`;
+        const addressType = family === 'ip6' ? 'ipv6_addr' : 'ipv4_addr';
+        nftablesStdCommands.push(
+          `add set ${family} filter ${setName} { type ${addressType}; flags timeout; counter; }`,
+        );
+
+        for (const chain of ['INPUT', 'FORWARD']) {
+          nftablesStdCommands.push(
+            `add counter ${family} filter ${crowdSecBlockingNftCounter(family, chain)}`,
+          );
+        }
+      }
       nftablesStdCommands.push(`add table ${family} nat`);
       nftablesStdCommands.push(
         `add chain ${family} nat PREROUTING { type nat hook prerouting priority - 100; policy accept; }`,

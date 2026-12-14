@@ -306,6 +306,15 @@ export class FirewallController extends Controller {
     );
     (await FirewallPolicy.history(firewall, request.session.user)).authorize();
 
+    if (
+      !firewall.install_ipobj ||
+      !firewall.install_port ||
+      (firewall.install_communication === FirewallInstallCommunication.Agent &&
+        (!firewall.install_protocol || !firewall.install_apikey))
+    ) {
+      throw new HttpException('Firewall connection parameters are incomplete', 400);
+    }
+
     const history = await (
       await this.getPolicyScriptCommunication(firewall, request)
     ).getFirewallPolicyScriptHistory();

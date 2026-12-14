@@ -16,6 +16,8 @@ export type ClusterPolicyNode = {
   firewallId: number;
   firewallName?: string;
   communication: Communication<unknown>;
+  resetCrowdSecStatistics?: boolean;
+  legacyPolicyInstallation?: boolean;
 };
 
 export type ClusterPolicyNodeResult = {
@@ -99,12 +101,16 @@ export async function installClusterPolicy(
     const nodeEvents = nodeProgress(events, node.firewallId);
     const nodeName = node.firewallName || String(node.firewallId);
     nodeEvents.on('policy_legacy_installation', () => {
+      node.legacyPolicyInstallation = true;
       nodeEvents.emit(
         'message',
         new ProgressWarningPayload(
           `Automatic policy recovery is unavailable on node '${nodeName}' with this agent version`,
         ),
       );
+    });
+    nodeEvents.on('policy_legacy_crowdsec', () => {
+      node.legacyPolicyInstallation = true;
     });
     let installationReported = false;
     let recoveryStarted = false;
@@ -131,6 +137,7 @@ export async function installClusterPolicy(
         scriptPath,
         backupName(),
         nodeEvents,
+        node.resetCrowdSecStatistics,
       );
       result.installation = 'installed';
       nodeState(events, {

@@ -1,4 +1,5 @@
 import { Request as ExpressRequest } from 'express';
+import { EventEmitter } from 'events';
 import {
   Body,
   Example,
@@ -18,6 +19,9 @@ import { Validate } from '../../decorators/validate.decorator';
 import { ClusterPolicyInstallDto } from '../firewalls/dtos/cluster-policy-install.dto';
 import { Cluster } from '../../models/firewall/Cluster';
 import { Firewall, FirewallInstallCommunication } from '../../models/firewall/Firewall';
+import { CrowdSecInstallationRepository } from '../../models/system/crowdsec/crowdsec.repository';
+import { activateCrowdSecBouncerAfterPolicy } from '../../models/system/crowdsec/crowdsec-policy-bouncer.service';
+import { AgentCommunication } from '../../communications/agent.communication';
 import { FirewallPolicy } from '../../policies/firewall.policy';
 import {
   ClusterPolicyResult,
@@ -222,10 +226,21 @@ export class ClusterController extends Controller {
         } else if (firewall.install_communication === FirewallInstallCommunication.Agent) {
           if (!firewall.install_apikey || !firewallUtils.decrypt(firewall.install_apikey))
             throw new HttpException('An API key is required for every agent node', 400);
+          const crowdSecInstallation = await new CrowdSecInstallationRepository(
+            db.getSource().manager,
+          ).findByFirewallId(firewall.id);
+          const crowdSecBackend = crowdSecInstallation?.localRemediation
+            ? ((await Firewall.getCrowdSecFirewallBouncerBackend(fwcloud, firewall.id)) ??
+              'iptables')
+            : undefined;
           nodes.push({
             firewallId: firewall.id,
             firewallName: firewall.name,
             communication: await firewall.getCommunication(),
+            crowdSecBackend,
+            crowdSecInstallation,
+            resetCrowdSecStatistics: Boolean(crowdSecInstallation?.localRemediation),
+            legacyPolicyInstallation: false,
           });
         } else {
           throw new HttpException('Unsupported firewall communication method', 400);
@@ -240,6 +255,27 @@ export class ClusterController extends Controller {
         for (const node of nodes) {
           await Firewall.updateFirewallStatus(cloudId, node.firewallId, '&~2');
           await Firewall.updateFirewallInstallDate(cloudId, node.firewallId);
+        }
+        for (const node of nodes) {
+          if (
+            !(node.communication instanceof AgentCommunication) ||
+            !node.crowdSecInstallation?.localRemediation
+          )
+            continue;
+          const repository = new CrowdSecInstallationRepository(db.getSource().manager);
+          const nodeProgress = new EventEmitter();
+          nodeProgress.on('message', (payload) =>
+            progress.emit('message', { ...payload, firewall_id: node.firewallId }),
+          );
+          await activateCrowdSecBouncerAfterPolicy({
+            firewallId: node.firewallId,
+            backend: node.crowdSecBackend,
+            installation: node.crowdSecInstallation,
+            communication: node.communication,
+            repository,
+            progress: nodeProgress,
+            legacy: node.legacyPolicyInstallation,
+          });
         }
       }
       completed = true;

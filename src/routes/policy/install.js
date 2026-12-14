@@ -1,5 +1,5 @@
 /*
-    Copyright 2019 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
+    Copyright 2026 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
     https://soltecsis.com
     info@soltecsis.com
 
@@ -54,7 +54,11 @@ var router = express.Router();
  * @type ../../models/compile/
  */
 import { Firewall } from '../../models/firewall/Firewall';
+import { CrowdSecInstallationRepository } from '../../models/system/crowdsec/crowdsec.repository';
+import { activateCrowdSecBouncerAfterPolicy } from '../../models/system/crowdsec/crowdsec-policy-bouncer.service';
+import { AgentCommunication } from '../../communications/agent.communication';
 import { Channel, PolicyProgress } from '../../sockets/channels/channel';
+import { ProgressSuccessPayload } from '../../sockets/messages/socket-message';
 import { logger } from '../../fonaments/abstract-application';
 var config = require('../../config/config');
 import * as path from 'path';
@@ -69,6 +73,8 @@ router.post('/', async (req, res, next) => {
   try {
     const channel = await Channel.fromRequest(req);
     progress = new PolicyProgress(channel, req.query.operation_id);
+    let legacyPolicyInstallation = false;
+    progress.on('policy_legacy_installation', () => { legacyPolicyInstallation = true; });
     const firewall = await db.getSource().manager.getRepository(Firewall).findOneOrFail({where: {id: req.body.firewall}});
     let nodeId = firewall.id;
     if (firewall.clusterId && firewall.clusterId > 0) {
@@ -81,11 +87,35 @@ router.post('/', async (req, res, next) => {
     }
     let communication = await firewall.getCommunication({sshuser: req.body.sshuser, sshpassword: req.body.sshpass});
 
-    await communication.installFirewallPolicy(path.join(config.get('policy').data_dir, req.body.fwcloud.toString(), nodeId.toString(), config.get('policy').script_name), progress);
+    const policyPath = path.join(
+      config.get('policy').data_dir,
+      req.body.fwcloud.toString(),
+      nodeId.toString(),
+      config.get('policy').script_name,
+    );
+    let crowdSecInstallation;
+    let backend;
+    let installationRepository;
+    if (communication instanceof AgentCommunication) {
+      installationRepository = new CrowdSecInstallationRepository(db.getSource().manager);
+      crowdSecInstallation = await installationRepository.findByFirewallId(nodeId);
+      backend = crowdSecInstallation?.localRemediation
+        ? (await Firewall.getCrowdSecFirewallBouncerBackend(req.body.fwcloud, nodeId)) ?? 'iptables'
+        : undefined;
+      await communication.installFirewallPolicy(policyPath, progress, Boolean(crowdSecInstallation?.localRemediation));
+    } else {
+      await communication.installFirewallPolicy(policyPath, progress);
+    }
     await Firewall.updateFirewallStatus(req.body.fwcloud,req.body.firewall,"&~2");
     await Firewall.updateFirewallInstallDate(req.body.fwcloud,req.body.firewall);
-    
     completed = true;
+    progress.emit('message', new ProgressSuccessPayload('Firewall policy installed successfully'));
+    if (communication instanceof AgentCommunication && crowdSecInstallation?.localRemediation) {
+      await activateCrowdSecBouncerAfterPolicy({
+        firewallId: nodeId, backend, installation: crowdSecInstallation,
+        communication, repository: installationRepository, progress, legacy: legacyPolicyInstallation,
+      });
+    }
     res.status(204).end();
 	} catch(error) {
     logger().error(`Installing policy script${error.message ? ': '+error.message : JSON.stringify(error)}`);

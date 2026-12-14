@@ -12,6 +12,8 @@ const AUDIT_SENSITIVE_KEY_PATTERNS = [
   'access_key',
   'auth',
   'credential',
+  'enrollmentkey',
+  'enrollment_key',
   'otp',
   'cookie',
   'tfa',
