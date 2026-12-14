@@ -1578,7 +1578,7 @@ describe(AgentCommunication.name, () => {
         response: { status: 403, data: {} },
       });
       await expect(agent.installFirewallPolicy(__filename, undefined, true)).to.be.rejected;
-      expect(post.calledOnce).to.be.true;
+      expect(post.calledOnce).to.equal(true);
     });
 
     it('should activate the prepared CrowdSec Bouncer through its dedicated route', async () => {

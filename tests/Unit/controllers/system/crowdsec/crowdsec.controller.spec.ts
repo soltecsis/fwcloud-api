@@ -318,7 +318,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
 
     await expect(controller.decisions({ query: {}, session: { user: null } } as unknown as Request))
       .to.be.rejected;
-    expect(decisionsStub.called).to.be.false;
+    expect(decisionsStub.called).to.equal(false);
   });
 
   it('should forward CrowdSec alert filters to the agent', async () => {
@@ -362,7 +362,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
 
     await expect(controller.alerts({ query: {}, session: { user: null } } as unknown as Request)).to
       .be.rejected;
-    expect(alertsStub.called).to.be.false;
+    expect(alertsStub.called).to.equal(false);
   });
 
   it('should list CrowdSec bouncers through the agent', async () => {
@@ -383,7 +383,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
 
     await expect(controller.bouncers({ session: { user: null } } as unknown as Request)).to.be
       .rejected;
-    expect(bouncersStub.called).to.be.false;
+    expect(bouncersStub.called).to.equal(false);
   });
 
   it('should list CrowdSec LAPI machines through the agent', async () => {
@@ -748,7 +748,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
       session: { user: null },
     } as unknown as Request);
 
-    expect(localMachineRemoveStub.calledOnceWithExactly('fwcloud-machine-01')).to.be.true;
+    expect(localMachineRemoveStub.calledOnceWithExactly('fwcloud-machine-01')).to.equal(true);
     expect(localBouncerRemoveStub.calledOnceWithExactly('remote-bouncer')).to.be.true;
     expect(secondMachineRemoveStub.called).to.be.false;
     expect(secondBouncerRemoveStub.called).to.be.false;
@@ -1514,7 +1514,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
       session: { user: null },
     } as unknown as Request);
 
-    expect(replicateCrowdSecLapiBouncerStub.called).to.be.false;
+    expect(replicateCrowdSecLapiBouncerStub.called).to.equal(false);
     expect(backendStub.called).to.be.false;
     expect(
       activateStub.calledOnceWithExactly(
@@ -1864,7 +1864,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
       session: { user: null },
     } as unknown as Request);
 
-    expect(prepareStub.calledOnce).to.be.true;
+    expect(prepareStub.calledOnce).to.equal(true);
     expect(exportCrowdSecMachineCredentialsStub.calledOnceWithExactly('fwcloud-machine-01')).to.be
       .true;
     expect(
@@ -1928,6 +1928,8 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
         session: { user: null },
       } as unknown as Request),
     ).to.be.rejected;
+    expect(managePolicyStub.calledOnce).to.equal(true);
+    expect(findInstallationStub.called).to.equal(false);
   });
 
   it('should restore a CrowdSec Machine as LAPI and retain its central Bouncer for manual cleanup', async () => {
@@ -2206,7 +2208,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
       } as unknown as Request),
     ).to.be.rejected;
 
-    expect(centralFirewallStub.called).to.be.false;
+    expect(centralFirewallStub.called).to.equal(false);
     expect(installStub.called).to.be.false;
   });
 
@@ -2279,7 +2281,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
         session: { user: null },
       } as unknown as Request),
     ).to.be.rejected;
-    expect(registerStub.called).to.be.false;
+    expect(registerStub.called).to.equal(false);
     expect(removeStub.called).to.be.false;
   });
 
@@ -2338,7 +2340,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
         session: { user: null },
       } as unknown as Request),
     ).to.be.rejected;
-    expect(deleteStub.called).to.be.false;
+    expect(deleteStub.called).to.equal(false);
     expect(flushStub.called).to.be.false;
   });
 
@@ -2367,7 +2369,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
       session: { user: null },
     } as unknown as Request);
 
-    expect(collectionsStub.calledOnceWithExactly(undefined)).to.be.true;
+    expect(collectionsStub.calledOnceWithExactly(undefined)).to.equal(true);
   });
 
   it('should reject an invalid installed collection filter', async () => {
@@ -2383,7 +2385,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
     await expect(
       controller.collections({ query: {}, session: { user: null } } as unknown as Request),
     ).to.be.rejected;
-    expect(collectionsStub.called).to.be.false;
+    expect(collectionsStub.called).to.equal(false);
   });
 
   it('should return an installed Collection acquisition from the agent', async () => {
@@ -2443,7 +2445,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
 
     await expect(controller.consoleStatus({ session: { user: null } } as unknown as Request)).to.be
       .rejected;
-    expect(statusStub.called).to.be.false;
+    expect(statusStub.called).to.equal(false);
   });
 
   it('should enroll CrowdSec Console and reset persisted confirmation without returning the enrollment key', async () => {
@@ -2543,7 +2545,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
     await expect(
       controller.confirmConsoleEnrollment({ session: { user: null } } as unknown as Request),
     ).to.be.rejected;
-    expect(findInstallationStub.called).to.be.false;
+    expect(findInstallationStub.called).to.equal(false);
     expect(setConsoleEnrollmentConfirmedStub.called).to.be.false;
   });
 
@@ -2608,7 +2610,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
       controller.clearConsoleEnrollment({ session: { user: null } } as unknown as Request),
     ).to.be.rejected;
 
-    expect(findInstallationStub.called).to.be.false;
+    expect(findInstallationStub.called).to.equal(false);
     expect(setConsoleEnrollmentConfirmedStub.called).to.be.false;
   });
 
@@ -2652,7 +2654,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
         'fwcloud-machine-01',
         'manually-created-bouncer-key',
       ),
-    ).to.be.true;
+    ).to.equal(true);
     expect(
       activateStub.calledOnceWithExactly(
         {
@@ -2782,7 +2784,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
         session: { user: null },
       } as unknown as Request),
     ).to.be.rejected;
-    expect(enrollStub.called).to.be.false;
+    expect(enrollStub.called).to.equal(false);
   });
 
   it('should install a collection and return the refreshed collection list', async () => {
@@ -2891,7 +2893,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
         session: { user: null },
       } as unknown as Request),
     ).to.be.rejected;
-    expect(installStub.called).to.be.false;
+    expect(installStub.called).to.equal(false);
   });
 
   it('should install CrowdSec with the configured Firewall Bouncer backend', async () => {
@@ -3106,8 +3108,9 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
 
     await controller.install({ session: { user: null } } as unknown as Request);
 
-    expect(crowdsecStub.calledOnceWithExactly(channel, undefined, fwcProduct.firewall.name)).to.be
-      .true;
+    expect(
+      crowdsecStub.calledOnceWithExactly(channel, undefined, fwcProduct.firewall.name),
+    ).to.equal(true);
   });
 
   it('should reject CrowdSec installation before reading the backend or contacting the agent', async () => {
@@ -3118,7 +3121,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
     await expect(controller.install({ session: { user: null } } as unknown as Request)).to.be
       .rejected;
 
-    expect(backendStub.called).to.be.false;
+    expect(backendStub.called).to.equal(false);
     expect(installStub.called).to.be.false;
   });
 
@@ -3201,7 +3204,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
       session: { user: null },
     } as unknown as Request);
 
-    expect(removeBouncerStub.called).to.be.false;
+    expect(removeBouncerStub.called).to.equal(false);
     expect(pingStub.calledBefore(removeMachineStub)).to.be.true;
     expect(removeMachineStub.calledOnceWithExactly('fwcloud-machine-01')).to.be.true;
     expect(uninstallStub.calledOnceWithExactly(true, channel)).to.be.true;
@@ -3451,7 +3454,7 @@ describe(describeName(CrowdSecController.name + ' Unit Tests'), () => {
 
     await expect(controller.status({ session: { user: null } } as unknown as Request)).to.be
       .rejected;
-    expect(statusStub.called).to.be.false;
+    expect(statusStub.called).to.equal(false);
   });
 
   it('should require explicit uninstall confirmation', async () => {
