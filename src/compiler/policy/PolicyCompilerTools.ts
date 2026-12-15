@@ -1,5 +1,5 @@
 /*
-    Copyright 2025 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
+    Copyright 2026 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
     https://soltecsis.com
     info@soltecsis.com
 
@@ -46,6 +46,14 @@ POLICY_TYPE[64] = 'POSTROUTING'; // IPv6
 POLICY_TYPE[65] = 'PREROUTING'; // IPv6
 
 export const MARK_CHAIN = ['', 'INPUT', 'OUTPUT', 'FORWARD'];
+
+export function crowdSecBlockingIptablesChain(family: string, chain: string): string {
+  return `FWC_CROWDSEC${family === 'ip6' ? '6' : '4'}_${chain === 'FORWARD' ? 'FWD' : 'IN'}.ACC`;
+}
+
+export function crowdSecBlockingNftCounter(family: string, chain: string): string {
+  return `fwcloud_crowdsec_${family === 'ip6' ? 'v6' : 'v4'}_${chain.toLowerCase()}`;
+}
 
 const CompilerDir = new Map<string, string>([
   ['IPTables:IN', '-i'],
@@ -99,6 +107,11 @@ export abstract class PolicyCompilerTools {
   protected _comment: string;
   private _compiledPositions: CompiledPosition[];
   private _validityPeriod = '';
+  private _crowdSecIptablesBlockingChains: Set<string>;
+
+  constructor(crowdSecIptablesBlockingChains?: Set<string>) {
+    this._crowdSecIptablesBlockingChains = crowdSecIptablesBlockingChains || new Set<string>();
+  }
 
   /** Shared IPTables/NFTables pipeline; NAT normalization runs before accounting and logging. */
   protected compileRule(checkCompilation?: () => void): string {
@@ -203,7 +216,22 @@ export abstract class PolicyCompilerTools {
           throw fwcError.other('Invalid chain for CrowdSec special rule');
 
         const setName = `crowdsec${this._family === 'ip6' ? '6' : ''}-blacklists`;
-        this._csEnd = `${this._compiler == 'IPTables' ? `-m set --match-set ${setName} src -j` : `ip saddr . ip daddr vmap @${setName}`} ${this._action}\n`;
+        const sourceAddress = this._family === 'ip6' ? 'ip6 saddr' : 'ip saddr';
+        const chain = POLICY_TYPE[this._policyType];
+
+        if (this._ruleData.action === RuleActionsMap.get('DROP')) {
+          if (this._compiler === 'IPTables') {
+            const blockingChain = crowdSecBlockingIptablesChain(this._family, chain);
+            if (!this._crowdSecIptablesBlockingChains.has(blockingChain)) {
+              this._crowdSecIptablesBlockingChains.add(blockingChain);
+              this._cs = `${this._cmd} -N ${blockingChain}\n${this._cmd} -A ${blockingChain} -j DROP\n${this._cs}`;
+            }
+            this._csEnd = `-m set --match-set ${setName} src -j ${blockingChain}\n`;
+          } else
+            this._csEnd = `${sourceAddress} @${setName} counter name ${crowdSecBlockingNftCounter(this._family, chain)} drop\n`;
+        } else {
+          this._csEnd = `${this._compiler == 'IPTables' ? `-m set --match-set ${setName} src -j` : `${sourceAddress} @${setName}`} ${this._action}\n`;
+        }
         break;
       }
       case SpecialPolicyRules.FAIL2BAN:

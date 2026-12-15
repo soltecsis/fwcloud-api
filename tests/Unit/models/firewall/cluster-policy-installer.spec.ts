@@ -28,9 +28,41 @@ describe('cluster policy installation', () => {
     const first = node(1);
     const second = node(2);
     const result = await installClusterPolicy([first, second], '/tmp/fwcloud.sh');
-    expect(result.success).to.be.true;
-    expect(first.install.calledBefore(second.install)).to.be.true;
-    expect(first.recover.called || second.recover.called).to.be.false;
+
+    expect(result.success).to.equal(true);
+    expect(first.install.calledBefore(second.install)).to.equal(true);
+    expect(first.recover.called).to.equal(false);
+    expect(second.recover.called).to.equal(false);
+  });
+
+  it('requests a statistics reset only for nodes that need it', async () => {
+    const first = { ...node(1), resetCrowdSecStatistics: true };
+    const second = node(2);
+    await installClusterPolicy([first, second], '/tmp/fwcloud.sh');
+    expect(first.install.firstCall.args[3]).to.equal(true);
+    expect(second.install.firstCall.args[3]).to.equal(undefined);
+  });
+
+  it('tracks a legacy CrowdSec fallback on its node without reporting unavailable recovery', async () => {
+    const first = { ...node(1), legacyPolicyInstallation: false };
+    const second = { ...node(2), legacyPolicyInstallation: false };
+    const events = new EventEmitter();
+    const messages: Array<{ type: string; message: string; firewall_id: number }> = [];
+    events.on('message', (message) => messages.push(message));
+    first.install.callsFake(async (_script, _name, nodeEvents: EventEmitter) => {
+      nodeEvents.emit('policy_legacy_crowdsec');
+      return backup;
+    });
+    const result = await installClusterPolicy([first, second], '/tmp/fwcloud.sh', events);
+    expect(result.success).to.equal(true);
+    expect(first.legacyPolicyInstallation).to.be.true;
+    expect(second.legacyPolicyInstallation).to.be.false;
+    expect(
+      messages.some(
+        (message) =>
+          message.type === 'warning' && message.message.includes('recovery is unavailable'),
+      ),
+    ).to.be.false;
   });
 
   it('waits half a second between nodes before announcing and starting the next installation', async () => {
@@ -40,17 +72,20 @@ describe('cluster policy installation', () => {
       const second = node(2);
       const events = new EventEmitter();
       const messages: Array<{ message: string }> = [];
+
       events.on('message', (message) => messages.push(message));
       const installation = installClusterPolicy([first, second], '/tmp/fwcloud.sh', events);
 
       await clock.tickAsync(499);
-      expect(first.install.calledOnce).to.be.true;
-      expect(second.install.called).to.be.false;
-      expect(messages.some((message) => message.message.includes('node 2'))).to.be.false;
+      expect(first.install.calledOnce).to.equal(true);
+      expect(second.install.called).to.equal(false);
+      expect(messages.some((message) => message.message.includes("node '2'"))).to.equal(false);
+
       await clock.tickAsync(1);
       await installation;
-      expect(second.install.calledOnce).to.be.true;
-      expect(messages.some((message) => message.message.includes('node 2'))).to.be.true;
+
+      expect(second.install.calledOnce).to.equal(true);
+      expect(messages.some((message) => message.message.includes("node '2'"))).to.equal(true);
     } finally {
       clock.restore();
     }
@@ -62,7 +97,29 @@ describe('cluster policy installation', () => {
     const messages: Array<{ message: string }> = [];
     events.on('message', (message) => messages.push(message));
     await installClusterPolicy([first], '/tmp/fwcloud.sh', events);
-    expect(messages[0].message).to.equal('Installing firewall policy on node Node Alpha.');
+    expect(messages[0].message).to.equal("Installing firewall policy on node 'Node Alpha'");
+  });
+
+  it('reports success after node output and preserves node identity', async () => {
+    const first = { ...node(42), firewallName: 'Node Alpha' };
+    const events = new EventEmitter();
+    const messages: Array<{ type: string; message: string; firewall_id: number }> = [];
+    events.on('message', (message) => messages.push(message));
+    let finish: (value: typeof backup) => void;
+    first.install.callsFake((_script, _name, nodeEvents: EventEmitter) => {
+      nodeEvents.emit('message', { type: 'ssh_cmd_output', message: 'last line' });
+      return new Promise((resolve) => (finish = resolve));
+    });
+    const installation = installClusterPolicy([first], '/tmp/fwcloud.sh', events);
+    expect(messages.some((message) => message.type === 'success')).to.be.false;
+    finish(backup);
+    await installation;
+    expect(messages.map((message) => message.firewall_id)).to.deep.equal([42, 42, 42]);
+    expect(messages[1].message).to.equal('last line');
+    expect(messages[2].type).to.equal('success');
+    expect(messages[2].message).to.equal(
+      "Firewall policy for cluster node 'Node Alpha' installed successfully",
+    );
   });
 
   it('preserves an arbitrary supplied order and waits for each node before starting the next', async () => {
@@ -125,6 +182,143 @@ describe('cluster policy installation', () => {
     ]);
   });
 
+  it('distinguishes confirmed legacy installation failure from unknown recovery outcomes', async () => {
+    const failing = node(1);
+    const pending = node(2);
+    const events = new EventEmitter();
+    const states: any[] = [];
+    events.on('policy_node_state', (state) => states.push(state));
+    failing.install.rejects(
+      new PolicyInstallationError(
+        'Command exit status not 0',
+        'unavailable',
+        new Error('failed'),
+        'failed',
+      ),
+    );
+    const result = await installClusterPolicy([failing, pending], '/tmp/fwcloud.sh', events);
+    expect(result.nodes[0]).to.include({ installation: 'failed', recovery: 'unavailable' });
+    expect(states).to.deep.include({
+      firewall_id: 1,
+      action: 'installation',
+      state: 'finished',
+      outcome: 'failed',
+    });
+    expect(states).to.deep.include({
+      firewall_id: 1,
+      action: 'recovery',
+      state: 'finished',
+      outcome: 'unavailable',
+    });
+    expect(pending.install.called).to.equal(false);
+  });
+
+  it('warns for an installed legacy node and reports its recovery unavailable after a later failure', async () => {
+    const legacy = { ...node(1), firewallName: 'legacy' };
+    const failing = node(2);
+    const pending = node(3);
+    const events = new EventEmitter();
+    const messages: any[] = [];
+    events.on('message', (message) => messages.push(message));
+    legacy.install.callsFake(async (_script, _name, nodeEvents: EventEmitter) => {
+      nodeEvents.emit('policy_legacy_installation');
+      return null;
+    });
+    failing.install.rejects(new PolicyInstallationError('failed', 'restored', new Error('failed')));
+    const result = await installClusterPolicy(
+      [legacy, failing, pending],
+      '/tmp/fwcloud.sh',
+      events,
+    );
+    expect(
+      messages.some(
+        (message) =>
+          message.type === 'warning' &&
+          message.firewall_id === 1 &&
+          message.message.includes("'legacy'"),
+      ),
+    ).to.equal(true);
+    expect(result.success).to.equal(false);
+    expect(result.nodes[0]).to.include({ installation: 'installed', recovery: 'unavailable' });
+    expect(legacy.recover.called || pending.install.called).to.equal(false);
+  });
+
+  it('emits ordered node state transitions during installation and recovery', async () => {
+    const first = node(1);
+    const failing = node(2);
+    const pending = node(3);
+    const events = new EventEmitter();
+    const states: any[] = [];
+    events.on('policy_node_state', (state) => states.push(state));
+    failing.install.callsFake(async (_script, _name, nodeEvents: EventEmitter) => {
+      nodeEvents.emit('policy_phase_start', { phase: 'restore' });
+      nodeEvents.emit('policy_phase_start', { phase: 'restore_start' });
+      throw new PolicyInstallationError('failed', 'restored', new Error('failed'));
+    });
+    await installClusterPolicy([first, failing, pending], '/tmp/fwcloud.sh', events);
+    expect(states).to.deep.equal([
+      { firewall_id: 1, action: 'installation', state: 'started' },
+      { firewall_id: 1, action: 'installation', state: 'finished', outcome: 'installed' },
+      { firewall_id: 2, action: 'installation', state: 'started' },
+      { firewall_id: 2, action: 'installation', state: 'finished', outcome: 'failed' },
+      { firewall_id: 2, action: 'recovery', state: 'started' },
+      { firewall_id: 2, action: 'recovery', state: 'finished', outcome: 'restored' },
+      { firewall_id: 1, action: 'recovery', state: 'started' },
+      { firewall_id: 1, action: 'recovery', state: 'finished', outcome: 'restored' },
+    ]);
+    expect(pending.install.called).to.be.false;
+  });
+
+  it('filters only the redundant recovery message for previously installed nodes', async () => {
+    const first = { ...node(1), firewallName: 'Node Alpha' };
+    const failing = node(2);
+    const events = new EventEmitter();
+    const messages: Array<{ type: string; message: string; firewall_id: number }> = [];
+    const phases: unknown[] = [];
+    events.on('message', (message) => messages.push(message));
+    events.on('policy_phase_start', (phase) => phases.push(phase));
+    first.recover.callsFake(async (_backup, nodeEvents: EventEmitter) => {
+      nodeEvents.emit('message', { type: 'info', message: 'Restoring previous firewall policy.' });
+      nodeEvents.emit('message', { type: 'info', message: 'Restoring previous firewall policy' });
+      nodeEvents.emit('policy_phase_start', { phase: 'restore_start' });
+      nodeEvents.emit('message', { type: 'ssh_cmd_output', message: 'policy output' });
+      nodeEvents.emit('message', { type: 'info', message: 'Previous policy restored.' });
+      nodeEvents.emit('message', { type: 'error', message: 'Restoring previous firewall policy.' });
+    });
+    failing.install.callsFake(async (_script, _name, nodeEvents: EventEmitter) => {
+      nodeEvents.emit('message', { type: 'info', message: 'Restoring previous firewall policy.' });
+      throw new PolicyInstallationError('failed', 'restored', new Error('failed'));
+    });
+
+    const result = await installClusterPolicy([first, failing], '/tmp/fwcloud.sh', events);
+
+    expect(result.nodes[0].recovery).to.equal('restored');
+    expect(messages.some((message) => message.message === 'Restoring previous firewall policy')).to
+      .be.false;
+    expect(
+      messages.filter((message) => message.message === 'Restoring previous firewall policy.'),
+    ).to.deep.equal([
+      { type: 'info', message: 'Restoring previous firewall policy.', firewall_id: 2 },
+      { type: 'error', message: 'Restoring previous firewall policy.', firewall_id: 1 },
+    ]);
+    expect(
+      messages.some(
+        (message) =>
+          message.message === "Restoring previous firewall policy on node 'Node Alpha'" &&
+          message.firewall_id === 1,
+      ),
+    ).to.be.true;
+    expect(
+      messages.some((message) => message.message === 'policy output' && message.firewall_id === 1),
+    ).to.be.true;
+    expect(
+      messages.some(
+        (message) => message.message === 'Previous policy restored.' && message.firewall_id === 1,
+      ),
+    ).to.be.true;
+    expect(phases).to.deep.equal([{ phase: 'restore_start', firewall_id: 1 }]);
+  });
+
   it('reports a node failure and waits one second before recovering completed nodes', async () => {
     const clock = sinon.useFakeTimers();
     try {
@@ -139,7 +333,9 @@ describe('cluster policy installation', () => {
       await clock.tickAsync(500);
       await clock.tickAsync(999);
       expect(
-        messages.some((message) => message.type === 'error' && message.message.includes('node 2')),
+        messages.some(
+          (message) => message.type === 'error' && message.message.includes("node '2'"),
+        ),
       ).to.be.true;
       expect(first.recover.called).to.be.false;
       expect(messages.some((message) => message.message.includes('Restoring previous'))).to.be
@@ -149,7 +345,7 @@ describe('cluster policy installation', () => {
       await installation;
       expect(first.recover.calledOnce).to.be.true;
       const failureIndex = messages.findIndex(
-        (message) => message.type === 'error' && message.message.includes('node 2'),
+        (message) => message.type === 'error' && message.message.includes("node '2'"),
       );
       const recoveryIndex = messages.findIndex((message) =>
         message.message.includes('Restoring previous'),
@@ -196,7 +392,9 @@ describe('cluster policy installation', () => {
     const last = node(3);
     last.install.rejects(new PolicyInstallationError('failed', 'restored', new Error('failed')));
     await installClusterPolicy([first, second, last], '/tmp/fwcloud.sh');
-    expect(first.recover.calledOnce && second.recover.calledOnce).to.be.true;
-    expect(last.recover.called).to.be.false;
+
+    expect(first.recover.calledOnce).to.equal(true);
+    expect(second.recover.calledOnce).to.equal(true);
+    expect(last.recover.called).to.equal(false);
   });
 });

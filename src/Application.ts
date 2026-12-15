@@ -52,6 +52,7 @@ import { FwCloudExportServiceProvider } from './fwcloud-exporter/fwcloud-export.
 import { LogRequestMiddleware } from './middleware/log-request.middleware';
 import { OpenVPNServiceProvider } from './models/vpn/openvpn/openvpn.provider';
 import { FwCloudServiceProvider } from './models/fwcloud/fwcloud.provider';
+import { PolicyScriptRetentionServiceProvider } from './models/firewall/policy-script-retention.provider';
 import { HTTPApplication } from './fonaments/http-application';
 import { UpdateServiceProvider } from './updates/updates.provider';
 import { IptablesSaveServiceProvider } from './iptables-save/iptables-save.provider';
@@ -66,6 +67,7 @@ import { ClusterServiceProvider } from './models/firewall/cluster.provider';
 import { OpenVPNPrefixServiceProvider } from './models/vpn/openvpn/openvpn-prefix.provider';
 import { OpenVPNStatusHistoryServiceProvider } from './models/vpn/openvpn/status/openvpn-status-history.provider';
 import { OpenVPNStatusSamplingServiceProvider } from './models/vpn/openvpn/status/openvpn-status-sampling.provider';
+import { CrowdSecBlockingStatisticsServiceProvider } from './models/system/crowdsec/crowdsec-blocking-statistics.provider';
 import { isMainThread } from 'worker_threads';
 import { BackupService } from './backups/backup.service';
 import { PolicyRuleServiceProvider } from './policy-rule/policy-rule.provider';
@@ -154,51 +156,53 @@ export class Application extends HTTPApplication {
 
   protected providers(): Array<typeof ServiceProvider> {
     return [
-      AIAssistantProvider,
-      AuditEventServiceProvider,
-      AuditLogServiceProvider,
-      AuthorizationServiceProvider,
-      AuthServiceProvider,
-      BackupServiceProvider,
-      CaServiceProvider,
-      ClusterServiceProvider,
-      CronServiceProvider,
-      CrtServiceProvider,
       DatabaseServiceProvider,
-      DHCPGroupServiceProvider,
-      DHCPRuleServiceProvider,
+      RepositoryServiceProvider,
+      RouterServiceProvider,
+      AuthorizationServiceProvider,
+      CronServiceProvider,
+      BackupServiceProvider,
+      SnapshotServiceProvider,
+      WebSocketServiceProvider,
       FirewallServiceProvider,
+      ClusterServiceProvider,
       FwCloudExportServiceProvider,
-      FwCloudServiceProvider,
-      HAProxyGroupServiceProvider,
-      HAProxyRuleServiceProvider,
-      IPSecPrefixServiceProvider,
-      IPSecServiceProvider,
-      IptablesSaveServiceProvider,
-      KeepalivedGroupServiceProvider,
-      KeepalivedRuleServiceProvider,
-      OpenVPNPrefixServiceProvider,
       OpenVPNServiceProvider,
+      FwCloudServiceProvider,
+      PolicyScriptRetentionServiceProvider,
+      UpdateServiceProvider,
+      IptablesSaveServiceProvider,
+      RoutingTableServiceProvider,
+      RouteServiceProvider,
+      RoutingRuleServiceProvider,
+      RoutingGroupServiceProvider,
+      RouteGroupServiceProvider,
+      DHCPRuleServiceProvider,
+      DHCPGroupServiceProvider,
+      KeepalivedRuleServiceProvider,
+      KeepalivedGroupServiceProvider,
+      AIAssistantProvider,
+      OpenVPNPrefixServiceProvider,
       OpenVPNStatusHistoryServiceProvider,
       OpenVPNStatusSamplingServiceProvider,
-      PolicyReplicationServiceProvider,
+      CrowdSecBlockingStatisticsServiceProvider,
+      HAProxyRuleServiceProvider,
+      HAProxyGroupServiceProvider,
       PolicyRuleServiceProvider,
+      AuthServiceProvider,
+      CaServiceProvider,
+      CrtServiceProvider,
+      WireGuardServiceProvider,
+      WireGuardPrefixServiceProvider,
+      IPSecServiceProvider,
+      IPSecPrefixServiceProvider,
+      AuditLogServiceProvider,
+      AuditEventServiceProvider,
+      PolicyReplicationServiceProvider,
       ProfileApplicationServiceProvider,
       ReplicationProfileValidationServiceProvider,
       ReplicationProfileServiceProvider,
       ReplicationProfileSnapshotServiceProvider,
-      RepositoryServiceProvider,
-      RouteGroupServiceProvider,
-      RouteServiceProvider,
-      RouterServiceProvider,
-      RoutingGroupServiceProvider,
-      RoutingRuleServiceProvider,
-      RoutingTableServiceProvider,
-      SnapshotServiceProvider,
-      UpdateServiceProvider,
-      WebSocketServiceProvider,
-      WireGuardPrefixServiceProvider,
-      WireGuardServiceProvider,
     ];
   }
 

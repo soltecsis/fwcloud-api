@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events';
+import { Duplex } from 'node:stream';
+import * as fs from 'node:fs';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import sshTools from '../../../src/utils/ssh';
@@ -72,4 +74,53 @@ describe('SSH sudo password prompts', () => {
     stream.emit('close', 0);
     expect(await result).to.equal('*****\r\n* FILTER TABLE *\r\n');
   });
+});
+
+describe('SSH privileged file upload', () => {
+  const ssh2 = require('ssh2');
+
+  afterEach(() => sinon.restore());
+
+  for (const passwordRequired of [false, true]) {
+    it(`streams the file after sudo is ready (password required: ${passwordRequired})`, async () => {
+      const chunks: Buffer[] = [];
+      const stream = Object.assign(
+        new Duplex({
+          autoDestroy: false,
+          read() {},
+          write(chunk, _encoding, callback) {
+            chunks.push(Buffer.from(chunk));
+            callback();
+          },
+        }),
+        { stderr: new EventEmitter() },
+      );
+      const connection = Object.assign(new EventEmitter(), {
+        connect: () => connection.emit('ready'),
+        exec: (_command: string, callback: (error: null, value: object) => void) =>
+          callback(null, stream),
+        end: sinon.spy(),
+      });
+      sinon.stub(ssh2, 'Client').returns(connection);
+      const result = sshTools.uploadFileWithCommand(
+        { password: 'secret' },
+        __filename,
+        'cat > file',
+        true,
+      );
+      if (passwordRequired) stream.stderr.emit('data', Buffer.from('__FWCLOUD_SUDO_PASSWORD__'));
+      stream.stderr.emit('data', Buffer.from('__FWCLOUD_UPLOAD_READY__'));
+      await new Promise<void>((resolve) => stream.on('finish', resolve));
+      stream.once('end', () => stream.emit('close', 0));
+      stream.push('remote output');
+      stream.push(null);
+      await result;
+      const expected = fs.readFileSync(__filename);
+      expect(
+        Buffer.concat(chunks).equals(
+          passwordRequired ? Buffer.concat([Buffer.from('secret\n'), expected]) : expected,
+        ),
+      ).to.equal(true);
+    });
+  }
 });

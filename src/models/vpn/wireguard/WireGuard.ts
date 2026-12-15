@@ -51,11 +51,14 @@ import { Request } from 'express';
 import Query from '../../../database/Query';
 import fwcError from '../../../utils/error_table';
 import fs from 'fs';
+import { HttpException } from '../../../fonaments/exceptions/http/http-exception';
+import { isConfiguredCredential } from '../../../fwcloud-exporter/credentials/non-portable-credentials';
 
 const utilsModel = require('../../../utils/utils.js');
 const sodium = require('libsodium-wrappers');
 
 const tableName: string = 'wireguard';
+type WireGuardKeyPair = Pick<WireGuard, 'public_key' | 'private_key'>;
 
 @Entity(tableName)
 export class WireGuard extends Model {
@@ -159,7 +162,7 @@ export class WireGuard extends Model {
     return tableName;
   }
 
-  public static async generateKeyPair(): Promise<{ public_key: string; private_key: string }> {
+  public static async generateKeyPair(): Promise<WireGuardKeyPair> {
     // Ensure the library is initialized
     await sodium.ready;
 
@@ -173,11 +176,67 @@ export class WireGuard extends Model {
     };
   }
 
+  private static async encryptKeyPair(keys: WireGuardKeyPair): Promise<WireGuardKeyPair> {
+    return {
+      public_key: await utilsModel.encrypt(keys.public_key),
+      private_key: await utilsModel.encrypt(keys.private_key),
+    };
+  }
+
+  public static async generateEncryptedKeyPair(): Promise<WireGuardKeyPair> {
+    return this.encryptKeyPair(await this.generateKeyPair());
+  }
+
+  public static hasConfiguredKeyPair(keys: WireGuardKeyPair): boolean {
+    return isConfiguredCredential(keys.public_key) && isConfiguredCredential(keys.private_key);
+  }
+
+  /** The public key of a WireGuard private key, as `wg pubkey` derives it. */
+  public static async derivePublicKey(privateKey: string): Promise<string> {
+    await sodium.ready;
+
+    let secret: Uint8Array | null;
+    try {
+      secret = sodium.from_base64(privateKey, sodium.base64_variants.ORIGINAL);
+    } catch {
+      secret = null;
+    }
+    if (secret?.length !== sodium.crypto_scalarmult_SCALARBYTES) {
+      throw new HttpException('The WireGuard private key must be 32 bytes encoded in base64', 400);
+    }
+
+    return sodium.to_base64(sodium.crypto_scalarmult_base(secret), sodium.base64_variants.ORIGINAL);
+  }
+
+  /**
+   * Stores the keys of a configuration that has none, as after importing it from another console,
+   * encrypted with the key of this console, and marks its server to be installed again. Keys that
+   * are configured are never replaced, as peers know the configuration by them.
+   */
+  public static async setMissingKeys(
+    dbCon: Query,
+    wireGuardId: number,
+    keys: WireGuardKeyPair,
+  ): Promise<void> {
+    const repository = db.getSource().manager.getRepository(WireGuard);
+    const wireGuard: WireGuard = await repository.findOneByOrFail({ id: wireGuardId });
+    if (this.hasConfiguredKeyPair(wireGuard)) {
+      throw new HttpException(
+        'The WireGuard keys of this configuration are already configured',
+        400,
+      );
+    }
+
+    await repository.update(wireGuardId, await this.encryptKeyPair(keys));
+    // The server configuration holds the public keys of its clients.
+    await this.updateWireGuardStatus(dbCon, wireGuard.parentId ?? wireGuard.id, '|1');
+  }
+
   // Insert new WireGuard configuration register in the database.
   public static addCfg(req: Request): Promise<number> {
     return new Promise(async (resolve, reject) => {
       try {
-        const keys = await this.generateKeyPair();
+        const keys = await this.generateEncryptedKeyPair();
 
         const cfg = {
           firewall: req.body.firewall,
@@ -186,8 +245,7 @@ export class WireGuard extends Model {
           install_name: req.body.install_name,
           comment: req.body.comment || null,
           status: req.body.wireguard !== undefined ? 0 : 1, // Remove "install" flag for clients.
-          public_key: await utilsModel.encrypt(keys.public_key),
-          private_key: await utilsModel.encrypt(keys.private_key),
+          ...keys,
           wireguard: req.body.wireguard || null,
         };
 
@@ -429,43 +487,36 @@ export class WireGuard extends Model {
 
   public static getCfg(dbCon: Query, wireGuard: number): Promise<any> {
     return new Promise((resolve, reject) => {
-      let sql = `select * from ${tableName} where id=${wireGuard}`;
-      dbCon.query(sql, (error, wireguard_result) => {
+      const sql = `SELECT config.*, parent.public_key AS server_public_key
+                   FROM ${tableName} config
+                   LEFT JOIN ${tableName} parent ON parent.id = config.wireguard
+                   WHERE config.id = ?`;
+      dbCon.query(sql, [wireGuard], (error, configs) => {
         if (error) return reject(error);
+        if (!configs.length) return resolve(null);
 
-        const data = wireguard_result[0];
-        const type = data.wireguard === null ? 322 : 321;
+        const { server_public_key, ...data } = configs[0];
+        const isServer = data.wireguard === null;
 
-        if (data.wireguard !== null) {
-          sql = `select * from ${tableName} where id=${data.wireguard}`;
-          dbCon.query(sql, async (error, result) => {
+        dbCon.query(
+          'SELECT * FROM wireguard_opt WHERE wireguard = ?',
+          [wireGuard],
+          async (error, options) => {
             if (error) return reject(error);
-            const serverPublicKey = await utilsModel.decryptWireguardData(result[0]);
-            data.server_public_key = serverPublicKey.public_key;
-          });
-        }
 
-        sql = `select * from wireguard_opt where wireguard=${wireGuard}`;
-        dbCon.query(sql, async (error, result) => {
-          if (error) return reject(error);
-
-          data.options = result;
-          try {
-            const wireguard_data = (
-              await Promise.all(
-                wireguard_result.map((wireguard: WireGuard) =>
-                  utilsModel.decryptWireguardData(wireguard),
-                ),
-              )
-            )[0];
-
-            wireguard_data.type = type;
-
-            resolve(wireguard_data);
-          } catch (error) {
-            return reject(error);
-          }
-        });
+            try {
+              const config = await utilsModel.decryptWireguardData(data);
+              if (!isServer) {
+                config.server_public_key = server_public_key
+                  ? utilsModel.decrypt(server_public_key)
+                  : '';
+              }
+              resolve({ ...config, type: isServer ? 322 : 321, options });
+            } catch (error) {
+              reject(error);
+            }
+          },
+        );
       });
     });
   }
@@ -710,8 +761,19 @@ export class WireGuard extends Model {
     });
   }
 
-  public static dumpCfg(dbCon: Query, wireGuard: number) {
+  public static dumpCfg(
+    dbCon: Query,
+    wireGuard: number,
+    block?: { clientId: number; blocked: boolean },
+  ) {
     return new Promise((resolve, reject) => {
+      const readConfig = (sql: string, handler: (rows: any[]) => void | Promise<void>) =>
+        dbCon.query(sql, (error, rows) => {
+          if (error) return reject(error);
+          Promise.resolve()
+            .then(() => handler(rows))
+            .catch(reject);
+        });
       // First obtain the CN of the certificate.
       const sqlCN = `select CRT.cn, CRT.ca, CRT.type, FW.name as fw_name, CL.name as cl_name,
                 VPN.install_name as srv_config1, VPNSRV.install_name as srv_config2 from crt CRT
@@ -721,8 +783,16 @@ export class WireGuard extends Model {
                 LEFT JOIN cluster CL ON CL.id=FW.cluster
               WHERE VPN.id=${wireGuard}`;
 
-      dbCon.query(sqlCN, async (error, result) => {
-        if (error) return reject(error);
+      readConfig(sqlCN, (result) => {
+        if (!result.length) return reject(new Error('WireGuard configuration not found'));
+        const cn: string = result[0].cn;
+        // Keys can be missing, as after importing the configuration from another console, and a
+        // configuration with an empty key would bring the WireGuard interface down.
+        const requireKey = (key: string, owner: string): void => {
+          if (!isConfiguredCredential(key)) {
+            throw new HttpException(`The WireGuard keys of ${owner} are not configured`, 400);
+          }
+        };
 
         // Header description.
         let wg_cfg = '# FWCloud.net - Developed by SOLTECSIS (https://soltecsis.com)\n';
@@ -743,11 +813,11 @@ export class WireGuard extends Model {
                   LEFT JOIN firewall FW ON FW.id = WG.firewall
                   LEFT JOIN cluster CL ON CL.id=FW.cluster
                   WHERE WG.id=${wireGuard}`;
-        dbCon.query(sql, async (error, result) => {
-          if (error) return reject(error);
+        readConfig(sql, async (result) => {
           if (!result || result.length === 0)
             return reject(new Error('WireGuard configuration not found'));
           const wgRow = result[0];
+          requireKey(wgRow.private_key, `'${cn}'`);
 
           wg_cfg += `[Interface]\n`;
           wg_cfg += `PrivateKey = ${await utilsModel.decrypt(wgRow.private_key)}\n`;
@@ -758,8 +828,7 @@ export class WireGuard extends Model {
                         AND OPT.name IN ('Address', 'ListenPort', 'DNS', 'MTU', 'Table', 'PreUp', 'PostUp', 'PreDown', 'PostDown', 'SaveConfig', 'FwMark')
                         ORDER BY OPT.order`;
 
-          dbCon.query(sqlOpts, (optError, optResult) => {
-            if (optError) return reject(optError);
+          readConfig(sqlOpts, (optResult) => {
             const interfaceLines = optResult.map((opt: WireGuardOption) => {
               const commentLines = opt.comment ? opt.comment.replace(/\n/g, '\n# ') : '';
               const formattedComment = commentLines ? `#${commentLines}\n` : '';
@@ -768,8 +837,7 @@ export class WireGuard extends Model {
             wg_cfg += interfaceLines.length ? interfaceLines.join('\n') + '\n\n' : '\n';
 
             const sqlCheckIsClient = `SELECT wireguard FROM wireguard WHERE id=${wireGuard}`;
-            dbCon.query(sqlCheckIsClient, (error, result) => {
-              if (error) return reject(error);
+            readConfig(sqlCheckIsClient, (result) => {
               if (result.length === 0)
                 return reject(new Error('WireGuard configuration not found'));
               const isClient = result[0].wireguard !== null;
@@ -787,8 +855,7 @@ export class WireGuard extends Model {
                 WHERE PEER.wireguard=${wireGuard} AND OPT.name IN ('Address', 'PresharedKey', '<<disable>>', 'PersistentKeepalive')
                 ORDER BY OPT.name`;
 
-              dbCon.query(sqlPeers, async (peerError, peerResult) => {
-                if (peerError) return reject(peerError);
+              readConfig(sqlPeers, async (peerResult) => {
                 const peerGroups = peerResult.reduce((groups: any, peer: any) => {
                   if (!groups[peer.id]) {
                     groups[peer.id] = { ...peer, options: [] };
@@ -801,6 +868,10 @@ export class WireGuard extends Model {
                   });
                   return groups;
                 }, {});
+
+                if (block && !Object.prototype.hasOwnProperty.call(peerGroups, block.clientId)) {
+                  return reject(new Error('WireGuard client not found in the configuration'));
+                }
 
                 for (const peerId in peerGroups) {
                   const peer = peerGroups[peerId];
@@ -823,9 +894,10 @@ export class WireGuard extends Model {
                     });
                   }
 
-                  const disableOption = peer.options.find(
-                    (option: any) => option.option_name === '<<disable>>',
-                  );
+                  const blocked =
+                    block?.clientId === Number(peerId)
+                      ? block.blocked
+                      : peer.options.some((option: any) => option.option_name === '<<disable>>');
                   const addressOption = peer.options.find(
                     (option: any) => option.option_name === 'Address',
                   )?.option_value;
@@ -912,13 +984,18 @@ export class WireGuard extends Model {
                           resolve(result[0]);
                         });
                       });
+                      const serverPublicKey = (serverResult as { public_key: string }).public_key;
+                      if (!isDisabled) requireKey(serverPublicKey, `the server of '${cn}'`);
+                      const publicKey: string = await utilsModel.decrypt(serverPublicKey);
                       section = isDisabled
-                        ? `# CLIENT BLOCKED\n# [Peer]\n# PublicKey = ${await utilsModel.decrypt((serverResult as { public_key: string }).public_key)}\n`
-                        : `[Peer]\nPublicKey = ${await utilsModel.decrypt((serverResult as { public_key: string }).public_key)}\n`;
+                        ? `# CLIENT BLOCKED\n# [Peer]\n# PublicKey = ${publicKey}\n`
+                        : `[Peer]\nPublicKey = ${publicKey}\n`;
                     } else {
+                      if (!isDisabled) requireKey(peer.public_key, `'${peer.peer_cn}'`);
+                      const publicKey: string = await utilsModel.decrypt(peer.public_key);
                       section = isDisabled
-                        ? `# CLIENT BLOCKED\n# [Peer]\n# ${peer.peer_cn}\n# PublicKey = ${await utilsModel.decrypt(peer.public_key)}\n`
-                        : `[Peer]\n# ${peer.peer_cn}\nPublicKey = ${await utilsModel.decrypt(peer.public_key)}\n`;
+                        ? `# CLIENT BLOCKED\n# [Peer]\n# ${peer.peer_cn}\n# PublicKey = ${publicKey}\n`
+                        : `[Peer]\n# ${peer.peer_cn}\nPublicKey = ${publicKey}\n`;
                     }
                     for (const option of peer.options) {
                       section += await formatOption(option, isDisabled);
@@ -926,7 +1003,7 @@ export class WireGuard extends Model {
                     return section + '\n';
                   };
 
-                  wg_cfg += await formatPeerSection(peer, !!disableOption);
+                  wg_cfg += await formatPeerSection(peer, blocked);
                 }
                 resolve({ cfg: wg_cfg });
               });

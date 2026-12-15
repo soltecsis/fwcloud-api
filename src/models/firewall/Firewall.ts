@@ -1,5 +1,5 @@
 /*
-	Copyright 2025 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
+	Copyright 2026 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
 	https://soltecsis.com
 	info@soltecsis.com
 
@@ -56,12 +56,18 @@ const fwcError = require('../../utils/error_table');
 import { RoutingTable } from '../routing/routing-table/routing-table.model';
 import { RoutingGroup } from '../routing/routing-group/routing-group.model';
 import { RouteGroup } from '../routing/route-group/route-group.model';
-import { AvailablePolicyCompilers } from '../../compiler/policy/PolicyCompiler';
+import {
+  AvailablePolicyCompilers,
+  CrowdSecFirewallBouncerBackend,
+  getCrowdSecFirewallBouncerBackend,
+} from '../../compiler/policy/PolicyCompiler';
 import { IPObj } from '../ipobj/IPObj';
 import { IPObjGroup } from '../ipobj/IPObjGroup';
 import { Communication } from '../../communications/communication';
 import { SSHCommunication } from '../../communications/ssh.communication';
 import { AgentCommunication } from '../../communications/agent.communication';
+import { HttpException } from '../../fonaments/exceptions/http/http-exception';
+import { isConfiguredCredential } from '../../fwcloud-exporter/credentials/non-portable-credentials';
 import { Route } from '../routing/route/route.model';
 import { RoutingRule } from './../routing/routing-rule/routing-rule.model';
 import { HAProxyGroup } from '../system/haproxy/haproxy_g/haproxy_g.model';
@@ -291,6 +297,10 @@ export class Firewall extends Model {
   /**
    * Returns communication manager. If the firewall is configured to use SSH, custom optional credentials can be provided
    *
+   * Rejects with a 400 HttpException when the credentials it needs are not configured, as when the
+   * firewall comes from a FWCloud export: SSH needs a username and a password, and agents need an
+   * API key, which is empty for agents that have API keys disabled.
+   *
    * @param sshuser
    * @param sshpassword
    * @returns
@@ -299,6 +309,17 @@ export class Firewall extends Model {
     custom: { sshuser?: string; sshpassword?: string } = {},
   ): Promise<Communication<unknown>> {
     if (this.install_communication === FirewallInstallCommunication.SSH) {
+      const decryptStored = (value: string): string =>
+        isConfiguredCredential(value) ? utilsModel.decrypt(value) : '';
+      const username: string = custom.sshuser ?? decryptStored(this.install_user);
+      const password: string = custom.sshpassword ?? decryptStored(this.install_pass);
+      if (!username || !password) {
+        throw new HttpException(
+          `SSH credentials are required to connect to firewall '${this.name}'`,
+          400,
+        );
+      }
+
       return new SSHCommunication({
         host: (
           await db
@@ -307,10 +328,14 @@ export class Firewall extends Model {
             .findOneOrFail({ where: { id: this.install_ipobj } })
         ).address,
         port: this.install_port,
-        username: custom.sshuser ?? utilsModel.decrypt(this.install_user),
-        password: custom.sshpassword ?? utilsModel.decrypt(this.install_pass),
+        username,
+        password,
         options: this.options,
       });
+    }
+
+    if (this.install_apikey === null || this.install_apikey === undefined) {
+      throw new HttpException(`An API key is required to connect to firewall '${this.name}'`, 400);
     }
 
     return new AgentCommunication({
@@ -466,10 +491,13 @@ export class Firewall extends Model {
       // Excluded in the firewall table the fields: install_user, install_pass, install_protocol, install_apikey
       const sql = `SELECT 
         T.id, T.cluster, T.fwcloud, T.name, T.comment, T.created_at, T.updated_at, T.compiled_at, T.installed_at, T.by_user, T.status, 
-        T.save_user_pass, T.install_interface, T.install_ipobj, T.fwmaster, T.install_port, T.options, T.install_communication, T.plugins, 
+        T.save_user_pass, T.install_interface, T.install_ipobj, T.fwmaster, T.install_port, T.options, T.install_communication, T.plugins,
+        C.mode AS crowdsec_mode, C.local_remediation AS crowdsec_local_remediation,
+        C.central_lapi_enabled AS crowdsec_central_lapi_enabled,
         I.name as interface_name, O.name as ip_name, O.address as ip
         FROM ${tableName} T 
         INNER JOIN user__fwcloud U ON T.fwcloud=U.fwcloud AND U.user=${req.session.user_id}
+        LEFT JOIN crowdsec_installation C ON C.firewall=T.id
         LEFT JOIN interface I ON I.id=T.install_interface
         LEFT JOIN ipobj O ON O.id=T.install_ipobj AND O.interface=I.id
         WHERE T.fwcloud=${req.body.fwcloud}`;
@@ -1575,6 +1603,13 @@ export class Firewall extends Model {
     if (compilerNumber === 0x0000) return 'IPTables';
     if (compilerNumber === 0x1000) return 'NFTables';
     if (compilerNumber === 0x2000) return 'VyOS';
+  }
+
+  public static async getCrowdSecFirewallBouncerBackend(
+    fwcloud: number,
+    firewall: number,
+  ): Promise<CrowdSecFirewallBouncerBackend | null> {
+    return getCrowdSecFirewallBouncerBackend(await this.getFirewallCompiler(fwcloud, firewall));
   }
 
   public static async getPolicyCompilationMode(

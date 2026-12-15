@@ -13,10 +13,30 @@ import { Responsable } from '../fonaments/contracts/responsable';
 import { SnapshotNotCompatibleException } from '../snapshots/exceptions/snapshot-not-compatible.exception';
 import { Zip } from '../utils/zip';
 import { EventEmitter } from 'typeorm/platform/PlatformTools';
+import {
+  RemovedCredentials,
+  parseRemovedCredentials,
+  removeNonPortableCredentials,
+} from './credentials/non-portable-credentials';
+import {
+  CredentialMigrationReason,
+  CredentialMigrationWarning,
+  buildCredentialMigrationWarnings,
+} from './credentials/credential-migration-warnings';
+import { ExporterResultData } from './database-exporter/exporter-result';
+import { clearFwCloudSessionLock } from './clear-fwcloud-session-lock';
+
+export type FwCloudImportResult = {
+  fwCloud: FwCloud;
+  /** Imported resources whose credentials were removed or regenerated. */
+  migrationWarnings: CredentialMigrationWarning[];
+};
 
 export class FwCloudExport implements Responsable {
   static FWCLOUD_DATA_DIRECTORY = 'fwcloud';
   static SNAPSHOTS_DIRECTORY = 'snapshots';
+  /** Lists the configured credentials the export left out. Legacy exports do not have it. */
+  static OMITTED_CREDENTIALS_FILENAME = 'omitted-credentials.json';
 
   protected _id: string;
   protected _path: string;
@@ -74,9 +94,38 @@ export class FwCloudExport implements Responsable {
     FSHelper.mkdirSync(this._path);
 
     const snapshot: Snapshot = await Snapshot.create(this._path, this._fwCloud);
-    await FSHelper.copy(snapshot.path, path.join(this._path, FwCloudExport.FWCLOUD_DATA_DIRECTORY));
+    const exportedSnapshotPath: string = path.join(
+      this._path,
+      FwCloudExport.FWCLOUD_DATA_DIRECTORY,
+    );
+    await FSHelper.copy(snapshot.path, exportedSnapshotPath);
     await FSHelper.remove(path.dirname(snapshot.path));
+
+    const omitted: RemovedCredentials[] = FwCloudExport.sanitizeSnapshotCopy(exportedSnapshotPath);
+    fs.writeFileSync(
+      path.join(this._path, FwCloudExport.OMITTED_CREDENTIALS_FILENAME),
+      JSON.stringify({ omitted }, null, 2),
+    );
+
     await this.copyFwCloudSnapshots(this._fwCloud);
+  }
+
+  /**
+   * Clears the console's session lock and encrypted credentials from a snapshot copy.
+   * Returns the credentials that held a value.
+   */
+  protected static sanitizeSnapshotCopy(snapshotPath: string): RemovedCredentials[] {
+    const dataPath: string = path.join(snapshotPath, Snapshot.DATA_FILENAME);
+    if (!FSHelper.fileExistsSync(dataPath)) {
+      return [];
+    }
+
+    const data: ExporterResultData = JSON.parse(fs.readFileSync(dataPath).toString());
+    clearFwCloudSessionLock(data);
+    const removed: RemovedCredentials[] = removeNonPortableCredentials(data);
+    fs.writeFileSync(dataPath, JSON.stringify(data, null, 2));
+
+    return removed;
   }
 
   /**
@@ -89,7 +138,9 @@ export class FwCloudExport implements Responsable {
   /**
    * Imports a fwcloud
    */
-  public async import(eventEmitter: EventEmitter = new EventEmitter()): Promise<FwCloud> {
+  public async import(
+    eventEmitter: EventEmitter = new EventEmitter(),
+  ): Promise<FwCloudImportResult> {
     const importer: DatabaseImporter = new DatabaseImporter(eventEmitter);
 
     const snapshot: Snapshot = await Snapshot.load(
@@ -100,13 +151,49 @@ export class FwCloudExport implements Responsable {
       throw new SnapshotNotCompatibleException(snapshot);
     }
 
+    const omitted: RemovedCredentials[] = this.readOmittedCredentials();
     const fwCloud: FwCloud = await importer.import(snapshot);
 
     await FSHelper.copyDirectoryIfExists(
       path.join(this._path, FwCloudExport.SNAPSHOTS_DIRECTORY),
       fwCloud.getSnapshotDirectoryPath(),
     );
-    return fwCloud;
+
+    const exportedData: ExporterResultData = snapshot.data.getAll();
+    const importedId = (table: string, id: number): number =>
+      importer.mapper.getMappedId(table, 'id', id);
+    const removed = importer.removedCredentials;
+    const regenerated = importer.regeneratedWireGuardIds;
+    const unreported = new Set(regenerated);
+    for (const { table, id, credentials } of [...omitted, ...removed]) {
+      if (table === 'wireguard' && credentials.includes('wireguard_keys')) unreported.delete(id);
+    }
+    const missing: RemovedCredentials[] = Array.from(unreported, (id) => ({
+      table: 'wireguard',
+      id,
+      credentials: ['wireguard_keys'],
+    }));
+    const buildWarnings = (entries: RemovedCredentials[], reason: CredentialMigrationReason) =>
+      buildCredentialMigrationWarnings(entries, reason, exportedData, importedId, regenerated);
+
+    return {
+      fwCloud,
+      migrationWarnings: [
+        ...buildWarnings(omitted, 'omitted_from_export'),
+        ...buildWarnings(removed, 'incompatible_encryption_key'),
+        ...buildWarnings(missing, 'missing_from_export'),
+      ],
+    };
+  }
+
+  /** The credentials the export omitted. Legacy exports, which did not omit them, have none. */
+  protected readOmittedCredentials(): RemovedCredentials[] {
+    const filePath: string = path.join(this._path, FwCloudExport.OMITTED_CREDENTIALS_FILENAME);
+    if (!FSHelper.fileExistsSync(filePath)) {
+      return [];
+    }
+
+    return parseRemovedCredentials(JSON.parse(fs.readFileSync(filePath).toString())?.omitted);
   }
 
   public static async load(exportPath: string): Promise<FwCloudExport> {
@@ -162,6 +249,7 @@ export class FwCloudExport implements Responsable {
         );
 
         await FSHelper.copy(snapshotPath, destination);
+        FwCloudExport.sanitizeSnapshotCopy(destination);
       }
     }
   }

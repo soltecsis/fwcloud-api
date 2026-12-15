@@ -5,8 +5,7 @@
   "exclude": ["**/*.d.ts", "**/*.spec.ts", "**/*.spec.js", "tests/**", "node_modules/**"],
   "extension": [".ts", ".js"],
   "exclude-after-remap": false,
-  "reporter": ["text-summary", "lcovonly", "json-summary", "html"],
-  "reports-dir": "reports/coverage",
-  "temp-directory": "reports/.c8-tmp",
-  "check-coverage": false
+  "reporter": ["text-summary", "lcovonly"],
+  "reports-dir": "dist/coverage",
+  "temp-directory": "dist/.c8-tmp"
 }
