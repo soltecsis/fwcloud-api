@@ -320,6 +320,7 @@ export class ProfileApplicationService extends Service {
               parameterValues: request.parameters,
               profileCode: profile.code,
               profileVersion: profile.version,
+              previewFirewallOptions: settingsPlan?.settings.options,
               interfaceNameMapping: request.interfaceNameMapping,
               nodeRoleMapping: replication.nodeRoleMapping,
               vpnConfigIds: resourced.vpnConfigIds,

@@ -2,7 +2,7 @@ import db from '../../database/database-manager';
 import { Mark } from '../ipobj/Mark';
 import { placeObjectInTreeFolder } from './object-binding.resolver';
 import type { ProfileRuleMark } from './replication-profile-rule-mark-scripts';
-import { dbQuery, sqlPlaceholders } from './replication-sql.helpers';
+import { addToList, dbQuery, sqlPlaceholders } from './replication-sql.helpers';
 
 /** ipobj_type of the marks: the "Iptables Marks" folder of the objects tree holds them. */
 const MARK_OBJECT_TYPE = 30;
@@ -13,7 +13,7 @@ interface ResolvedMark {
   name: string;
   created: boolean;
   /** The rules that set it, as the warnings name them. */
-  users: string[];
+  users: { label: string; nodeId: number | null }[];
   /** Names the template gives the code besides the mark's own. */
   otherNames: Set<string>;
 }
@@ -34,15 +34,42 @@ export class ProfileMarkResolver {
     private readonly allowCreate: boolean,
   ) {}
 
-  /** Id of the destination's mark with the code of `mark`, for the rule named by `user`. */
-  async resolve(mark: ProfileRuleMark, user: string): Promise<number | null> {
+  /** Null plans a new mark in preview. Undefined signals failure and must stop the rule write. */
+  async resolve(
+    mark: ProfileRuleMark,
+    label: string,
+    errors: string[],
+    nodeId: number | null = null,
+  ): Promise<number | null | undefined> {
     let resolved = this.marks.get(mark.code);
     if (!resolved) {
-      resolved = await this.findOrCreate(mark);
+      try {
+        resolved = await this.findOrCreate(mark);
+        if (this.allowCreate && (!Number.isSafeInteger(resolved.id) || resolved.id <= 0)) {
+          errors.push(`${label}: no valid destination ID for mark ${mark.code}.`);
+          return undefined;
+        }
+        if (resolved.created && this.allowCreate) {
+          await placeObjectInTreeFolder(
+            this.fwCloudId,
+            resolved.id,
+            MARK_OBJECT_TYPE,
+            mark.name,
+            this.treeFolderIds,
+          );
+        }
+      } catch {
+        errors.push(
+          resolved?.created
+            ? `${label}: mark ${mark.code} was created but could not be added to the objects tree.`
+            : `${label}: could not resolve mark ${mark.code} in the destination FWCloud.`,
+        );
+        return undefined;
+      }
       this.marks.set(mark.code, resolved);
     }
 
-    resolved.users.push(user);
+    resolved.users.push({ label, nodeId });
     if (mark.name !== resolved.name) {
       resolved.otherNames.add(mark.name);
     }
@@ -65,9 +92,8 @@ export class ProfileMarkResolver {
     };
   }
 
-  /** Creates the mark as the mark API does: its row, then its node in the objects tree. */
   private async create(mark: ProfileRuleMark): Promise<number> {
-    const id = Number(
+    return Number(
       await Mark.createMark({
         dbCon: db.getQuery(),
         body: {
@@ -78,15 +104,37 @@ export class ProfileMarkResolver {
         },
       }),
     );
-    await placeObjectInTreeFolder(
-      this.fwCloudId,
-      id,
-      MARK_OBJECT_TYPE,
-      mark.name,
-      this.treeFolderIds,
-    );
+  }
 
-    return id;
+  /** A node-specific routing rule covers only traffic marked on that node. */
+  private async routedNodes(firewallId: number): Promise<Map<number, (number | null)[]>> {
+    const ids = Array.from(this.marks.values(), (mark) => mark.id).filter((id) => id !== null);
+    const routed = new Map<number, (number | null)[]>();
+    if (!ids.length) return routed;
+
+    const rows = await dbQuery<{ mark: number; fw_apply_to: number | null }>(
+      `SELECT DISTINCT RM.mark, R.fw_apply_to FROM routing_r__mark RM
+       INNER JOIN routing_r R ON R.id = RM.rule
+       INNER JOIN routing_table T ON T.id = R.routing_table
+       WHERE T.firewall = ? AND R.active = 1 AND RM.mark IN (${sqlPlaceholders(ids.length)})`,
+      [firewallId, ...ids],
+    );
+    for (const row of rows) {
+      addToList(routed, row.mark, row.fw_apply_to);
+    }
+
+    // A separate active route on every member also covers an unrestricted policy rule.
+    const scoped = [...routed.values()].filter((nodes) => !nodes.includes(null));
+    if (scoped.length) {
+      const members = await dbQuery<{ id: number }>(
+        'SELECT id FROM firewall WHERE id = ? OR cluster = (SELECT cluster FROM firewall WHERE id = ?)',
+        [firewallId, firewallId],
+      );
+      for (const nodes of scoped) {
+        if (members.length && members.every(({ id }) => nodes.includes(id))) nodes.push(null);
+      }
+    }
+    return routed;
   }
 
   /**
@@ -94,24 +142,11 @@ export class ProfileMarkResolver {
    * template names the destination's marks do not have, and the marks no routing rule of the
    * destination firewall uses, since marking traffic alone does not route it.
    */
-  async report(firewallId: number, warnings: string[]): Promise<void> {
-    const ids = Array.from(this.marks.values(), (mark) => mark.id).filter((id) => id !== null);
-    const routed = new Set<number>();
-
-    if (ids.length > 0) {
-      const rows = await dbQuery<{ mark: number }>(
-        `SELECT DISTINCT RM.mark FROM routing_r__mark RM
-         INNER JOIN routing_r R ON R.id = RM.rule
-         INNER JOIN routing_table T ON T.id = R.routing_table
-         WHERE T.firewall = ? AND RM.mark IN (${sqlPlaceholders(ids.length)})`,
-        [firewallId, ...ids],
-      );
-      rows.forEach((row) => routed.add(Number(row.mark)));
-    }
-
+  async report(firewallId: number, warnings: string[], errors: string[]): Promise<void> {
+    const routed = await this.routedNodes(firewallId).catch(() => null);
     for (const [code, mark] of this.marks) {
       const label = `Mark ${code} ("${mark.name}")`;
-      const users = mark.users.join(', ');
+      const users = mark.users.map((user) => user.label).join(', ');
 
       if (mark.created) {
         warnings.push(
@@ -123,10 +158,20 @@ export class ProfileMarkResolver {
           `${label}: the template names it "${name}"; the destination FWCloud's mark with that code is used for ${users}.`,
         );
       }
-      if (mark.id === null || !routed.has(mark.id)) {
+      const nodes = routed?.get(mark.id);
+      if (!routed) {
+        errors.push(`${label} for ${users}: could not check the destination's routing rules.`);
+      } else if (!nodes) {
         warnings.push(
           `${label}, set by ${users}: no routing rule of the destination firewall uses it, so the traffic it marks is not routed by its mark there.`,
         );
+      } else if (!nodes.includes(null)) {
+        const missing = mark.users.filter(({ nodeId }) => !nodes.includes(nodeId));
+        if (missing.length) {
+          warnings.push(
+            `${label}, set by ${missing.map((user) => user.label).join(', ')}: active routing rules for this mark do not cover all applicable cluster nodes.`,
+          );
+        }
       }
     }
   }

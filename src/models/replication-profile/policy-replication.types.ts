@@ -1034,7 +1034,7 @@ export interface PolicyReplicationConflict {
   targetRuleId?: number;
 }
 
-export interface PolicyReplicationRulePreview {
+export interface PolicyReplicationRulePreview extends ProfileRuleMarkScripts {
   sourceRuleId: number;
   /** Null until the rule is actually created (dry_run or not applied). */
   targetRuleId: number | null;
