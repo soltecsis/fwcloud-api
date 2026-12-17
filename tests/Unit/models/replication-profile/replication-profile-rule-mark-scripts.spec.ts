@@ -10,7 +10,13 @@ import {
 } from '../../../../src/models/replication-profile/replication-profile-rule-mark-scripts';
 import { validateReplicationProfilePayload } from '../../../../src/models/replication-profile/replication-profile-validation.service';
 
-const STRUCTURE_FIELDS = ['provision', 'policyStructure', 'policy_structure'];
+const STRUCTURE_FIELDS = [
+  'provision',
+  'policyStructure',
+  'policy_structure',
+  'templateStructure',
+  'template_structure',
+];
 const MARK = { code: 100, name: 'secondary-wan', comment: 'Policy routing through WAN 2' };
 const BEFORE = 'logger -t fwcloud "loading rule"\n\tipset -exist create blocked hash:ip';
 const AFTER = '# después de la regla\necho done';
@@ -102,6 +108,74 @@ describe(describeName('Replication profile rule marks and scripts Unit Tests'), 
         expect(errorFields({ run_after: script })).to.deep.eq(['run_after']);
       }
       expect(errorFields({ run_before: 'x'.repeat(65535), run_after: 'ü\r\n\f\v' })).to.deep.eq([]);
+    });
+
+    it('checks the UTF-8 byte limit independently for both TEXT columns', () => {
+      const limit = 'ü'.repeat(32767) + 'x';
+      expect(errorFields({ run_before: limit, run_after: limit })).to.deep.eq([]);
+      expect(errorFields({ run_before: limit + 'x', run_after: limit + 'x' })).to.deep.eq([
+        'run_before',
+        'run_after',
+      ]);
+    });
+
+    it('rejects credential literals and sensitive local paths without returning their contents', () => {
+      for (const script of [
+        'export API_TOKEN="private-value"',
+        'client --password private-value',
+        'curl -H "Authorization: Bearer private-value" https://example.test',
+        'curl https://admin:private-value@example.test',
+        '-----BEGIN OPENSSH PRIVATE KEY-----',
+        'cat /etc/shadow',
+        'source ../private-value',
+        'ssh -i ~/.ssh/id_rsa host',
+        'curl "https://dyndns.example.test/update?domains=fw&token=private-value"',
+        'curl -H "X-Api-Key: private-value" https://example.test',
+        `curl -d '{"token": "private-value"}' https://example.test`,
+        'curl --header "X-Api-Key: private-value" https://example.test',
+        'wget --header="X-Api-Key: private-value" https://example.test',
+        'client --verbose --password private-value',
+        'apiKey=private-value',
+        'export DB_PASSWORDS=private-value',
+        'TOKEN=${DDNS_TOKEN:-private-value}',
+        "PASSWORD=$'private-value'",
+      ]) {
+        const errors = getProfileRuleMarkScriptErrors({ run_before: script, run_after: script });
+        expect(
+          errors.map(({ field }) => field),
+          script,
+        ).to.deep.eq(['run_before', 'run_after']);
+        expect(JSON.stringify(errors)).not.to.include('private-value');
+      }
+      expect(errorFields({ run_before: 'API_TOKEN="$RUNTIME_TOKEN" client' })).to.deep.eq([]);
+    });
+
+    it('names the setting that holds a credential, never its value', () => {
+      expect(
+        getProfileRuleMarkScriptErrors({ run_after: 'export API_TOKEN="private-value"' }),
+      ).to.deep.eq([
+        {
+          field: 'run_after',
+          message:
+            'run_after sets API_TOKEN to a literal value, but credentials cannot be stored in a template.',
+        },
+      ]);
+    });
+
+    it('accepts secrets kept on the firewall and names that only contain a secret word', () => {
+      for (const script of [
+        'TOKEN=${RUNTIME_TOKEN} client',
+        'TOKEN=$(cat /etc/fwcloud/ddns.token)',
+        'rsync --password-file=/etc/rsync.pass /var/log/ backup::logs',
+        'TOKEN_FILE=/etc/fwcloud/ddns.token client',
+        'BOOTPROTO=static HOTPLUG=no ROOTPATH=/srv',
+        'iptables -A INPUT -m hashlimit --hashlimit-name tokens -j ACCEPT',
+        // A colon after a plain word is prose, not a setting.
+        '# Rotate the API token: see the wiki',
+        'logger -t fwcloud "OTP: enabled"',
+      ]) {
+        expect(errorFields({ run_before: script }), script).to.deep.eq([]);
+      }
     });
   });
 
@@ -215,6 +289,64 @@ describe(describeName('Replication profile rule marks and scripts Unit Tests'), 
       expect(errors.map((error) => error.path)).to.deep.eq([
         'model.policyStructure.rules[0].run_before',
       ]);
+    });
+
+    it('rejects divergent editor settings before an edit can discard an association', () => {
+      const rule = { chain: 'forward', mark: MARK, run_before: BEFORE, run_after: AFTER };
+      const validate = (edited: object) =>
+        validateReplicationProfilePayload({
+          targetKind: 'firewall',
+          model: { provision: { rules: [rule] }, policyStructure: { rules: [edited] } },
+        });
+      expect(
+        validate({ ...rule, mark: { name: MARK.name, code: MARK.code, comment: MARK.comment } }),
+      ).to.deep.eq([]);
+      expect(
+        validate({ ...rule, mark: null, run_before: AFTER, run_after: undefined }).map(
+          ({ path }) => path,
+        ),
+      ).to.deep.eq([
+        'model.policyStructure.rules[0].mark',
+        'model.policyStructure.rules[0].run_before',
+        'model.policyStructure.rules[0].run_after',
+      ]);
+    });
+
+    it('does not silently skip a marked or scripted rule with an unsupported chain or IP family', () => {
+      const errors = validateReplicationProfilePayload({
+        targetKind: 'firewall',
+        model: {
+          policyStructure: {
+            rules: [
+              { chain: 'mangle', mark: MARK },
+              { ipVersion: 5, run_after: AFTER },
+            ],
+          },
+        },
+      });
+      expect(errors.map(({ path }) => path)).to.deep.eq([
+        'model.policyStructure.rules[0].chain',
+        'model.policyStructure.rules[1].ipVersion',
+      ]);
+    });
+
+    it('keeps reading structure-only templates as before when their rules have no mark or script', () => {
+      for (const policyStructure of [
+        { rules: null },
+        { rules: [null, { chain: 'mangle' }, { ipVersion: 5 }] },
+        // Application reads an empty chain as the forward chain, so nothing is skipped.
+        {
+          rules: [
+            { chain: '', mark: MARK },
+            { chain: null, run_before: BEFORE },
+          ],
+        },
+      ]) {
+        expect(
+          validateReplicationProfilePayload({ targetKind: 'firewall', model: { policyStructure } }),
+          JSON.stringify(policyStructure),
+        ).to.deep.eq([]);
+      }
     });
 
     for (const mode of ['replace_defaults', 'merge', 'dry_run'] as const) {

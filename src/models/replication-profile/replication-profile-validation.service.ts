@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { HttpException } from '../../fonaments/exceptions/http/http-exception';
 import { ErrorPayload } from '../../fonaments/http/response-builder';
 import { Service } from '../../fonaments/services/service';
@@ -57,7 +58,10 @@ import { getPolicyRuleValidityErrors } from '../policy/policy-rule-validity';
 import { profileHAProxyErrors } from './replication-profile-haproxy';
 import { profileKeepalivedErrors } from './replication-profile-keepalived';
 import { getProfileCatchAllRuleErrors } from './replication-profile-catch-all';
-import { getProfileRuleMarkScriptErrors } from './replication-profile-rule-mark-scripts';
+import {
+  getProfileRuleMarkScriptErrors,
+  PROFILE_RULE_MARK_SCRIPT_FIELDS,
+} from './replication-profile-rule-mark-scripts';
 
 const Joi = require('joi');
 const sharedSchema = require('../../middleware/joi_schemas/shared');
@@ -276,6 +280,7 @@ class ReplicationProfileDefinitionValidator {
     this.validateRuleMarksAndScripts(model, errors);
     this.validateStructureRuleSettings(model, errors);
     this.validateCatchAllRules(model, errors);
+    if (!errors.length) this.validateRuleMarkScriptCopies(model, errors);
     if (model.vpnTemplate !== undefined) {
       for (const issue of validateProfileVpnTemplate(model.vpnTemplate)) {
         this.addError(
@@ -1225,9 +1230,19 @@ class ReplicationProfileDefinitionValidator {
 
     source.value.rules.forEach((value, index) => {
       const rule = asReplicationProfileRecord(value);
-      if (rule) {
-        this.validateRuleSettings(rule, `model.${source.field}.rules[${index}]`, errors);
+      if (!rule) {
+        return;
       }
+
+      const rulePath = `model.${source.field}.rules[${index}]`;
+      // Application skips a rule with an unsupported chain or IP family, so its mark and scripts
+      // must not be lost unnoticed. A missing or empty chain is the forward chain there. Stored
+      // templates are checked again when read, and the rules of older ones were never checked.
+      if (PROFILE_RULE_MARK_SCRIPT_FIELDS.some((field) => rule[field])) {
+        const chain = asReplicationProfileNonEmptyString(rule.chain) ?? undefined;
+        this.validateRuleChain({ ...rule, chain }, rulePath, errors);
+      }
+      this.validateRuleSettings(rule, rulePath, errors);
     });
   }
 
@@ -1323,6 +1338,41 @@ class ReplicationProfileDefinitionValidator {
         );
       }
     });
+  }
+
+  /** Application reads the provisioning block while the editor can rebuild it from its copy. */
+  private validateRuleMarkScriptCopies(
+    model: ValidationRecord,
+    errors: ReplicationProfileValidationError[],
+  ): void {
+    const source = getProfileProvisioningSource(model);
+    if (!source) return;
+    for (const field of POLICY_STRUCTURE_FIELDS) {
+      const copy = asReplicationProfileRecord(model[field]);
+      if (!copy || field === source.field) continue;
+      for (const collection of ['rules', 'catchAllRules']) {
+        const editor = copy[collection];
+        if (!Array.isArray(editor)) continue;
+        const applied = Array.isArray(source.value[collection]) ? source.value[collection] : [];
+        // Only a catch-all distinguishes omission (keep the target value) from removal.
+        const value = (row: ValidationRecord | null, key: string) =>
+          collection === 'rules' ? row?.[key] || null : row?.[key];
+        for (let index = 0; index < Math.max(editor.length, applied.length); index++) {
+          const rule = asReplicationProfileRecord(editor[index]);
+          const original = asReplicationProfileRecord(applied[index]);
+          for (const key of PROFILE_RULE_MARK_SCRIPT_FIELDS) {
+            if (!isDeepStrictEqual(value(original, key), value(rule, key))) {
+              this.addError(
+                errors,
+                key === 'mark' ? 'invalid_rule_mark' : 'invalid_rule_script',
+                `The editor and model.${source.field} disagree on ${key} for ${collection}[${index}].`,
+                `model.${field}.${collection}[${index}].${key}`,
+              );
+            }
+          }
+        }
+      }
+    }
   }
 
   /** Every policy or Keepalived rule object: provision, then the editor's structure. */

@@ -1,4 +1,6 @@
 import type { Mark } from '../ipobj/Mark';
+import type { PolicyRule } from '../policy/PolicyRule';
+import { profileScriptPortabilityError } from './replication-profile-secret.guard';
 import {
   asReplicationProfileNonEmptyString,
   asReplicationProfileRecord,
@@ -24,9 +26,9 @@ export const PROFILE_RULE_SCRIPT_FIELDS = ['run_before', 'run_after'] as const;
 export interface ProfileRuleMarkScripts {
   mark?: ProfileRuleMark | null;
   /** policy_r.run_before: shell code placed before the rule in the firewall script. */
-  run_before?: string | null;
+  run_before?: PolicyRule['run_before'] | null;
   /** policy_r.run_after: shell code placed after the rule in the firewall script. */
-  run_after?: string | null;
+  run_after?: PolicyRule['run_after'] | null;
 }
 
 export const PROFILE_RULE_MARK_SCRIPT_FIELDS = ['mark', ...PROFILE_RULE_SCRIPT_FIELDS] as const;
@@ -100,11 +102,20 @@ export function getProfileRuleMarkScriptErrors(rule: object): ProfileRuleMarkScr
   }
 
   for (const field of PROFILE_RULE_SCRIPT_FIELDS) {
-    if (values[field] !== undefined && sharedSchema.script_code.validate(values[field]).error) {
+    const script = values[field];
+    if (script == null || script === '') continue;
+    if (sharedSchema.script_code.validate(script, sharedSchema.joiValidationOptions).error) {
       errors.push({
         field,
         message: `${field} must be null or a script FWCloud accepts: at most 65535 printable ASCII or Latin-1 characters, tabs and line breaks.`,
       });
+    } else if (typeof script === 'string') {
+      // The rule API limits characters, but policy_r stores UTF-8 TEXT, measured in bytes.
+      const reason =
+        Buffer.byteLength(script, 'utf8') > 65535
+          ? 'exceeds the native TEXT storage limit of 65535 bytes.'
+          : profileScriptPortabilityError(script);
+      if (reason) errors.push({ field, message: `${field} ${reason}` });
     }
   }
 
