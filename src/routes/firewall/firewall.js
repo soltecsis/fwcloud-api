@@ -303,6 +303,8 @@ router.post('/', async (req, res) => {
 		// Create the directory used for store firewall data.
 		await utilsModel.createFirewallDataDir(req.body.fwcloud, newFirewallId);
 
+		// Attributes the creation audit log to the new firewall.
+		res.locals.__auditLogFirewallId = newFirewallId;
 		res.status(200).json({ "insertId": newFirewallId, "loData": loData });
 	} catch (error) {
 		logger().error('Error creating firewall: ' + JSON.stringify(error));

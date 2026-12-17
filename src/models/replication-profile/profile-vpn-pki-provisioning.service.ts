@@ -26,7 +26,6 @@ import { CaPrefix } from '../vpn/pki/CaPrefix';
 import { Tree } from '../tree/Tree';
 import { ProfileVpnRollback } from './profile-vpn-rollback';
 import { queryRows } from './replication-sql.helpers';
-import config from '../../config/config';
 const utilsModel = require('../../utils/utils');
 
 /** Template-only shapes; mirrors the UI's ProfileCertificateAuthority/ProfileCertificate. */
@@ -213,7 +212,7 @@ async function createOneCa(
     await Ca.deleteCA({ dbCon, body: { fwcloud: fwCloudId, ca: req.caId } });
     const cleanup = await Promise.allSettled([
       Tree.deleteObjFromTree(fwCloudId, req.caId, 300),
-      utilsModel.deleteFolder(`${config.get('pki').data_dir}/${fwCloudId}/${req.caId}`),
+      utilsModel.removeCaDataDir(fwCloudId, req.caId),
     ]);
     const failure = cleanup.find((result) => result.status === 'rejected');
     if (failure?.status === 'rejected') throw failure.reason;

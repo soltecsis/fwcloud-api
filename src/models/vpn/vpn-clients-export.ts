@@ -3,24 +3,52 @@ import { NotFoundException } from '../../fonaments/exceptions/not-found-exceptio
 
 export type VPNProtocol = 'openvpn' | 'wireguard' | 'ipsec';
 
+export interface VPNClient {
+  id: number;
+  cn: string;
+  addresses: string[];
+  twoFactorEnabled: boolean | null;
+  enabled: boolean;
+  createdAt: string;
+  modifiedAt: string;
+  lastAccessAt: string | null;
+}
+
+const csvColumnLabels = {
+  en: ['Enabled', 'Created', 'Modified', 'Last Access'],
+  es: ['Habilitado', 'Creado', 'Modificado', 'Último acceso'],
+};
+
 export function vpnClientsToCSV(
-  clients: Awaited<ReturnType<typeof exportVPNClients>>['clients'],
+  clients: VPNClient[],
+  language: keyof typeof csvColumnLabels = 'en',
 ): string {
   const escapeCell = (value: string): string => {
     // Keep user-defined names from being interpreted as spreadsheet formulas.
     const text = /^[\s]*[=+@-]/.test(value) ? `'${value}` : value;
-    return `"${text.replace(/"/g, '""')}"`;
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
   };
+  const formatFlag = (value: boolean | null): string => {
+    if (value === null) return '';
+    return value ? 'Yes' : 'No';
+  };
+  const formatDate = (value: string | null): string =>
+    value?.replace('T', ' ').replace(/\.\d{3}Z$/, '') ?? '';
   const rows = [
-    ['Cliente', 'IP asociada', 'Grupos'],
+    ['ID', 'CN', 'IP', '2FA', ...csvColumnLabels[language]],
     ...clients.map((client) => [
-      client.name,
+      String(client.id),
+      client.cn,
       client.addresses.join(', '),
-      client.ipobjgroups.map((group) => group.name).join(', '),
+      formatFlag(client.twoFactorEnabled),
+      formatFlag(client.enabled),
+      formatDate(client.createdAt),
+      formatDate(client.modifiedAt),
+      formatDate(client.lastAccessAt),
     ]),
   ];
   // UTF-8 BOM preserves accented names when opening the file in Excel.
-  return '\uFEFF' + rows.map((row) => row.map(escapeCell).join(';')).join('\r\n') + '\r\n';
+  return '\uFEFF' + rows.map((row) => row.map(escapeCell).join(',')).join('\r\n') + '\r\n';
 }
 
 const addressOptions: Record<VPNProtocol, string> = {
@@ -51,72 +79,75 @@ export async function exportVPNClients(
   );
   if (!servers.length) throw new NotFoundException();
 
+  const isOpenVPN = protocol === 'openvpn';
+  const disableOption = isOpenVPN ? 'disable' : '<<disable>>';
+  const historyJoin = isOpenVPN
+    ? `LEFT JOIN (
+         SELECT CAST(name AS BINARY) AS clientName,
+                MAX(NULLIF(connected_at_timestamp, 0)) AS lastAccess
+         FROM openvpn_status_history
+         WHERE openvpn_server_id = ?
+         GROUP BY clientName
+       ) HISTORY ON HISTORY.clientName = CAST(CRT.cn AS BINARY)`
+    : '';
+  const historyParameters = isOpenVPN ? [serverId] : [];
+
   const rows: {
     id: number;
-    name: string;
+    cn: string;
     address: string | null;
-    group_id: number | null;
-    group_name: string | null;
+    twoFactorEnabled: number | null;
+    enabled: number | string;
+    createdAt: Date;
+    modifiedAt: Date;
+    lastAccess: number | string | null;
   }[] = await source.query(
-    `SELECT VPN.id, COALESCE(CRT.cn, VPN.install_name) AS name,
+    `SELECT VPN.id, CRT.cn,
             COALESCE(IP.address, NULLIF(OPT.arg, '')) AS address,
-            G.id AS group_id, G.name AS group_name
+            ${isOpenVPN ? 'VPN.tfa_enabled' : 'NULL'} AS twoFactorEnabled,
+            NOT EXISTS (
+              SELECT 1 FROM ${protocol}_opt BLOCK_OPT
+              WHERE BLOCK_OPT.${protocol} = VPN.id AND BLOCK_OPT.name = ?
+            ) AS enabled,
+            VPN.created_at AS createdAt, VPN.updated_at AS modifiedAt,
+            ${isOpenVPN ? 'HISTORY.lastAccess' : 'NULL'} AS lastAccess
      FROM ${protocol} VPN
-     LEFT JOIN crt CRT ON CRT.id = VPN.crt
+     INNER JOIN crt CRT ON CRT.id = VPN.crt AND CRT.type = 1
      LEFT JOIN ${protocol}_opt OPT ON OPT.${protocol} = VPN.id AND OPT.name = ?
      LEFT JOIN ipobj IP ON IP.id = OPT.ipobj AND IP.fwcloud = ?
-     LEFT JOIN ${protocol}__ipobj_g VG ON VG.${protocol} = VPN.id
-     LEFT JOIN ipobj__ipobjg IG ON IG.ipobj = IP.id
-     LEFT JOIN ipobj_g G ON (G.id = VG.ipobj_g OR G.id = IG.ipobj_g) AND G.fwcloud = ?
+     ${historyJoin}
      WHERE VPN.${protocol} = ? AND VPN.firewall = ?
-     ORDER BY VPN.id, OPT.id, G.id`,
-    [addressOptions[protocol], fwcloud, fwcloud, serverId, firewall],
-  );
-  const prefixes: { prefix: string; id: number; name: string }[] = await source.query(
-    `SELECT P.name AS prefix, G.id, G.name
-     FROM ${protocol}_prefix P
-     INNER JOIN ${protocol}_prefix__ipobj_g PG ON PG.prefix = P.id
-     INNER JOIN ipobj_g G ON G.id = PG.ipobj_g AND G.fwcloud = ?
-     WHERE P.${protocol} = ? ORDER BY P.id, G.id`,
-    [fwcloud, serverId],
+     ORDER BY VPN.id, OPT.id`,
+    [disableOption, addressOptions[protocol], fwcloud, ...historyParameters, serverId, firewall],
   );
 
-  const clients = new Map<
-    number,
-    { id: number; name: string; addresses: string[]; ipobjgroups: { id: number; name: string }[] }
-  >();
+  // Prefixes only change how the tree displays clients, not their server or certificate.
+  const clients = new Map<number, VPNClient>();
   for (const row of rows) {
-    if (!clients.has(row.id)) {
-      clients.set(row.id, { id: row.id, name: row.name, addresses: [], ipobjgroups: [] });
+    let client = clients.get(row.id);
+    if (!client) {
+      client = {
+        id: row.id,
+        cn: row.cn,
+        addresses: [],
+        twoFactorEnabled: row.twoFactorEnabled === null ? null : row.twoFactorEnabled === 1,
+        enabled: Number(row.enabled) === 1,
+        createdAt: row.createdAt.toISOString(),
+        modifiedAt: row.modifiedAt.toISOString(),
+        lastAccessAt:
+          row.lastAccess === null ? null : new Date(Number(row.lastAccess) * 1000).toISOString(),
+      };
+      clients.set(row.id, client);
     }
-    const client = clients.get(row.id);
+    const value = row.address?.trim();
+    if (!value) continue;
     // Raw options can contain several addresses (WireGuard) or an address and mask (OpenVPN).
-    const addresses = row.address
-      ? protocol === 'openvpn'
-        ? [row.address.trim().split(/\s+/)[0]]
-        : row.address
-            .split(',')
-            .map((address) => address.trim())
-            .filter(Boolean)
-      : [];
-    for (const address of addresses) {
+    const addresses = protocol === 'openvpn' ? [value.split(/\s+/)[0]] : value.split(',');
+    for (const raw of addresses) {
+      const address = raw.trim();
+      if (!address) continue;
       if (!client.addresses.includes(address)) client.addresses.push(address);
     }
-    if (row.group_id && !client.ipobjgroups.some((group) => group.id === row.group_id)) {
-      client.ipobjgroups.push({ id: row.group_id, name: row.group_name });
-    }
-  }
-  for (const client of clients.values()) {
-    for (const prefix of prefixes) {
-      // Match the same case-insensitive expressions used by the VPN prefix models.
-      if (
-        new RegExp('^' + prefix.prefix, 'i').test(client.name) &&
-        !client.ipobjgroups.some((group) => group.id === prefix.id)
-      ) {
-        client.ipobjgroups.push({ id: prefix.id, name: prefix.name });
-      }
-    }
-    client.ipobjgroups.sort((a, b) => a.id - b.id);
   }
   return { protocol, server: servers[0], clients: [...clients.values()] };
 }

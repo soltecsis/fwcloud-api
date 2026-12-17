@@ -1,5 +1,5 @@
 /*!
-    Copyright 2019 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
+    Copyright 2026 SOLTECSIS SOLUCIONES TECNOLOGICAS, SLU
     https://soltecsis.com
     info@soltecsis.com
 
@@ -66,6 +66,9 @@ import { AIassistantController } from '../controllers/ai-assistant/ai-assistant.
 import { AuditLogController } from '../controllers/audit/audit-log.controller';
 import { AuditLogArchiveConfigController } from '../controllers/audit/audit-log-archive-config.controller';
 import { AuditLogArchiveController } from '../controllers/audit/audit-log-archive.controller';
+import { CrowdSecController } from '../controllers/system/crowdsec/crowdsec.controller';
+import { CrowdSecClusterController } from '../controllers/system/crowdsec/crowdsec-cluster.controller';
+import { PolicyScriptRetentionConfigController } from '../controllers/firewalls/policy-script-retention-config.controller';
 import { ReplicationProfileController } from '../controllers/replication-profile/replication-profile.controller';
 
 import { consultationOperation, sessionOperation } from '../authorization/operation-policy';
@@ -75,6 +78,14 @@ export class Routes extends RouteCollection {
     router.gates([isLoggedIn], (router) => {
       //Admin routes
       router.gates([isAdmin], (router) => {
+        router.prefix('/policy-script-retention/config', (router: RouterParser) => {
+          router
+            .get('/', PolicyScriptRetentionConfigController, 'show')
+            .name('policyScriptRetention.config.show');
+          router
+            .put('/', PolicyScriptRetentionConfigController, 'update')
+            .name('policyScriptRetention.config.update');
+        });
         router.prefix('/backups', (router: RouterParser) => {
           //Backups
           router.get('/', BackupController, 'index').name('backups.index');
@@ -146,11 +157,19 @@ export class Routes extends RouteCollection {
 
       //VPN routes
       router.prefix('/vpn', (router: RouterParser) => {
+        router.put('/client/block', VPNClientsController, 'setBlocked').name('vpn.client.block');
+
         router.prefix('/wireguard', (router: RouterParser) => {
           router.post('/', WireGuardController, 'store').name('vpn.wireguard.store');
           router.put('/', WireGuardController, 'update').name('vpn.wireguard.update');
           router.put('/get', WireGuardController, 'get').name('vpn.wireguard.get');
           router.put('/file/get', WireGuardController, 'getFile').name('vpn.wireguard.file.get');
+          router
+            .put('/keys/restore', WireGuardController, 'restoreKeys')
+            .name('vpn.wireguard.keys.restore');
+          router
+            .put('/keys/regenerate', WireGuardController, 'regenerateKeys')
+            .name('vpn.wireguard.keys.regenerate');
           router.put('/ipobj/get', WireGuardController, 'getIpObj').name('vpn.wireguard.ipobj.get');
           router.put('/ip/get', WireGuardController, 'getIp').name('vpn.wireguard.ip.get');
           router.put('/info/get', WireGuardController, 'getInfo').name('vpn.wireguard.info.get');
@@ -317,9 +336,14 @@ export class Routes extends RouteCollection {
               });
             });
           });
-          router
-            .post('/clusters/:cluster/policy/install', ClusterController, 'installClusterPolicy')
-            .name('fwclouds.clusters.policy.install');
+          router.prefix('/clusters/:cluster', (router: RouterParser) => {
+            router
+              .post('/policy/install', ClusterController, 'installClusterPolicy')
+              .name('fwclouds.clusters.policy.install');
+            router
+              .post('/policyScripts/cleanup', ClusterController, 'cleanupPolicyScripts')
+              .name('fwclouds.clusters.policyScripts.cleanup');
+          });
           router.prefix('/firewalls', (router: RouterParser) => {
             router
               .post('/communication/ping', FirewallController, 'pingCommunication')
@@ -333,6 +357,9 @@ export class Routes extends RouteCollection {
             router.prefix('/:firewall', (router: RouterParser) => {
               router.prefix('/policyScripts', (router: RouterParser) => {
                 router
+                  .post('/cleanup', FirewallController, 'cleanupPolicyScripts')
+                  .name('fwclouds.firewalls.policyScripts.cleanup');
+                router
                   .get('/history', FirewallController, 'getPolicyScriptHistory')
                   .name('fwclouds.firewalls.policyScripts.history');
                 router
@@ -344,6 +371,9 @@ export class Routes extends RouteCollection {
                 router
                   .post('/diff', FirewallController, 'comparePolicyScripts')
                   .name('fwclouds.firewalls.policyScripts.diff');
+                router
+                  .post('/current/diff', FirewallController, 'compareCurrentPolicyScript')
+                  .name('fwclouds.firewalls.policyScripts.current.diff');
               });
 
               router.prefix('/policyRules', (router: RouterParser) => {
@@ -359,6 +389,9 @@ export class Routes extends RouteCollection {
 
               router.prefix('/openvpns', (router: RouterParser) => {
                 router.prefix('/:openvpn', (router: RouterParser) => {
+                  router
+                    .get('/clients', VPNClientsController, 'index')
+                    .name('fwclouds.firewalls.openvpns.clients.index');
                   router
                     .get('/clients/download', VPNClientsController, 'download')
                     .name('fwclouds.firewalls.openvpns.clients.download');
@@ -385,6 +418,9 @@ export class Routes extends RouteCollection {
               router.prefix('/wireguards', (router: RouterParser) => {
                 router.prefix('/:wireguard', (router: RouterParser) => {
                   router
+                    .get('/clients', VPNClientsController, 'index')
+                    .name('fwclouds.firewalls.wireguards.clients.index');
+                  router
                     .get('/clients/download', VPNClientsController, 'download')
                     .name('fwclouds.firewalls.wireguards.clients.download');
                   router
@@ -401,6 +437,9 @@ export class Routes extends RouteCollection {
 
               router.prefix('/ipsecs', (router: RouterParser) => {
                 router.prefix('/:ipsec', (router: RouterParser) => {
+                  router
+                    .get('/clients', VPNClientsController, 'index')
+                    .name('fwclouds.firewalls.ipsecs.clients.index');
                   router
                     .get('/clients/download', VPNClientsController, 'download')
                     .name('fwclouds.firewalls.ipsecs.clients.download');
@@ -504,6 +543,161 @@ export class Routes extends RouteCollection {
               });
 
               router.prefix('/system', (router: RouterParser) => {
+                router.prefix('/crowdsec', (router: RouterParser) => {
+                  router
+                    .get('/status', CrowdSecController, 'status')
+                    .name('fwclouds.firewalls.system.crowdsec.status');
+                  router
+                    .get('/decisions', CrowdSecController, 'decisions')
+                    .name('fwclouds.firewalls.system.crowdsec.decisions.index');
+                  router
+                    .get('/alerts', CrowdSecController, 'alerts')
+                    .name('fwclouds.firewalls.system.crowdsec.alerts.index');
+                  router
+                    .get('/bouncers', CrowdSecController, 'bouncers')
+                    .name('fwclouds.firewalls.system.crowdsec.bouncers.index');
+                  router
+                    .get(
+                      '/blocking-statistics/sampling',
+                      CrowdSecController,
+                      'blockingStatisticsSampling',
+                    )
+                    .name('fwclouds.firewalls.system.crowdsec.blockingStatistics.sampling.show');
+                  router
+                    .put(
+                      '/blocking-statistics/sampling',
+                      CrowdSecController,
+                      'updateBlockingStatisticsSampling',
+                    )
+                    .name('fwclouds.firewalls.system.crowdsec.blockingStatistics.sampling.update');
+                  router
+                    .get(
+                      '/blocking-statistics/addresses/options',
+                      CrowdSecController,
+                      'blockingStatisticsAddressOptions',
+                    )
+                    .name(
+                      'fwclouds.firewalls.system.crowdsec.blockingStatistics.addresses.options',
+                    );
+                  router
+                    .get(
+                      '/blocking-statistics/addresses',
+                      CrowdSecController,
+                      'blockingStatisticsAddresses',
+                    )
+                    .name('fwclouds.firewalls.system.crowdsec.blockingStatistics.addresses.index');
+                  router
+                    .get('/blocking-statistics', CrowdSecController, 'blockingStatistics')
+                    .name('fwclouds.firewalls.system.crowdsec.blockingStatistics.index');
+                  router
+                    .get('/machines', CrowdSecController, 'machines')
+                    .name('fwclouds.firewalls.system.crowdsec.machines.index');
+                  router
+                    .get('/lapi/central/candidates', CrowdSecController, 'centralLapiCandidates')
+                    .name('fwclouds.firewalls.system.crowdsec.lapi.central.candidates');
+                  router
+                    .post('/lapi/central/configure', CrowdSecController, 'configureCentralLapi')
+                    .name('fwclouds.firewalls.system.crowdsec.lapi.central.configure');
+                  router
+                    .post('/lapi/connectivity', CrowdSecController, 'checkLapiConnectivity')
+                    .name('fwclouds.firewalls.system.crowdsec.lapi.connectivity');
+                  router
+                    .post('/machines/:machine/validate', CrowdSecController, 'validateMachine')
+                    .name('fwclouds.firewalls.system.crowdsec.machines.validate');
+                  router
+                    .post('/machines/reauthenticate', CrowdSecController, 'reauthenticateMachine')
+                    .name('fwclouds.firewalls.system.crowdsec.machines.reauthenticate');
+                  router
+                    .delete('/machines/:machine', CrowdSecController, 'removeMachine')
+                    .name('fwclouds.firewalls.system.crowdsec.machines.delete');
+                  router
+                    .post('/machines/install', CrowdSecController, 'installMachine')
+                    .name('fwclouds.firewalls.system.crowdsec.machines.install');
+                  router
+                    .post('/transitions/address', CrowdSecController, 'transitionMachineAddress')
+                    .name('fwclouds.firewalls.system.crowdsec.transitions.address');
+                  router
+                    .post(
+                      '/transitions/central',
+                      CrowdSecController,
+                      'transitionMachineCentralLapi',
+                    )
+                    .name('fwclouds.firewalls.system.crowdsec.transitions.central');
+                  router
+                    .post(
+                      '/transitions/remediation',
+                      CrowdSecController,
+                      'transitionMachineRemediation',
+                    )
+                    .name('fwclouds.firewalls.system.crowdsec.transitions.remediation');
+                  router
+                    .post('/transitions/role', CrowdSecController, 'transitionCrowdSecRole')
+                    .name('fwclouds.firewalls.system.crowdsec.transitions.role');
+                  router
+                    .post('/bouncers/register', CrowdSecController, 'registerBouncer')
+                    .name('fwclouds.firewalls.system.crowdsec.bouncers.register');
+                  router
+                    .delete('/bouncers/:bouncer', CrowdSecController, 'removeBouncer')
+                    .name('fwclouds.firewalls.system.crowdsec.bouncers.delete');
+                  router
+                    .delete('/decisions/:decision', CrowdSecController, 'deleteDecision')
+                    .name('fwclouds.firewalls.system.crowdsec.decisions.delete');
+                  router
+                    .post('/decisions/flush', CrowdSecController, 'flushDecisions')
+                    .name('fwclouds.firewalls.system.crowdsec.decisions.flush');
+                  router
+                    .get('/collections', CrowdSecController, 'collections')
+                    .name('fwclouds.firewalls.system.crowdsec.collections.index');
+                  router
+                    .get('/collections/acquisition', CrowdSecController, 'collectionAcquisition')
+                    .name('fwclouds.firewalls.system.crowdsec.collections.acquisition.show');
+                  router
+                    .put(
+                      '/collections/acquisition',
+                      CrowdSecController,
+                      'updateCollectionAcquisition',
+                    )
+                    .name('fwclouds.firewalls.system.crowdsec.collections.acquisition.update');
+                  router
+                    .put(
+                      '/collections/acquisition/parser',
+                      CrowdSecController,
+                      'selectCollectionAcquisitionParser',
+                    )
+                    .name('fwclouds.firewalls.system.crowdsec.collections.acquisition.parser');
+                  router
+                    .get('/console/status', CrowdSecController, 'consoleStatus')
+                    .name('fwclouds.firewalls.system.crowdsec.console.status');
+                  router
+                    .post('/console/enroll', CrowdSecController, 'enrollConsole')
+                    .name('fwclouds.firewalls.system.crowdsec.console.enroll');
+                  router
+                    .post(
+                      '/console/enrollment/confirm',
+                      CrowdSecController,
+                      'confirmConsoleEnrollment',
+                    )
+                    .name('fwclouds.firewalls.system.crowdsec.console.enrollment.confirm');
+                  router
+                    .post('/console/enrollment/clear', CrowdSecController, 'clearConsoleEnrollment')
+                    .name('fwclouds.firewalls.system.crowdsec.console.enrollment.clear');
+                  router
+                    .post('/collections/install', CrowdSecController, 'installCollection')
+                    .name('fwclouds.firewalls.system.crowdsec.collections.install');
+                  router
+                    .post('/collections/remove', CrowdSecController, 'removeCollection')
+                    .name('fwclouds.firewalls.system.crowdsec.collections.remove');
+                  router
+                    .post('/collections/update', CrowdSecController, 'updateCollections')
+                    .name('fwclouds.firewalls.system.crowdsec.collections.update');
+                  router
+                    .post('/install', CrowdSecController, 'install')
+                    .name('fwclouds.firewalls.system.crowdsec.install');
+                  router
+                    .post('/uninstall', CrowdSecController, 'uninstall')
+                    .name('fwclouds.firewalls.system.crowdsec.uninstall');
+                });
+
                 router.prefix('/dhcpGroups', (router: RouterParser) => {
                   router
                     .get('/', DhcpGroupController, 'index')
@@ -794,6 +988,96 @@ export class Routes extends RouteCollection {
                 });
               });
             });
+          });
+
+          router.prefix('/clusters/:cluster/system/crowdsec', (router: RouterParser) => {
+            router
+              .get(
+                '/blocking-statistics/sampling',
+                CrowdSecClusterController,
+                'blockingStatisticsSampling',
+              )
+              .name('fwclouds.clusters.system.crowdsec.blockingStatistics.sampling.show');
+            router
+              .put(
+                '/blocking-statistics/sampling',
+                CrowdSecClusterController,
+                'updateBlockingStatisticsSampling',
+              )
+              .name('fwclouds.clusters.system.crowdsec.blockingStatistics.sampling.update');
+            router
+              .get(
+                '/blocking-statistics/addresses/options',
+                CrowdSecClusterController,
+                'blockingStatisticsAddressOptions',
+              )
+              .name('fwclouds.clusters.system.crowdsec.blockingStatistics.addresses.options');
+            router
+              .get(
+                '/blocking-statistics/addresses',
+                CrowdSecClusterController,
+                'blockingStatisticsAddresses',
+              )
+              .name('fwclouds.clusters.system.crowdsec.blockingStatistics.addresses.index');
+            router
+              .get('/blocking-statistics', CrowdSecClusterController, 'blockingStatistics')
+              .name('fwclouds.clusters.system.crowdsec.blockingStatistics.index');
+            router
+              .post('/lapi/connectivity', CrowdSecClusterController, 'checkLapiConnectivity')
+              .name('fwclouds.clusters.system.crowdsec.lapi.connectivity');
+            router
+              .post('/topology/lapi-master', CrowdSecClusterController, 'installLapiMaster')
+              .name('fwclouds.clusters.system.crowdsec.topology.lapi.master.install');
+            router
+              .post('/topology/cancel', CrowdSecClusterController, 'cancelLapiMasterTopology')
+              .name('fwclouds.clusters.system.crowdsec.topology.cancel');
+            router
+              .post('/console/enroll', CrowdSecClusterController, 'enrollConsole')
+              .name('fwclouds.clusters.system.crowdsec.console.enroll');
+            router
+              .post('/machines/install', CrowdSecClusterController, 'installMachine')
+              .name('fwclouds.clusters.system.crowdsec.machines.install');
+            router
+              .get('/collections', CrowdSecClusterController, 'collections')
+              .name('fwclouds.clusters.system.crowdsec.collections.index');
+            router
+              .get('/collections/acquisition', CrowdSecClusterController, 'collectionAcquisition')
+              .name('fwclouds.clusters.system.crowdsec.collections.acquisition.show');
+            router
+              .put(
+                '/collections/acquisition',
+                CrowdSecClusterController,
+                'updateCollectionAcquisition',
+              )
+              .name('fwclouds.clusters.system.crowdsec.collections.acquisition.update');
+            router
+              .put(
+                '/collections/acquisition/parser',
+                CrowdSecClusterController,
+                'selectCollectionAcquisitionParser',
+              )
+              .name('fwclouds.clusters.system.crowdsec.collections.acquisition.parser');
+            router
+              .post('/collections/install', CrowdSecClusterController, 'installCollection')
+              .name('fwclouds.clusters.system.crowdsec.collections.install');
+            router
+              .post('/collections/remove', CrowdSecClusterController, 'removeCollection')
+              .name('fwclouds.clusters.system.crowdsec.collections.remove');
+            router
+              .post('/collections/update', CrowdSecClusterController, 'updateCollections')
+              .name('fwclouds.clusters.system.crowdsec.collections.update');
+            router
+              .post('/transitions/role', CrowdSecClusterController, 'transitionRole')
+              .name('fwclouds.clusters.system.crowdsec.transitions.role');
+            router
+              .post('/transitions/remediation', CrowdSecClusterController, 'transitionRemediation')
+              .name('fwclouds.clusters.system.crowdsec.transitions.remediation');
+            router
+              .post('/transitions/lapi', CrowdSecClusterController, 'transitionMachineCentralLapi')
+              .name('fwclouds.clusters.system.crowdsec.transitions.lapi');
+            router
+              .post('/transitions/address', CrowdSecClusterController, 'transitionMachineAddress')
+              .name('fwclouds.clusters.system.crowdsec.transitions.address');
           });
 
           //Firewalls

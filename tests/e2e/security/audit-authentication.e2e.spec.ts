@@ -9,10 +9,13 @@ import db from '../../../src/database/database-manager';
 describe('Security: authentication audit capture through real routes', () => {
   useProductionAuthentication();
   let account: SecurityAccount;
+  // Authentication entries are written after the response is sent, so a request from an earlier
+  // spec can add one after `clear()`. Only entries with this source IP belong to this spec.
+  const sourceIp = '192.0.2.20';
   const repository = () => db.getSource().getRepository(AuditLog);
   const waitForEvents = async (count: number): Promise<AuditLog[]> => {
     for (let attempt = 0; attempt < 100; attempt++) {
-      const entries = await repository().find({ order: { id: 'ASC' } });
+      const entries = await repository().find({ where: { sourceIp }, order: { id: 'ASC' } });
       if (entries.length >= count && entries.every((entry) => entry.durationMs !== null))
         return entries;
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -29,19 +32,19 @@ describe('Security: authentication audit capture through real routes', () => {
     const agent = request.agent(testSuite.app.express);
     const response = await agent
       .post('/user/login')
-      .set('X-Forwarded-For', '192.0.2.20')
+      .set('X-Forwarded-For', sourceIp)
       .send(loginPayload(account))
       .expect(200);
     await agent.get('/config').expect(200);
     const [login] = await waitForEvents(1);
-    await agent.post('/user/logout').send({}).expect(204);
+    await agent.post('/user/logout').set('X-Forwarded-For', sourceIp).send({}).expect(204);
     await agent.get('/config').expect(400);
     const entries = await waitForEvents(2);
     expect(entries).to.have.length(2);
     expect(login.eventType).to.equal(AuditEventType.Login);
     expect(login.outcome).to.equal('success');
     expect(login.userId).to.equal(account.user.id);
-    expect(login.sourceIp).to.equal('192.0.2.20');
+    expect(login.sourceIp).to.equal(sourceIp);
     expect(login.status).to.equal(200);
     expect(entries[1].eventType).to.equal(AuditEventType.Logout);
     expect(entries[1].outcome).to.equal('success');
@@ -64,6 +67,7 @@ describe('Security: authentication audit capture through real routes', () => {
       };
       const response = await request(testSuite.app.express)
         .post('/user/login')
+        .set('X-Forwarded-For', sourceIp)
         .send(payload)
         .expect(401);
       expect(response.body.fwcErr).to.equal(1001);

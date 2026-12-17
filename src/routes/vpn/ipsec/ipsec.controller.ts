@@ -223,6 +223,8 @@ export class IPSecController extends Controller {
 
       let { install_dir: installDir, install_name: installName } = req.ipsec;
       let cfgDump = null;
+      let secretsData: string | null = null;
+      const configOnly = req.body.configOnly || false;
       const hasParentIPSec = req.ipsec?.ipsec !== null && req.ipsec?.ipsec !== undefined;
       const hasCertificate = req.ipsec?.crt !== null && req.ipsec?.crt !== undefined;
       const isClientWithServer = hasParentIPSec;
@@ -251,6 +253,13 @@ export class IPSecController extends Controller {
           throw new Error('Empty install dir or install name');
         }
         cfgDump = await IPSec.dumpCfg(req.dbCon, firstClientCfg.id);
+        // Before installing anything, as it fails when a PSK is missing.
+        if (!configOnly) {
+          secretsData = await IPSec.getClientWithoutServerSecretsData(
+            req.dbCon,
+            req.ipsec.firewall,
+          );
+        }
       } else {
         if (!installDir || !installName) {
           throw new Error('Empty install dir or install name');
@@ -259,8 +268,6 @@ export class IPSecController extends Controller {
       }
 
       channel.emit('message', new ProgressPayload('start', false, 'Installing Ipsec'));
-
-      const configOnly = req.body.configOnly || false;
 
       await communication.installIPSecServerConfigs(
         installDir,
@@ -333,10 +340,6 @@ export class IPSecController extends Controller {
             channel,
           );
         } else if (isClientWithoutServer) {
-          const secretsData = await IPSec.getClientWithoutServerSecretsData(
-            req.dbCon,
-            req.ipsec.firewall,
-          );
           if (secretsData) {
             await communication.installIPSecServerConfigs(
               installDir,

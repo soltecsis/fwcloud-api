@@ -17,6 +17,7 @@ export class LockValidation extends Middleware {
         req.url.startsWith('/backups') ||
         req.url.startsWith('/config') ||
         req.url.startsWith('/openvpnarchives') ||
+        req.url.startsWith('/policy-script-retention') ||
         req.url.startsWith('/auditlogarchives') ||
         req.url.startsWith('/auditlogs') ||
         req.url.startsWith('/updates') ||

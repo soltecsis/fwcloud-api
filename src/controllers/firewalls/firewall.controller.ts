@@ -30,7 +30,7 @@ import { Request as ExpressRequest } from 'express';
 import { ResponseBuilder } from '../../fonaments/http/response-builder';
 import { FirewallService, SSHConfig } from '../../models/firewall/firewall.service';
 import { FirewallPolicy } from '../../policies/firewall.policy';
-import { Channel } from '../../sockets/channels/channel';
+import { Channel, PolicyProgress } from '../../sockets/channels/channel';
 import { ProgressPayload } from '../../sockets/messages/socket-message';
 import { Validate, ValidateQuery } from '../../decorators/validate.decorator';
 import { FirewallControllerCompileDto } from './dtos/compile.dto';
@@ -54,9 +54,14 @@ import {
   PolicyScriptCredentialsDto,
   PolicyScriptHistoryEntryDto,
 } from './dtos/policy-script-history.dto';
-import { Communication, FwcAgentInfo } from '../../communications/communication';
+import {
+  Communication,
+  CurrentPolicyComparison,
+  FwcAgentInfo,
+} from '../../communications/communication';
 import { SSHCommunication } from '../../communications/ssh.communication';
 import { AgentCommunication } from '../../communications/agent.communication';
+import { PolicyScriptRetentionService } from '../../models/firewall/policy-script-retention.service';
 import { PgpHelper } from '../../utils/pgp';
 import { PluginDto } from './dtos/plugin.dto';
 import {
@@ -215,6 +220,55 @@ export class FirewallController extends Controller {
     return ResponseBuilder.buildResponse().status(201).body(firewall);
   }
 
+  @Validate(PolicyScriptCredentialsDto)
+  @OperationId('cleanupFirewallPolicyScripts')
+  @Post('{firewall}/policyScripts/cleanup')
+  @Security({ sessionCookie: [], confirmToken: [] })
+  @Example<
+    FirewallApiEnvelopeResponse<{
+      firewallId: number;
+      status: string;
+      deleted_count: number | null;
+    }>
+  >({
+    status: 200,
+    response: 'OK',
+    message: '',
+    data: { firewallId: 1, status: 'completed', deleted_count: 2 },
+  })
+  async cleanupPolicyScripts(
+    @Request() request: ExpressRequest,
+    @Body() requestBody: PolicyScriptCredentialsDto,
+    @Path() fwcloud: number,
+    @Path('firewall') firewallId: number,
+  ): Promise<ResponseBuilder> {
+    const firewall = await this.getPolicyScriptFirewall(
+      Number(request.params.fwcloud),
+      Number(request.params.firewall),
+    );
+    (await FirewallPolicy.install(firewall, request.session.user)).authorize();
+    const communication = await this.getPolicyScriptCommunication(firewall, request);
+    const service = await this._app.getService<PolicyScriptRetentionService>(
+      PolicyScriptRetentionService.name,
+    );
+    const progress = new PolicyProgress(
+      await Channel.fromRequest(request),
+      request.query.operation_id,
+    );
+    let completed = false;
+    try {
+      const results = await service.cleanup(
+        [{ firewallId: firewall.id, firewallName: firewall.name, communication }],
+        progress,
+        false,
+      );
+      completed = true;
+      return ResponseBuilder.buildResponse().status(200).body(results[0]);
+    } finally {
+      progress.finish(completed);
+    }
+  }
+
   @Validate()
   @OperationId('Get firewall policy script history.')
   @Get('{firewall}/policyScripts/history')
@@ -251,6 +305,15 @@ export class FirewallController extends Controller {
       Number.parseInt(String(request.params.firewall)),
     );
     (await FirewallPolicy.history(firewall, request.session.user)).authorize();
+
+    if (
+      !firewall.install_ipobj ||
+      !firewall.install_port ||
+      (firewall.install_communication === FirewallInstallCommunication.Agent &&
+        (!firewall.install_protocol || !firewall.install_apikey))
+    ) {
+      throw new HttpException('Firewall connection parameters are incomplete', 400);
+    }
 
     const history = await (
       await this.getPolicyScriptCommunication(firewall, request)
@@ -343,6 +406,49 @@ export class FirewallController extends Controller {
       await this.getPolicyScriptCommunication(firewall, request)
     ).compareFirewallPolicyScripts(input.file1, input.file2);
 
+    return ResponseBuilder.buildResponse().status(200).body(comparison);
+  }
+
+  @Validate(PolicyScriptCredentialsDto)
+  @OperationId('Compare current firewall policy with installed script.')
+  @Post('{firewall}/policyScripts/current/diff')
+  @SuccessResponse('200', 'Current firewall policy comparison completed')
+  @Example<FirewallApiEnvelopeResponse<CurrentPolicyComparison>>({
+    status: 200,
+    response: 'OK',
+    message: '',
+    data: { status: 'compared', diff: '2c2\n', cleanupError: null },
+  })
+  @Response<FirewallApiErrorEnvelopeResponse>('default', 'Unexpected error')
+  async compareCurrentPolicyScript(
+    @Request() request: ExpressRequest,
+    @Body() requestBody: PolicyScriptCredentialsDto,
+    @Path() fwcloud: number,
+    @Path('firewall') firewallId: number,
+  ): Promise<ResponseBuilder> {
+    const firewall = await this.getPolicyScriptFirewall(
+      Number.parseInt(String(request.params.fwcloud)),
+      Number.parseInt(String(request.params.firewall)),
+    );
+    (await FirewallPolicy.history(firewall, request.session.user)).authorize();
+
+    let compiledFirewall = firewall;
+    if (firewall.clusterId) {
+      const masters = await db
+        .getSource()
+        .manager.getRepository(Firewall)
+        .find({
+          where: { fwCloudId: firewall.fwCloudId, clusterId: firewall.clusterId, fwmaster: 1 },
+        });
+      if (masters.length !== 1) throw new HttpException('Cluster must have one master node', 400);
+      compiledFirewall = masters[0];
+      (await FirewallPolicy.history(compiledFirewall, request.session.user)).authorize();
+    }
+    const sourcePath = compiledFirewall.getPolicyFilePath();
+    if (!sourcePath) throw new HttpException('Compiled policy script path is unavailable', 400);
+    const comparison = await (
+      await this.getPolicyScriptCommunication(firewall, request)
+    ).compareCurrentFirewallPolicy(sourcePath);
     return ResponseBuilder.buildResponse().status(200).body(comparison);
   }
 

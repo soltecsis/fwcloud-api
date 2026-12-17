@@ -38,9 +38,15 @@ import { EventEmitter } from 'events';
 import { Worker } from 'worker_threads';
 import { InputData, OutputData } from './terraform_table.worker';
 import { ProgressNoticePayload } from '../../sockets/messages/socket-message';
-import db from '../../database/database-manager';
 import { AuditEventService } from '../../models/audit/AuditEvent.service';
 import { randomUUID } from 'crypto';
+import { setImmediate } from 'node:timers/promises';
+import { clearFwCloudSessionLock } from '../clear-fwcloud-session-lock';
+import {
+  RemovedCredentials,
+  removeNonPortableCredentials,
+} from '../credentials/non-portable-credentials';
+import { WireGuard } from '../../models/vpn/wireguard/WireGuard';
 
 type ImportTableCounts = {
   inserted: number;
@@ -67,6 +73,8 @@ const MAX_AUDIT_ERROR_LENGTH = 512;
 export class DatabaseImporter {
   protected _mapper: ImportMapping;
   protected _idManager: IdManager;
+  protected _removedCredentials: RemovedCredentials[] = [];
+  private _regeneratedWireGuardIds = new Set<number>();
 
   constructor(protected readonly eventEmitter: EventEmitter = new EventEmitter()) {}
 
@@ -76,6 +84,19 @@ export class DatabaseImporter {
 
   get idManager(): IdManager {
     return this._idManager;
+  }
+
+  /**
+   * Credentials the last import dropped because another console encrypted them. Ids are the
+   * exported ones.
+   */
+  get removedCredentials(): RemovedCredentials[] {
+    return this._removedCredentials;
+  }
+
+  /** Exported IDs of WireGuard configurations that received new keys during the import. */
+  get regeneratedWireGuardIds(): ReadonlySet<number> {
+    return this._regeneratedWireGuardIds;
   }
 
   public async import(snapshot: Snapshot): Promise<FwCloud> {
@@ -90,6 +111,13 @@ export class DatabaseImporter {
     const data: ExporterResult = new ExporterResult(
       JSON.parse(fs.readFileSync(path.join(snapshot.path, Snapshot.DATA_FILENAME)).toString()),
     );
+    // The new FWCloud receives its own lock through the normal session flow.
+    clearFwCloudSessionLock(data.getAll());
+    // Credentials encrypted by another console cannot be decrypted here: drop them before
+    // anything is persisted.
+    this._removedCredentials = snapshot.isHashCompatible()
+      ? []
+      : removeNonPortableCredentials(data.getAll());
     const tableNames = data.getTableNames();
     const totals: ImportTotals = {
       inserted: 0,
@@ -106,6 +134,7 @@ export class DatabaseImporter {
     await this.beginImportAudit(auditEventService, importId, importStartedAt, snapshot, tableNames);
 
     try {
+      this._regeneratedWireGuardIds = await this.regenerateMissingWireGuardKeys(data);
       txStartedAt = new Date();
       await queryRunner.startTransaction();
       await queryRunner.query('SET FOREIGN_KEY_CHECKS = 0');
@@ -208,17 +237,6 @@ export class DatabaseImporter {
       });
       fwCloudName = fwCloud?.name ?? null;
 
-      if (!snapshot.isHashCompatible()) {
-        const updateResult = await db.getSource().manager.getRepository(Firewall).update(
-          { fwCloudId: fwCloud.id },
-          {
-            install_user: null,
-            install_pass: null,
-          },
-        );
-        totals.updated += this.normalizeCount(updateResult?.affected);
-      }
-
       await DatabaseImporter.importDataDirectories(snapshot.path, fwCloud, this._mapper);
 
       await this.finishImportAudit(auditEventService, {
@@ -274,6 +292,31 @@ export class DatabaseImporter {
     }
   }
 
+  private async regenerateMissingWireGuardKeys(data: ExporterResult): Promise<Set<number>> {
+    const configurations = (data.getTableResults(WireGuard._getTableName()) ?? []) as Pick<
+      WireGuard,
+      'id' | 'parentId' | 'private_key' | 'public_key' | 'status'
+    >[];
+    const configurationsById = new Map(configurations.map((config) => [config.id, config]));
+    const regeneratedIds = new Set<number>();
+
+    for (const config of configurations) {
+      if (WireGuard.hasConfiguredKeyPair(config)) continue;
+
+      Object.assign(config, await WireGuard.generateEncryptedKeyPair());
+      regeneratedIds.add(config.id);
+
+      // The server configuration also contains the public keys of its clients.
+      const server = configurationsById.get(config.parentId ?? config.id);
+      if (server) server.status |= 1;
+
+      // Give other requests time to run between the synchronous encryption operations.
+      await setImmediate();
+    }
+
+    return regeneratedIds;
+  }
+
   protected async beginImportAudit(
     auditEventService: AuditEventService,
     importId: string,
@@ -298,6 +341,8 @@ export class DatabaseImporter {
         snapshotPath: snapshot.path,
         fileName: path.basename(snapshotFilePath),
         hashCompatible: snapshot.isHashCompatible(),
+        // Resources whose encrypted values were dropped because another console encrypted them.
+        incompatibleEncryptedResources: this._removedCredentials.length,
         tableCount: tableNames.length,
       },
     });
@@ -462,10 +507,6 @@ export class DatabaseImporter {
     }
 
     return 0;
-  }
-
-  protected normalizeCount(value: unknown): number {
-    return this.readCountCandidate(value) ?? 0;
   }
 
   protected readCountCandidate(value: unknown): number | null {

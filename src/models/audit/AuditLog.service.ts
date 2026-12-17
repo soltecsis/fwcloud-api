@@ -76,10 +76,13 @@ export type ListAuditLogsOptions = {
   sessionIdFilter?: number | null;
   fwCloudId?: number;
   fwCloudName?: string;
+  fwCloudSearch?: string;
   firewallId?: number;
   firewallName?: string;
+  firewallSearch?: string;
   clusterId?: number;
   clusterName?: string;
+  clusterSearch?: string;
   sourceIp?: string;
   sortBy?: AuditLogSortBy;
   sortOrder?: AuditLogSortOrder;
@@ -229,14 +232,22 @@ export class AuditLogService extends Service {
       query.andWhere(`${STARTED_AT_COLUMN} <= ${quoteAuditLogDateForSql(options.startedAtTo)}`);
     }
 
-    const applyTextFilter = (
-      property: 'userName' | 'fwCloudName' | 'firewallName' | 'clusterName' | 'sourceIp',
-    ) => {
+    type TextFilterColumn =
+      'userName' | 'fwCloudName' | 'firewallName' | 'clusterName' | 'sourceIp';
+    const buildTextMatch = (
+      column: TextFilterColumn,
+      value: string,
+      parameter: string = column,
+    ) => ({
+      condition: `LOWER(auditLog.${column}) LIKE :${parameter}`,
+      parameters: { [parameter]: `%${value.toLowerCase()}%` },
+    });
+
+    const applyTextFilter = (property: TextFilterColumn) => {
       const value = options[property];
       if (typeof value === 'string' && value.trim() !== '') {
-        query.andWhere(`LOWER(auditLog.${property}) LIKE :${property}`, {
-          [property]: `%${value.toLowerCase()}%`,
-        });
+        const { condition, parameters } = buildTextMatch(property, value);
+        query.andWhere(condition, parameters);
       }
     };
 
@@ -248,6 +259,22 @@ export class AuditLogService extends Service {
         query.andWhere(`auditLog.${property} = :${property}`, { [property]: value });
       }
       applyTextFilter(`${entity}Name`);
+
+      const searchProperty = `${entity}Search` as const;
+      const search = AuditLogHelper.getTrimmedString(options[searchProperty]);
+      if (!search) continue;
+
+      const { condition, parameters } = buildTextMatch(`${entity}Name`, search, searchProperty);
+      const searchId = /^\d+$/.test(search) ? Number(search) : 0;
+      if (Number.isSafeInteger(searchId) && searchId > 0) {
+        const idParameter = `${searchProperty}Id`;
+        query.andWhere(`(${condition} OR auditLog.${property} = :${idParameter})`, {
+          ...parameters,
+          [idParameter]: searchId,
+        });
+      } else {
+        query.andWhere(condition, parameters);
+      }
     }
     applyTextFilter('sourceIp');
 

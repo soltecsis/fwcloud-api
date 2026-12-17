@@ -194,35 +194,35 @@ export class Ca extends Model {
   }
 
   // Execute EASY-RSA command.
-  public static runEasyRsaCmd(req, easyrsaDataCmd) {
-    return new Promise((resolve, reject) => {
-      const pki_dir =
-        '--pki-dir=' + config.get('pki').data_dir + '/' + req.body.fwcloud + '/' + req.caId;
-      const argv = ['--batch', pki_dir];
+  public static async runEasyRsaCmd(req, easyrsaDataCmd) {
+    const pki = config.get('pki');
+    const argv = ['--batch', `--pki-dir=${pki.data_dir}/${req.body.fwcloud}/${req.caId}`];
 
-      switch (easyrsaDataCmd) {
-        case 'init-pki':
-        case 'gen-crl':
-        case 'gen-dh':
-          argv.push(easyrsaDataCmd);
-          break;
+    switch (easyrsaDataCmd) {
+      case 'init-pki':
+      case 'gen-crl':
+      case 'gen-dh':
+        argv.push(easyrsaDataCmd);
+        break;
 
-        case 'build-ca':
-          argv.push('--days=' + req.body.days);
-          argv.push('--req-cn=' + req.body.cn);
-          argv.push(easyrsaDataCmd);
-          if (!req.body.pass) argv.push('nopass');
-          break;
+      case 'build-ca':
+        argv.push('--days=' + req.body.days);
+        argv.push('--req-cn=' + req.body.cn);
+        argv.push(easyrsaDataCmd);
+        if (!req.body.pass) argv.push('nopass');
+        break;
 
-        case 'build-server-full':
-        case 'build-client-full':
-          argv.push('--days=' + req.body.days);
-          argv.push(easyrsaDataCmd);
-          argv.push(req.body.cn);
-          if (!req.body.pass) argv.push('nopass');
-          break;
-      }
-      const promise = spawn(config.get('pki').easy_rsa_cmd, argv);
+      case 'build-server-full':
+      case 'build-client-full':
+        argv.push('--days=' + req.body.days);
+        argv.push(easyrsaDataCmd);
+        argv.push(req.body.cn);
+        if (!req.body.pass) argv.push('nopass');
+        break;
+    }
+
+    try {
+      const promise = spawn(pki.easy_rsa_cmd, argv, { capture: ['stdout', 'stderr'] });
       //const childProcess = promise.childProcess;
 
       //if (!req.body.pass)
@@ -232,8 +232,14 @@ export class Ca extends Model {
       //childProcess.stderr.on('data', data => console.log('stderr: ', data.toString()) );
       //childProcess.stdin.push('TEST');
 
-      promise.then((result) => resolve(result)).catch((error) => reject(error));
-    });
+      return await promise;
+    } catch (error) {
+      const details = [error.message, error.stdout?.trim(), error.stderr?.trim()]
+        .filter(Boolean)
+        .join('\n');
+      const message = `Easy-RSA ${easyrsaDataCmd} failed for CA ${req.caId}`;
+      throw Object.assign(new Error(`${message}: ${details}`), fwcError.other(message));
+    }
   }
 
   // Get certificate serial number.

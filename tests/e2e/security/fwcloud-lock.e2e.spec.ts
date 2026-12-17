@@ -12,6 +12,11 @@ import {
 } from '../../utils/security-fixtures';
 import { FwCloud } from '../../../src/models/fwcloud/FwCloud';
 import { WebSocketService } from '../../../src/sockets/web-socket.service';
+import { FwCloudExport } from '../../../src/fwcloud-exporter/fwcloud-export';
+import { Snapshot } from '../../../src/snapshots/snapshot';
+import { _URL } from '../../../src/fonaments/http/router/router.service';
+import { readJson, writeJson } from 'fs-extra';
+import { join } from 'node:path';
 
 describe('FWCloud lock ownership and administrator takeover', () => {
   useProductionAuthentication();
@@ -93,5 +98,53 @@ describe('FWCloud lock ownership and administrator takeover', () => {
     expect(
       emit.calledOnceWithExactly(managerSession.id, 'fwcloud:forceUnlock', { fwcloud: cloud.id }),
     ).to.equal(true);
+  });
+
+  it('allows deleting a FWCloud imported from an archive containing a session lock', async () => {
+    const app = testSuite.app;
+    const sourceLock = {
+      locked: true,
+      locked_at: new Date(),
+      locked_by: managerSession.id,
+    };
+    const source = await FwCloud.create({ name: 'Locked FWCloud export', ...sourceLock }).save();
+    const legacyExport = await FwCloudExport.create(
+      app.config.get('exporter.data_dir'),
+      source,
+      admin.user,
+    );
+    const dataPath = join(
+      legacyExport.path,
+      FwCloudExport.FWCLOUD_DATA_DIRECTORY,
+      Snapshot.DATA_FILENAME,
+    );
+    const data = await readJson(dataPath);
+    Object.assign(data[FwCloud._getTableName()][0], sourceLock);
+    await writeJson(dataPath, data);
+    await legacyExport.compress();
+
+    const response = await request(app.express)
+      .post(_URL().getURL('fwclouds.exports.import'))
+      .attach('file', legacyExport.exportPath)
+      .set('Cookie', adminSession.cookie)
+      .expect(201);
+    const importedId: number = response.body.data.id;
+
+    await request(app.express)
+      .put('/fwcloud/restricted')
+      .send({ fwcloud: importedId })
+      .set('Cookie', adminSession.cookie)
+      .expect(204);
+    await request(app.express)
+      .put('/fwcloud/del')
+      .send({ fwcloud: importedId })
+      .set('Cookie', adminSession.cookie)
+      .set('x-fwc-confirm-token', admin.user.confirmation_token)
+      .expect(204);
+
+    expect(response.body.data).to.include({ locked: false, locked_at: null, locked_by: null });
+    expect(await FwCloud.findOneBy({ id: importedId })).to.be.null;
+    const original = await FwCloud.findOneByOrFail({ id: source.id });
+    expect(original).to.include({ locked: true, locked_by: sourceLock.locked_by });
   });
 });

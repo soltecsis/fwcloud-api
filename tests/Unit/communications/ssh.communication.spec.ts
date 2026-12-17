@@ -27,6 +27,7 @@ import { CCDHash } from '../../../src/communications/communication';
 import { expect, testSuite } from '../../mocha/global-setup';
 import {
   SSHCommunication,
+  buildPolicyScriptCleanupCommand,
   validatePolicyScriptDates,
 } from '../../../src/communications/ssh.communication';
 import sshTools from '../../../src/utils/ssh';
@@ -36,6 +37,65 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
+const ssh2 = require('ssh2');
+
+describe('SSH command output completion', () => {
+  afterEach(() => sinon.restore());
+
+  it('delivers buffered stdout and stderr before a successful command resolves', async () => {
+    const channel = Object.assign(new EventEmitter(), { stderr: new EventEmitter() });
+    const client = Object.assign(new EventEmitter(), {
+      connect() {
+        process.nextTick(() => client.emit('ready'));
+      },
+      exec(_command, _options, callback) {
+        callback(null, channel);
+      },
+      end() {},
+    });
+    sinon.stub(ssh2, 'Client').returns(client as any);
+    const events = new EventEmitter();
+    const messages: string[] = [];
+    events.on('message', (payload) => messages.push(payload.message));
+    let finished = false;
+    const result = sshTools.runCommand({ password: '' }, 'echo test', events).then((value) => {
+      finished = true;
+      return value;
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const utf8 = Buffer.from('á');
+    channel.emit('data', utf8.subarray(0, 1));
+    channel.emit('data', utf8.subarray(1));
+    channel.stderr.emit('data', Buffer.from('warning'));
+    expect(finished).to.equal(false);
+    channel.emit('close', 0);
+    expect(await result).to.equal('á');
+    expect(messages).to.deep.equal(['á', 'warning']);
+  });
+
+  it('delivers the last output before rejecting a failed command', async () => {
+    const channel = Object.assign(new EventEmitter(), { stderr: new EventEmitter() });
+    const client = Object.assign(new EventEmitter(), {
+      connect() {
+        process.nextTick(() => client.emit('ready'));
+      },
+      exec(_command, _options, callback) {
+        callback(null, channel);
+      },
+      end() {},
+    });
+    sinon.stub(ssh2, 'Client').returns(client as any);
+    const events = new EventEmitter();
+    const messages: string[] = [];
+    events.on('message', (payload) => messages.push(payload.message));
+    const result = sshTools.runCommand({ password: '' }, 'false', events);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    channel.emit('data', Buffer.from('failure output'));
+    channel.emit('close', 1);
+    await expect(result).to.be.rejectedWith('failure output');
+    expect(messages).to.deep.equal(['failure output']);
+  });
+});
 
 describe(SSHCommunication.name, () => {
   let ssh: SSHCommunication;
@@ -181,6 +241,16 @@ describe(SSHCommunication.name, () => {
       expect(runCommand.getCall(2).args[1]).to.contain('start');
     });
 
+    it('identifies each policy execution with a separate phase', async () => {
+      runCommand.resolves('');
+      const events = new EventEmitter();
+      const phases: Array<{ phase: string; phase_id: string }> = [];
+      events.on('policy_phase_start', (phase) => phases.push(phase));
+      await ssh.installFirewallPolicy('/tmp/fwcloud.sh', events);
+      expect(phases.map((phase) => phase.phase)).to.deep.equal(['backup', 'install', 'start']);
+      expect(new Set(phases.map((phase) => phase.phase_id)).size).to.equal(3);
+    });
+
     it('does not attempt recovery on a first installation', async () => {
       runCommand.onCall(0).resolves('');
       runCommand.onCall(1).resolves('');
@@ -302,6 +372,26 @@ describe(SSHCommunication.name, () => {
       expect(runCommand.getCall(4).args[1]).to.contain(`'${standardScriptPath}' start`);
     });
 
+    it('reports restoration only after the restored policy loads', async () => {
+      const events = new EventEmitter();
+      const messages: Array<{ message: string }> = [];
+      events.on('message', (message) => messages.push(message));
+      runCommand.onCall(0).resolves('');
+      runCommand.onCall(1).rejects(new Error('restored policy failed'));
+      await expect(
+        ssh.recoverFirewallPolicy(
+          {
+            backupName: 'fwcloud-20261116123045.sh',
+            scriptPath: standardScriptPath,
+          },
+          events,
+        ),
+      ).to.be.rejectedWith('restored policy failed');
+      expect(messages.map((message) => message.message)).to.deep.equal([
+        'Restoring previous firewall policy',
+      ]);
+    });
+
     it('waits one second after reporting a loading failure before rollback', async () => {
       const clock = sinon.useFakeTimers();
       const loadingError = new Error('loading failed');
@@ -320,18 +410,17 @@ describe(SSHCommunication.name, () => {
 
       await clock.tickAsync(999);
       expect(runCommand.callCount).to.equal(3);
-      expect(messages.some((message) => message.message === 'Restoring previous firewall script.'))
+      expect(messages.some((message) => message.message === 'Restoring previous firewall policy'))
         .to.be.false;
       await clock.tickAsync(1);
       await result;
 
       const failureIndex = messages.findIndex(
         (message) =>
-          message.message ===
-          'Firewall policy policy loading failed. Restoring previous firewall script.',
+          message.message === 'Firewall policy loading failed. Restoring previous firewall script',
       );
       const restoreIndex = messages.findIndex(
-        (message) => message.message === 'Restoring previous firewall script.',
+        (message) => message.message === 'Restoring previous firewall policy',
       );
       expect(messages[failureIndex].type).to.equal('error');
       expect(messages[restoreIndex].type).to.equal('info');
@@ -355,12 +444,180 @@ describe(SSHCommunication.name, () => {
     });
   });
 
+  describe('Firewall policy script cleanup', () => {
+    let runCommand: sinon.SinonStub;
+
+    beforeEach(() => {
+      testSuite.app.config.set('firewall_communication.ssh_enable', true);
+      runCommand = sinon.stub(sshTools, 'runCommand');
+    });
+
+    it('sends a UTC cutoff and returns the count reported by the firewall', async () => {
+      runCommand.resolves('notice\r\n__FWCLOUD_POLICY_CLEANUP__=3\r\n');
+      expect(
+        await ssh.cleanupFirewallPolicyScripts(new Date('2026-01-01T14:00:00.987+02:00')),
+      ).to.equal(3);
+      const command = runCommand.firstCall.args[1];
+      expect(command).to.contain('/etc/fwcloud');
+      expect(command).to.contain('/config/scripts/post-config.d');
+      expect(command).to.contain('20260101120000');
+      expect(command).to.contain('sudo sh -c');
+    });
+
+    it('returns zero and rejects invalid output and dates', async () => {
+      runCommand.resolves('__FWCLOUD_POLICY_CLEANUP__=0\n');
+      expect(await ssh.cleanupFirewallPolicyScripts(new Date('2026-01-01T00:00:00Z'))).to.equal(0);
+      for (const output of [
+        '',
+        '__FWCLOUD_POLICY_CLEANUP__=-1\n',
+        '__FWCLOUD_POLICY_CLEANUP__=1.5\n',
+        '__FWCLOUD_POLICY_CLEANUP__=1\n__FWCLOUD_POLICY_CLEANUP__=2\n',
+      ]) {
+        runCommand.resolves(output);
+        await expect(
+          ssh.cleanupFirewallPolicyScripts(new Date('2026-01-01T00:00:00Z')),
+        ).to.be.rejectedWith('Unexpected policy script cleanup response');
+      }
+      runCommand.resetHistory();
+      await expect(ssh.cleanupFirewallPolicyScripts(new Date(NaN))).to.be.rejectedWith(
+        'Invalid policy script cleanup cutoff',
+      );
+      expect(runCommand.notCalled).to.equal(true);
+    });
+
+    it('propagates SSH failures', async () => {
+      runCommand.rejects(new Error('SSH connection failed'));
+      await expect(
+        ssh.cleanupFirewallPolicyScripts(new Date('2026-01-01T00:00:00Z')),
+      ).to.be.rejectedWith('SSH connection failed');
+    });
+
+    it('cleans only older valid backups in both directories and preserves active files and links', () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fwcloud-policy-cleanup-'));
+      const first = path.join(root, 'first');
+      const second = path.join(root, 'second');
+      fs.mkdirSync(first);
+      fs.mkdirSync(second);
+      const activeName = 'fwcloud-20240101120000.sh';
+      const names = [
+        activeName,
+        'fwcloud-20250101120000.sh',
+        'fwcloud-20260101120000.sh',
+        'fwcloud-20270101120000.sh',
+        'fwcloud-20250230120000.sh',
+        'other.txt',
+      ];
+      try {
+        for (const directory of [first, second]) {
+          for (const name of names) fs.writeFileSync(path.join(directory, name), 'script');
+          fs.symlinkSync(
+            path.join(directory, 'other.txt'),
+            path.join(directory, 'fwcloud-20230101120000.sh'),
+          );
+        }
+        const command = buildPolicyScriptCleanupCommand(
+          [first, second],
+          activeName,
+          '20260101120000',
+        );
+        const result = spawnSync('sh', ['-c', command], { encoding: 'utf8' });
+        expect(result.status).to.equal(0);
+        expect(result.stdout).to.equal('__FWCLOUD_POLICY_CLEANUP__=2\n');
+        for (const directory of [first, second]) {
+          expect(fs.existsSync(path.join(directory, 'fwcloud-20250101120000.sh'))).to.equal(false);
+          for (const name of [
+            activeName,
+            'fwcloud-20260101120000.sh',
+            'fwcloud-20270101120000.sh',
+            'fwcloud-20250230120000.sh',
+            'other.txt',
+            'fwcloud-20230101120000.sh',
+          ]) {
+            expect(fs.existsSync(path.join(directory, name))).to.equal(true);
+          }
+        }
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('continues when a file cannot be deleted and reports the number removed', () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fwcloud-policy-cleanup-'));
+      const bin = path.join(root, 'bin');
+      const directory = path.join(root, 'scripts');
+      fs.mkdirSync(bin);
+      fs.mkdirSync(directory);
+      const failed = path.join(directory, 'fwcloud-20240101120000.sh');
+      const removed = path.join(directory, 'fwcloud-20250101120000.sh');
+      try {
+        fs.writeFileSync(failed, 'script');
+        fs.writeFileSync(removed, 'script');
+        fs.writeFileSync(
+          path.join(bin, 'rm'),
+          '#!/bin/sh\ncase "$*" in *20240101120000*) exit 1 ;; esac\nexec /bin/rm "$@"\n',
+          { mode: 0o755 },
+        );
+        const command = buildPolicyScriptCleanupCommand(
+          [directory],
+          'fwcloud.sh',
+          '20260101120000',
+        );
+        const result = spawnSync('sh', ['-c', command], {
+          encoding: 'utf8',
+          env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        });
+        expect(result.status).to.equal(0);
+        expect(result.stdout).to.equal('__FWCLOUD_POLICY_CLEANUP__=1\n');
+        expect(fs.existsSync(failed)).to.equal(true);
+        expect(fs.existsSync(removed)).to.equal(false);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+  });
+
   describe('Firewall policy script history', () => {
     let runCommand: sinon.SinonStub;
 
     beforeEach(() => {
       testSuite.app.config.set('firewall_communication.ssh_enable', true);
       runCommand = sinon.stub(sshTools, 'runCommand');
+    });
+
+    it('compares the current policy and cleans the temporary upload', async () => {
+      runCommand.onCall(0).resolves('__FWCLOUD_ACTIVE_POLICY__=/etc/fwcloud/fwcloud.sh\n');
+      runCommand.onCall(1).resolves('difference');
+      runCommand.onCall(2).resolves('');
+      const upload = sinon.stub(sshTools, 'uploadFileWithCommand').resolves();
+      expect(await ssh.compareCurrentFirewallPolicy(__filename)).to.deep.equal({
+        status: 'compared',
+        diff: 'difference',
+        cleanupError: null,
+      });
+      expect(upload.calledOnce).to.be.true;
+      expect(upload.firstCall.args[2]).to.contain("cat > '/etc/fwcloud/fwcloud-not-installed.sh'");
+      expect(runCommand.getCall(1).args[1]).to.contain('diff');
+      expect(runCommand.getCall(2).args[1]).to.contain('fwcloud-not-installed.sh');
+    });
+
+    it('does not upload when no installed script exists', async () => {
+      runCommand.resolves('');
+      const upload = sinon.stub(sshTools, 'uploadFileWithCommand');
+      expect(await ssh.compareCurrentFirewallPolicy(__filename)).to.deep.equal({
+        status: 'installed_script_missing',
+      });
+      expect(upload.notCalled).to.be.true;
+    });
+
+    it('reports both upload and temporary cleanup failures', async () => {
+      runCommand.onCall(0).resolves('__FWCLOUD_ACTIVE_POLICY__=/etc/fwcloud/fwcloud.sh\n');
+      runCommand.onCall(1).rejects(new Error('cleanup failed'));
+      sinon.stub(sshTools, 'uploadFileWithCommand').rejects(new Error('upload failed'));
+      expect(await ssh.compareCurrentFirewallPolicy(__filename)).to.deep.equal({
+        status: 'failed',
+        error: 'upload failed',
+        cleanupError: 'cleanup failed',
+      });
     });
 
     it('accepts a regular script and rejects a symbolic link to it', () => {
