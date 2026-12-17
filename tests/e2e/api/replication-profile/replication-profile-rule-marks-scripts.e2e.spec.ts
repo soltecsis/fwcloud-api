@@ -6,7 +6,7 @@ import { Application } from '../../../../src/Application';
 import { PolicyCompiler } from '../../../../src/compiler/policy/PolicyCompiler';
 import db from '../../../../src/database/database-manager';
 import { FwCloud } from '../../../../src/models/fwcloud/FwCloud';
-import { Firewall } from '../../../../src/models/firewall/Firewall';
+import { Firewall, FirewallInstallCommunication } from '../../../../src/models/firewall/Firewall';
 import { Interface } from '../../../../src/models/interface/Interface';
 import { IPObj } from '../../../../src/models/ipobj/IPObj';
 import { Mark } from '../../../../src/models/ipobj/Mark';
@@ -64,8 +64,8 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
     ]);
   const policyRules = (firewall: Firewall) =>
     manager().query(
-      `SELECT R.id, R.type, R.comment, R.action, R.active, R.options, R.negate, R.mark, M.code AS mark_code,
-              M.fwcloud AS mark_fwcloud, R.run_before, R.run_after
+      `SELECT R.id, R.type, R.comment, R.action, R.active, R.options, R.negate, R.time_start, R.time_end,
+              R.mark, M.code AS mark_code, M.fwcloud AS mark_fwcloud, R.run_before, R.run_after
        FROM policy_r R LEFT JOIN mark M ON M.id = R.mark
        WHERE R.firewall = ? AND R.special = 0 ORDER BY R.type, R.rule_order`,
       [firewall.id],
@@ -147,6 +147,20 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
       ['Only run_after', { run_after: executable }, [wanNetwork.id]],
       ['Neither mark nor scripts', {}, [wanNetwork.id, STD_HTTPS]],
       ['Also marked', { mark: mark.id, options: 4 }, [wanNetwork.id]],
+      [
+        'Every other setting too',
+        {
+          mark: mark.id,
+          run_before: BEFORE,
+          run_after: AFTER,
+          active: 0,
+          options: 0x0002 | 0x0004, // STATELESS and LOG
+          negate: String(POSITIONS.source),
+          time_start: new Date('2027-01-01T08:00:00Z'),
+          time_end: new Date('2027-12-31T20:00:00Z'),
+        },
+        [wanNetwork.id, STD_HTTPS],
+      ],
     ];
     for (const [index, [comment, values, [destination, service]]] of forward.entries()) {
       const id = await PolicyRule.insertPolicy_r({
@@ -204,6 +218,7 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
       ['Only run_after', { run_after: executable }],
       ['Neither mark nor scripts', {}],
       ['Also marked', { mark: MARK }],
+      ['Every other setting too', { mark: MARK, run_before: BEFORE, run_after: AFTER }],
       ['IPv6 marked and scripted', { mark: MARK, run_before: BEFORE, run_after: AFTER }],
     ]);
   }
@@ -227,6 +242,118 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
       ]),
     );
   }
+
+  it('rejects a nonportable script at capture without saving, running or disclosing it', async () => {
+    const source = await makeSide(sourceCloud, 'firewall', 'source');
+    const id = await PolicyRule.insertPolicy_r({
+      firewall: source.id,
+      type: FORWARD,
+      rule_order: 1,
+      action: 1,
+      active: 1,
+      special: 0,
+      run_before: `touch ${marker}\nexport API_TOKEN=private-value`,
+      run_after: 'cat /etc/shadow',
+    });
+    const response = await request(app.express)
+      .post(`${catalog(sourceCloud)}/from-source`)
+      .set('Cookie', [ownerCookie])
+      .send({ source: { kind: 'firewall', id: source.id }, code, name: 'Unsafe scripts' })
+      .expect(422);
+    expect(response.text)
+      .to.include(`[id ${id}]`)
+      .and.include('run_before')
+      .and.include('run_after');
+    expect(response.text).not.to.include('private-value');
+    expect(await profiles().countBy({ code })).to.eq(0);
+    expect(fs.existsSync(marker)).to.eq(false);
+  });
+
+  it('checks both slots on import and previews the compiler that each version would use', async () => {
+    const source = await makeSide(sourceCloud, 'firewall', 'source');
+    await makeSourcePolicy(source);
+    const capture = await request(app.express)
+      .post(`${catalog(sourceCloud)}/from-source`)
+      .set('Cookie', [ownerCookie])
+      .send({ source: { kind: 'firewall', id: source.id }, code, name: 'Compiler settings' })
+      .expect(201);
+    const model = capture.body.data.model;
+    model.firewallSettings.options = 0x2000;
+    const editedRule = {
+      chain: 'output',
+      ipVersion: 6,
+      mark: { ...MARK, code: 123 },
+      run_before: 'echo edited',
+      run_after: AFTER,
+    };
+    for (const structure of [model.provision, model.policyStructure]) {
+      structure.rules = [editedRule];
+      structure.catchAllRules = [
+        { chain: 'input', ipVersion: 4, action: 'deny', run_after: AFTER },
+      ];
+    }
+    await request(app.express)
+      .post(`${catalog(sourceCloud)}/${code}/versions`)
+      .set('Cookie', [ownerCookie])
+      .send({ name: 'Compiler settings', targetKind: 'firewall', scope: 'generic', model })
+      .expect(201);
+    const exported = await request(app.express)
+      .get(`${catalog(sourceCloud)}/${code}/export`)
+      .set('Cookie', [ownerCookie])
+      .expect(200);
+    const { latest, previous } = exported.body.versions;
+    expect(latest.model.provision.rules).to.deep.eq([editedRule]);
+    expect(previous.model.provision.rules.find((rule) => rule.ipVersion === 6)).to.deep.include({
+      mark: MARK,
+      run_before: BEFORE,
+      run_after: AFTER,
+    });
+
+    for (const version of ['latest', 'previous']) {
+      const invalid = structuredClone(exported.body);
+      invalid.versions[version].model.provision.rules[0].run_after = { id: 1 };
+      const response = await request(app.express)
+        .post(`${catalog(destinationCloud)}/import`)
+        .set('Cookie', [importerCookie])
+        .send(invalid)
+        .expect(422);
+      expect(response.text).to.include('rules[0].run_after');
+      expect(await profiles().countBy({ userId: importer.id })).to.eq(0);
+    }
+    await request(app.express)
+      .post(`${catalog(destinationCloud)}/import`)
+      .set('Cookie', [importerCookie])
+      .send(exported.body)
+      .expect(201);
+    const destination = await makeSide(destinationCloud, 'firewall', 'destination');
+    await manager().getRepository(Firewall).update(destination.id, {
+      install_communication: FirewallInstallCommunication.SSH,
+      options: 0,
+    });
+    const apply = (version: string, mode: string) =>
+      request(app.express)
+        .post(`${catalog(destinationCloud)}/${code}/${version}/apply`)
+        .set('Cookie', [importerCookie])
+        .send({ target: { kind: 'firewall', id: destination.id }, mode });
+    for (const mode of ['dry_run', 'replace_defaults']) {
+      const response = await apply('latest', mode).expect(422);
+      const result = response.body.data;
+      expect(result.applied).to.eq(false);
+      expect(result.createdRules).to.deep.eq([]);
+      expect(result.errors).to.deep.eq([
+        'Rule 1: the VyOS compiler only runs the code of hook script rules, so run_before and run_after cannot be preserved.',
+        'Catch-all rule of INPUT IPv4: the VyOS compiler only runs the code of hook script rules, so run_after cannot be preserved.',
+      ]);
+      expect(await Firewall.getFirewallOptions(destinationCloud.id, destination.id)).to.eq(0);
+      expect(await policyRules(destination.master)).to.deep.eq([]);
+      expect(await marksOf(destinationCloud)).to.deep.eq([]);
+    }
+    const preview = await apply('previous', 'dry_run').expect(200);
+    expect(
+      preview.body.data.createdRules.find((rule) => rule.policyTypeId === OUTPUT6),
+    ).to.deep.include({ mark: MARK, run_before: BEFORE, run_after: AFTER });
+    expect(fs.existsSync(marker)).to.eq(false);
+  });
 
   for (const sourceKind of ['firewall', 'cluster'] as const) {
     for (const targetKind of ['firewall', 'cluster'] as const) {
@@ -333,6 +460,7 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
         expect(preview.body.data.createdRules.map((rule) => rule.comment)).to.have.members([
           ...expected.keys(),
         ]);
+        expect(byComment(preview.body.data.createdRules)).to.deep.eq(expected);
         expect(preview.body.data.warnings).to.include(
           `Mark ${MARK.code} ("${MARK.name}") does not exist in the destination FWCloud: the application creates it for ${marked.join(', ')}.`,
         );
@@ -370,15 +498,18 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
             mark_fwcloud: destinationCloud.id,
           });
         }
-        // Nothing else about the rules changed.
+        // Nothing else about the rules changed: state, LOG and stateless options, negation and
+        // validity period included.
         const settings = (rows: typeof rules) =>
-          rows.map(({ type, comment, action, active, options, negate }) => [
+          rows.map(({ type, comment, action, active, options, negate, time_start, time_end }) => [
             type,
             comment,
             action,
             active,
             options,
             negate,
+            time_start,
+            time_end,
           ]);
         expect(settings(rules)).to.deep.eq(settings(sourceRulesBefore));
 
