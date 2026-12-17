@@ -230,6 +230,7 @@ interface SnapshotSystemRuleRow {
 /** A policy_r row, with the code, name and comment of the mark it references. */
 interface SnapshotRuleRow extends ProfileRuleMarkScriptRow {
   id: number;
+  mark_id: number | null;
   type: number;
   rule_order: number;
   action: number;
@@ -639,6 +640,7 @@ export class ReplicationProfileSnapshotService extends Service {
     // rather than the interface's entire address set or an In/Out restriction.
     const { rules, catchAllRules, objectRuleLabels } = await this.capturePolicyRules(
       resolved.firewall.id,
+      fwCloudId,
       resolved.nodeRoleById,
       roleByInterfaceId,
       loopbackInterfaceIds,
@@ -875,6 +877,7 @@ export class ReplicationProfileSnapshotService extends Service {
    */
   private async capturePolicyRules(
     firewallId: number,
+    fwCloudId: number,
     nodeRoleById: Map<number, string>,
     roleByInterfaceId: Map<number, string>,
     loopbackInterfaceIds: Set<number>,
@@ -886,15 +889,25 @@ export class ReplicationProfileSnapshotService extends Service {
     objectRuleLabels: Map<string, Set<string>>;
   }> {
     const typeIds = CAPTURED_POLICIES.map((policy) => policy.typeId);
-    // The mark travels as its code, name and comment: its id only exists in the source FWCloud.
+    // Keep the reference separate from the scoped join to distinguish a missing mark from no mark.
     const rules = await dbQuery<SnapshotRuleRow>(
       `SELECT R.id, R.type, R.rule_order, R.action, R.active, R.special, R.comment, R.negate, R.options,
-              R.time_start, R.time_end, R.fw_apply_to, R.run_before, R.run_after,
+              R.time_start, R.time_end, R.fw_apply_to, R.run_before, R.run_after, R.mark AS mark_id,
               M.code AS mark_code, M.name AS mark_name, M.comment AS mark_comment
-       FROM policy_r R LEFT JOIN mark M ON M.id = R.mark
+       FROM policy_r R LEFT JOIN mark M ON M.id = R.mark AND M.fwcloud = ?
        WHERE R.firewall = ? AND R.type IN (${sqlPlaceholders(typeIds.length)}) ORDER BY R.rule_order`,
-      [firewallId, ...typeIds],
+      [fwCloudId, firewallId, ...typeIds],
     );
+    const errors: string[] = [];
+    for (const rule of rules) {
+      if (rule.mark_id !== null && rule.mark_code === null) {
+        const policy = CAPTURED_POLICIES.find(({ typeId }) => typeId === Number(rule.type))!;
+        errors.push(
+          `${this.ruleLabel(rule, policy.label)} cannot be captured: its mark cannot be resolved in the source FWCloud.`,
+        );
+      }
+    }
+
     const nonSpecialRules = rules.filter((rule) => rule.special === 0);
     const catchAllRows = rules.filter((rule) => rule.special === SPECIAL_CATCHALL);
     const rulesByType = new Map<number, SnapshotRuleRow[]>();
@@ -932,7 +945,6 @@ export class ReplicationProfileSnapshotService extends Service {
 
     const captured: SnapshotProvisionRule[] = [];
     const objectRuleLabels = new Map<string, Set<string>>();
-    const errors: string[] = [];
     const catchAllRules = this.captureCatchAllRules(catchAllRows, refsOf, errors);
     errors.push(...this.specialRuleMarkScriptErrors(rules));
 
@@ -1033,7 +1045,10 @@ export class ReplicationProfileSnapshotService extends Service {
           active: !!rule.active,
           options: rule.options,
           ...(rule.comment ? { comment: rule.comment } : {}),
-          ...markScripts,
+          // A catch-all updates an existing rule. Omission would keep the destination's settings.
+          mark: markScripts.mark ?? null,
+          run_before: markScripts.run_before ?? null,
+          run_after: markScripts.run_after ?? null,
         },
       ];
     });

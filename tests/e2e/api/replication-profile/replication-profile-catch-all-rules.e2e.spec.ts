@@ -6,6 +6,7 @@ import db from '../../../../src/database/database-manager';
 import { Firewall, FireWallOptMask } from '../../../../src/models/firewall/Firewall';
 import { FwCloud } from '../../../../src/models/fwcloud/FwCloud';
 import { Interface } from '../../../../src/models/interface/Interface';
+import { Mark } from '../../../../src/models/ipobj/Mark';
 import { PolicyRule, PolicyRuleOptMask } from '../../../../src/models/policy/PolicyRule';
 import { PolicyTypesMap } from '../../../../src/models/policy/PolicyType';
 import { getProvisionRulePositions } from '../../../../src/models/replication-profile/policy-replication.service';
@@ -30,8 +31,12 @@ interface CatchAllRow {
   action: number;
   active: number;
   options: number;
+  mark: number | null;
+  run_before: string | null;
+  run_after: string | null;
 }
 
+const INPUT4 = PolicyTypesMap.get('IPv4:INPUT');
 const OUTPUT4 = PolicyTypesMap.get('IPv4:OUTPUT');
 const FORWARD4 = PolicyTypesMap.get('IPv4:FORWARD');
 const INPUT6 = PolicyTypesMap.get('IPv6:INPUT');
@@ -54,8 +59,15 @@ const EXPECTED = [
   { chain: 'input', ipVersion: 6, action: 'accept', active: true, options: 0 },
   { chain: 'output', ipVersion: 6, action: 'accept', active: true, options: 2 },
   { chain: 'forward', ipVersion: 6, action: 'deny', active: true, options: 0 },
-].map((rule) => ({ ...rule, comment: 'Catch-all rule.' }));
+].map((rule) => ({
+  ...rule,
+  comment: 'Catch-all rule.',
+  mark: null,
+  run_before: null,
+  run_after: null,
+}));
 const CHANGES = [
+  'Catch-all rule of INPUT IPv4: mark 300 -> none, run_before removed, run_after removed.',
   'Catch-all rule of OUTPUT IPv4: action ACCEPT -> DENY.',
   'Catch-all rule of FORWARD IPv4: action DENY -> REJECT, options 0 -> 4.',
   'Catch-all rule of INPUT IPv6: action DENY -> ACCEPT.',
@@ -78,7 +90,7 @@ describe(describeName('Replication profile catch-all rules E2E Tests'), () => {
     profiles().findOneByOrFail({ code, userId, versionSlot: 'latest' });
   const catchAlls = (firewall: Firewall): Promise<CatchAllRow[]> =>
     manager().query(
-      'SELECT id, type, action, active, options FROM policy_r WHERE firewall = ? AND special = 2 ORDER BY type, id',
+      'SELECT id, type, action, active, options, mark, run_before, run_after FROM policy_r WHERE firewall = ? AND special = 2 ORDER BY type, id',
       [firewall.id],
     );
   const forwardPolicy = async (firewall: Firewall) =>
@@ -251,8 +263,17 @@ describe(describeName('Replication profile catch-all rules E2E Tests'), () => {
           stored.provision,
         );
 
-        // FWCloud B: OUTPUT accepts, as FWCloud creates it.
+        // INPUT has the same action but carries a mark and scripts absent from the source.
         const destination = await makeSide(destinationCloud, targetKind, 'destination');
+        const mark = await manager().getRepository(Mark).save({
+          code: 300,
+          name: 'Old route',
+          fwCloudId: destinationCloud.id,
+        });
+        await manager().query(
+          'UPDATE policy_r SET mark = ?, run_before = ?, run_after = ? WHERE firewall = ? AND type = ? AND special = 2',
+          [mark.id, 'echo before', 'echo after', destination.master.id, INPUT4],
+        );
         const destinationBefore = await catchAlls(destination.master);
         expect(destinationBefore.find((row) => row.type === OUTPUT4)).to.include({ action: 1 });
         const apply = (mode: 'dry_run' | 'replace_defaults') =>
@@ -286,6 +307,7 @@ describe(describeName('Replication profile catch-all rules E2E Tests'), () => {
         const preview = await apply('dry_run');
         expect(preview.body.data.errors).to.deep.eq([]);
         expect(changes(preview.body.data).filter((change) => change.changed)).to.deep.eq([
+          { policy: 'INPUT IPv4', changed: true, from: 'deny', to: 'deny' },
           { policy: 'OUTPUT IPv4', changed: true, from: 'accept', to: 'deny' },
           { policy: 'FORWARD IPv4', changed: true, from: 'deny', to: 'reject' },
           { policy: 'INPUT IPv6', changed: true, from: 'deny', to: 'accept' },
@@ -316,6 +338,11 @@ describe(describeName('Replication profile catch-all rules E2E Tests'), () => {
           ]),
         );
         expect(after.find((row) => row.type === OUTPUT4)).to.include({ action: 2 });
+        expect(after.find((row) => row.type === INPUT4)).to.include({
+          mark: null,
+          run_before: null,
+          run_after: null,
+        });
         expect(await forwardPolicy(destination.master)).to.deep.eq([
           [1, 'Stateful firewall rule.'],
           [0, 'LAN out'],
@@ -323,7 +350,7 @@ describe(describeName('Replication profile catch-all rules E2E Tests'), () => {
         ]);
 
         // The compiled final rules match FWCloud A's: OUTPUT drops, FORWARD logs and rejects.
-        for (const type of [OUTPUT4, FORWARD4, INPUT6]) {
+        for (const type of [INPUT4, OUTPUT4, FORWARD4, INPUT6]) {
           expect(await compiledCatchAll(destinationCloud, destination.master, type)).to.eq(
             await compiledCatchAll(sourceCloud, source.master, type),
           );
