@@ -542,7 +542,7 @@ class SnapshotValueCollector {
  * Builds custom replication ("policy template") profiles by capturing the
  * current structure of an existing firewall or cluster: its interfaces become
  * the profile's logical roles, its filter/NAT policies become declarative
- * `provision`/`policyStructure` rules, and its VPNs become `vpnTemplate`
+ * `provision` rules, and its VPNs become `vpnTemplate`
  * definitions. The captured profile is
  * self-contained, so it can later be applied without the source firewall.
  *
@@ -661,7 +661,8 @@ export class ReplicationProfileSnapshotService extends Service {
       values,
       warnings,
     );
-    const policyStructure = {
+    // The only copy of the policy (see getProfileProvisioningSource()): an editor reads it too.
+    const provision = {
       interfaces: profileInterfaces,
       rules,
       ...(catchAllRules.length ? { catchAllRules } : {}),
@@ -678,8 +679,7 @@ export class ReplicationProfileSnapshotService extends Service {
         supportedRoles: roles,
       },
       firewallSettings: resolved.firewallSettings,
-      policyStructure,
-      provision: policyStructure,
+      provision,
       ...(vpnTemplate ? { vpnTemplate } : {}),
       sourceRef: {
         kind: source.kind,

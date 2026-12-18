@@ -225,7 +225,7 @@ describe(describeName('Replication profile cluster node selection E2E Tests'), (
     );
     expect(nodeRolesOf(stored.provision.rules)).to.deep.eq(EXPECTED_NODE_ROLES);
     expect(stored.provision.rules[2]).not.to.have.property('nodeRole');
-    expect(stored.policyStructure.rules).to.deep.eq(stored.provision.rules);
+    expect(stored).not.to.have.property('policyStructure');
     // Node roles, never database ids, identify the nodes in the template.
     expect(
       stored.topologyPreset.nodes.map(({ role, name, required }) => ({ role, name, required })),
@@ -254,7 +254,7 @@ describe(describeName('Replication profile cluster node selection E2E Tests'), (
       .expect(201);
     const saved = loadReplicationProfileModel(await latest(owner.id));
     expect(saved.provision).to.deep.eq(stored.provision);
-    expect(saved.policyStructure).to.deep.eq(stored.policyStructure);
+    expect(saved).not.to.have.property('policyStructure');
 
     const exported = await request(app.express)
       .get(`${catalog(otherCloud)}/${code}/export`)

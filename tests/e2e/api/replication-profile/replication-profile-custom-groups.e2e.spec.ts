@@ -255,7 +255,7 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
       const profile = await capture(kind, sourceCluster?.cluster.id ?? source.id);
       const model = JSON.parse(JSON.stringify(loadReplicationProfileModel(profile)));
       expect(model.provision.rules).to.have.length(2);
-      expect(model.policyStructure.rules).to.deep.eq(model.provision.rules);
+      expect(model).not.to.have.property('policyStructure');
       expect(model.objectReferences).to.have.length(2);
       for (const [group, objects, objectType] of [
         [addressGroup, addresses, 'group'],

@@ -1842,7 +1842,8 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         run_after: null,
       }));
       expect(model.provision.catchAllRules).to.deep.eq(expected);
-      expect(model.policyStructure.catchAllRules).to.deep.eq(expected);
+      // Captured once, as the only copy of the policy an editor and an application read.
+      expect(model).not.to.have.property('policyStructure');
       // Final actions are not rules of their own: the untouched defaults are still left out.
       expect(model.provision.rules).to.deep.eq([]);
       // The saved, exported and reparsed template keeps every final action.
@@ -2014,7 +2015,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       ]);
 
       const model = JSON.parse(JSON.stringify(loadReplicationProfileModel(profile)));
-      expect(model.policyStructure.rules).to.deep.eq(model.provision.rules);
+      expect(model).not.to.have.property('policyStructure');
       writeReplicationProfileModel(profile, model);
       const reloaded = loadReplicationProfileModel(profile);
       expect(reloaded).to.deep.eq(model);
@@ -2500,7 +2501,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       const rules = getProvision(profile).rules;
       expect(nodeRoles(rules)).to.deep.eq(expected);
       expect(rules[2]).not.to.have.property('nodeRole');
-      expect((model.policyStructure as { rules: CapturedRule[] }).rules).to.deep.eq(rules);
+      expect(model).not.to.have.property('policyStructure');
       // Applying a node's rules needs that node, so it is no longer optional.
       const topologyPreset = model.topologyPreset as {
         nodes: Array<{ role: string; required: boolean }>;
@@ -2561,9 +2562,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       const settings = (rules: CapturedRule[]) =>
         rules.map((rule) => [rule.comment, rule.nodeRole, rule.active]);
       expect(settings(getProvision(profile).rules)).to.deep.eq(expected);
-      expect(settings((model.policyStructure as { rules: CapturedRule[] }).rules)).to.deep.eq(
-        expected,
-      );
+      expect(model).not.to.have.property('policyStructure');
       // A disabled rule is recreated on its node, so that node is required too.
       expect(
         (model.topologyPreset as { nodes: Array<{ role: string; required: boolean }> }).nodes.map(
@@ -3267,7 +3266,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
           { kind: 'external', referenceId: serviceReference.referenceId },
         ]);
         expect(rules[1].services).to.deep.eq(rules[0].services);
-        expect(model.policyStructure.rules).to.deep.eq(rules);
+        expect(model).not.to.have.property('policyStructure');
         writeReplicationProfileModel(saved, model);
         expect(loadReplicationProfileModel(saved)).to.deep.eq(model);
         expect(getProfileProvisioning(loadReplicationProfileModel(saved)).rules).to.have.length(2);
@@ -3349,7 +3348,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       expect(model.objectReferences.map((reference) => reference.snapshot.name)).to.include.members(
         ['OFFICE_NAT_NETWORKS', 'OFFICE_NAT_SERVICES', tcp.name],
       );
-      expect(model.policyStructure.rules).to.deep.eq(model.provision.rules);
+      expect(model).not.to.have.property('policyStructure');
       writeReplicationProfileModel(profile, model);
       expect(loadReplicationProfileModel(profile)).to.deep.eq(model);
     });
@@ -3496,7 +3495,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       const byComment = (rules: CapturedRule[]) =>
         new Map(rules.map((rule) => [rule.comment, markAndScripts(rule)]));
       expect(byComment(model.provision.rules)).to.deep.eq(EXPECTED);
-      expect(model.policyStructure.rules).to.deep.eq(model.provision.rules);
+      expect(model).not.to.have.property('policyStructure');
       // Nothing else changes: a rule with all three is the rule without them, plus them.
       const [all, neither] = ['All three', 'Neither'].map((comment) => {
         const rule = model.provision.rules.find((entry) => entry.comment === comment);

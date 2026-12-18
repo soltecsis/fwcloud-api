@@ -571,11 +571,9 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .expect(201);
       expect(captured.body.data.warnings).to.deep.eq([]);
       expect(captured.body.data.model.provision.rules[0].negate).to.eq('22');
-      expect(captured.body.data.model.policyStructure.rules[0].negate).to.eq('22');
       expect(captured.body.data.model.provision.rules[0].options).to.eq(6);
-      expect(captured.body.data.model.policyStructure.rules[0].options).to.eq(6);
       expect(captured.body.data.model.provision.rules[0]).to.include(dates);
-      expect(captured.body.data.model.policyStructure.rules[0]).to.include(dates);
+      expect(captured.body.data.model).not.to.have.property('policyStructure');
 
       const detail = await request(app.express)
         .get(`${profileUrl}/latest`)
@@ -588,7 +586,6 @@ describe(describeName('Replication Profile E2E Tests'), () => {
 
       // Editing the template removes interface negation and negates its existing service instead.
       editedModel.provision.rules[0].negate = '9';
-      editedModel.policyStructure.rules[0].negate = '9';
       await request(app.express)
         .post(`${profileUrl}/versions`)
         .set('Cookie', [attachSession(adminUserSessionId)])
@@ -605,11 +602,9 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .set('Cookie', [attachSession(adminUserSessionId)])
         .expect(200);
       expect(saved.body.data.model.provision.rules[0].negate).to.eq('9');
-      expect(saved.body.data.model.policyStructure.rules[0].negate).to.eq('9');
       expect(saved.body.data.model.provision.rules[0].options).to.eq(6);
-      expect(saved.body.data.model.policyStructure.rules[0].options).to.eq(6);
       expect(saved.body.data.model.provision.rules[0]).to.include(dates);
-      expect(saved.body.data.model.policyStructure.rules[0]).to.include(dates);
+      expect(saved.body.data.model).not.to.have.property('policyStructure');
 
       const applied = await request(app.express)
         .post(`${profileUrl}/latest/apply`)

@@ -227,7 +227,7 @@ describe(describeName('Replication profile catch-all rules E2E Tests'), () => {
           fs.readFileSync(resolveReplicationProfileTemplatePath(await latest(owner.id)), 'utf8'),
         );
         expect(stored.provision.catchAllRules).to.deep.eq(EXPECTED);
-        expect(stored.policyStructure.catchAllRules).to.deep.eq(EXPECTED);
+        expect(stored).not.to.have.property('policyStructure');
         expect(stored.provision.rules.map((rule) => rule.comment)).to.deep.eq(['LAN out']);
 
         // The editor loads the template and saves it again; another user imports its export.

@@ -217,7 +217,7 @@ describe(describeName('Replication profile disabled rules E2E Tests'), () => {
         const file = resolveReplicationProfileTemplatePath(await latest(owner.id));
         const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
         expect(states(stored.provision.rules)).to.deep.eq(EXPECTED);
-        expect(stored.policyStructure.rules).to.deep.eq(stored.provision.rules);
+        expect(stored).not.to.have.property('policyStructure');
         const sshReference = stored.objectReferences.find(
           (reference) => reference.sourceObjectId === ssh.id,
         );
@@ -250,7 +250,6 @@ describe(describeName('Replication profile disabled rules E2E Tests'), () => {
           .set('Cookie', [ownerCookie])
           .expect(200);
         expect(states(detail.body.data.model.provision.rules)).to.deep.eq(EXPECTED);
-        expect(states(detail.body.data.model.policyStructure.rules)).to.deep.eq(EXPECTED);
         await request(app.express)
           .post(`${catalog(destinationCloud)}/${code}/versions`)
           .set('Cookie', [ownerCookie])
@@ -264,7 +263,7 @@ describe(describeName('Replication profile disabled rules E2E Tests'), () => {
           .expect(201);
         const saved = loadReplicationProfileModel(await latest(owner.id));
         expect(saved.provision).to.deep.eq(stored.provision);
-        expect(saved.policyStructure).to.deep.eq(stored.policyStructure);
+        expect(saved).not.to.have.property('policyStructure');
         const exported = await request(app.express)
           .get(`${catalog(destinationCloud)}/${code}/export`)
           .set('Cookie', [ownerCookie])

@@ -286,12 +286,10 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
       run_before: 'echo edited',
       run_after: AFTER,
     };
-    for (const structure of [model.provision, model.policyStructure]) {
-      structure.rules = [editedRule];
-      structure.catchAllRules = [
-        { chain: 'input', ipVersion: 4, action: 'deny', run_after: AFTER },
-      ];
-    }
+    model.provision.rules = [editedRule];
+    model.provision.catchAllRules = [
+      { chain: 'input', ipVersion: 4, action: 'deny', run_after: AFTER },
+    ];
     await request(app.express)
       .post(`${catalog(sourceCloud)}/${code}/versions`)
       .set('Cookie', [ownerCookie])
@@ -382,7 +380,7 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
           ),
         );
         expect(byComment(stored.provision.rules)).to.deep.eq(expected);
-        expect(stored.policyStructure.rules).to.deep.eq(stored.provision.rules);
+        expect(stored).not.to.have.property('policyStructure');
         expect(JSON.stringify(stored)).not.to.include(`"mark":${sourceMark.id}`);
 
         // The editor loads it and saves a new version: latest and previous both keep them.
@@ -390,7 +388,7 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
           .get(`${catalog(destinationCloud)}/${code}/latest`)
           .set('Cookie', [ownerCookie])
           .expect(200);
-        expect(byComment(detail.body.data.model.policyStructure.rules)).to.deep.eq(expected);
+        expect(byComment(detail.body.data.model.provision.rules)).to.deep.eq(expected);
         await request(app.express)
           .post(`${catalog(destinationCloud)}/${code}/versions`)
           .set('Cookie', [ownerCookie])
@@ -405,7 +403,7 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
         for (const version of ['latest', 'previous'] as const) {
           const model = loadReplicationProfileModel(await slot(owner.id, version));
           expect(model.provision, version).to.deep.eq(stored.provision);
-          expect(model.policyStructure, version).to.deep.eq(stored.policyStructure);
+          expect(model, version).not.to.have.property('policyStructure');
         }
 
         // Another user imports its export.
