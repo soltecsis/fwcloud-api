@@ -668,10 +668,13 @@ function firstValueOrParamRef(
   return null;
 }
 
-function parseProvisionAddresses(value: unknown): PolicyReplicationProvisionAddress[] {
-  const items = Array.isArray(value) ? value : value === undefined ? [] : [value];
+/** Addresses, rule objects and services accept a single entry or a list. */
+function provisionItems(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : value === undefined ? [] : [value];
+}
 
-  return items
+function parseProvisionAddresses(value: unknown): PolicyReplicationProvisionAddress[] {
+  return provisionItems(value)
     .map((item): PolicyReplicationProvisionAddress | null => {
       if (isReplicationProfileParameterRef(item)) {
         return { value: item };
@@ -695,7 +698,7 @@ function parseProvisionAddresses(value: unknown): PolicyReplicationProvisionAddr
         ? null
         : {
             value: inner,
-            name: firstNonEmptyString(record, ['name']) ?? undefined,
+            name: asReplicationProfileNonEmptyString(record.name) ?? undefined,
             ...pickProfileFields(record, ['comment', 'ipVersion', 'diff_serv', 'options']),
           };
     })
@@ -762,33 +765,25 @@ function parseProvisionRule(
   }
 
   // A single role or a list of roles: FWCloud's In/Out positions accept several interfaces.
-  const inRoles = readRoleList(record.inRole ?? record.inRoles ?? record.sourceRole).map((role) =>
+  let inRoles = readRoleList(record.inRole ?? record.inRoles ?? record.sourceRole).map((role) =>
     ensureInterface(role),
   );
-  const outRoles = readRoleList(record.outRole ?? record.outRoles ?? record.destinationRole).map(
+  let outRoles = readRoleList(record.outRole ?? record.outRoles ?? record.destinationRole).map(
     (role) => ensureInterface(role),
   );
-
-  const comment = typeof record.comment === 'string' ? record.comment : undefined;
 
   let source = parseProvisionRuleSide(record.source, ensureInterface);
   let destination = parseProvisionRuleSide(record.destination, ensureInterface);
 
   // Legacy shorthand: a side made only of an interface reference means the
   // rule's inbound/outbound interface, not a source/destination object.
-  let effectiveInRoles = inRoles;
-  let effectiveOutRoles = outRoles;
-
-  if (effectiveInRoles.length === 0 && isSoleLegacyInterfaceShorthand(record.source, source)) {
-    effectiveInRoles = [source[0].role];
+  if (inRoles.length === 0 && isSoleLegacyInterfaceShorthand(record.source, source)) {
+    inRoles = [source[0].role];
     source = [];
   }
 
-  if (
-    effectiveOutRoles.length === 0 &&
-    isSoleLegacyInterfaceShorthand(record.destination, destination)
-  ) {
-    effectiveOutRoles = [destination[0].role];
+  if (outRoles.length === 0 && isSoleLegacyInterfaceShorthand(record.destination, destination)) {
+    outRoles = [destination[0].role];
     destination = [];
   }
 
@@ -798,8 +793,8 @@ function parseProvisionRule(
     action: isReplicationProfileStringValue(record.action, REPLICATION_PROFILE_RULE_ACTIONS)
       ? record.action
       : 'accept',
-    inRoles: effectiveInRoles,
-    outRoles: effectiveOutRoles,
+    inRoles,
+    outRoles,
     source,
     destination,
     services: parseProvisionServices(record.service ?? record.services),
@@ -812,7 +807,7 @@ function parseProvisionRule(
     // neither HTTP validation nor a direct application can silently drop a negation, enable a
     // disabled rule or apply a node's rule to every node.
     ...pickProfileFields(record, PROVISION_RULE_SETTINGS_FIELDS),
-    comment,
+    comment: optionalComment(record),
   };
 }
 
@@ -868,9 +863,7 @@ function parseProvisionRuleSide(
   value: unknown,
   ensureInterface: (role: string) => string,
 ): PolicyReplicationProvisionObject[] {
-  const items = Array.isArray(value) ? value : value === undefined ? [] : [value];
-
-  return items
+  return provisionItems(value)
     .map((item) => parseProvisionObject(item, ensureInterface))
     .filter((item): item is PolicyReplicationProvisionObject => item !== null);
 }
@@ -898,7 +891,7 @@ function parseProvisionObject(
       ])?.toLowerCase() as PolicyReplicationProvisionObject['kind'],
       value:
         firstValueOrParamRef(record, ['value', 'address', 'cidr', 'network', 'ip']) ?? undefined,
-      name: firstNonEmptyString(record, ['name']) ?? undefined,
+      name: asReplicationProfileNonEmptyString(record.name) ?? undefined,
       // Preserve even malformed selectors so validation cannot silently discard an IP reference.
       ...(record.interfaceRole !== undefined
         ? { interfaceRole: record.interfaceRole as string }
@@ -928,7 +921,7 @@ function parseProvisionObject(
   }
 
   const type = firstNonEmptyString(record, ['kind', 'type', 'objectType'])?.toLowerCase();
-  const name = firstNonEmptyString(record, ['name']) ?? undefined;
+  const name = asReplicationProfileNonEmptyString(record.name) ?? undefined;
 
   const standard = parseStandardReference(record);
 
@@ -968,9 +961,7 @@ function parseProvisionObject(
 }
 
 function parseProvisionServices(value: unknown): PolicyReplicationProvisionService[] {
-  const items = Array.isArray(value) ? value : value === undefined ? [] : [value];
-
-  return items
+  return provisionItems(value)
     .map(parseProvisionServiceEntry)
     .filter((item): item is PolicyReplicationProvisionService => item !== null);
 }
