@@ -39,6 +39,10 @@ import {
 } from './replication-profile-catch-all';
 import type { ResolvedProfileObjectReference } from './replication-profile-object-reference';
 import {
+  PROFILE_RULE_MARK_SCRIPT_FIELDS,
+  type ProfileRuleMarkScripts,
+} from './replication-profile-rule-mark-scripts';
+import {
   asReplicationProfileNonEmptyString,
   asReplicationProfileRecord,
   getReplicationProfileRuleIpVersion,
@@ -215,7 +219,12 @@ export interface PolicyReplicationProvisionObject {
   vpnId?: string;
 }
 
-export interface PolicyReplicationProvisionRule extends PolicyRuleValidityPeriod {
+/**
+ * A filter or NAT rule of a template. Its mark and scripts (ProfileRuleMarkScripts) are the rule's
+ * own: omitted, the rule is created without them, as FWCloud creates one.
+ */
+export interface PolicyReplicationProvisionRule
+  extends PolicyRuleValidityPeriod, ProfileRuleMarkScripts {
   chain: ReplicationProfileRuleChain;
   /** IP family of the rule. Defaults to 4. */
   ipVersion: ReplicationProfileIpVersion;
@@ -713,7 +722,10 @@ function parseProvisionInterface(value: unknown): PolicyReplicationProvisionInte
   };
 }
 
-/** Native rule settings of a template rule (nodeRole stands for fw_apply_to), in order. */
+/**
+ * Native rule settings of a template rule (nodeRole stands for fw_apply_to and mark for the mark
+ * it references), in order.
+ */
 const PROVISION_RULE_SETTINGS_FIELDS: readonly (keyof PolicyReplicationProvisionRule)[] = [
   'negate',
   'active',
@@ -721,6 +733,7 @@ const PROVISION_RULE_SETTINGS_FIELDS: readonly (keyof PolicyReplicationProvision
   'time_start',
   'time_end',
   'nodeRole',
+  ...PROFILE_RULE_MARK_SCRIPT_FIELDS,
 ];
 
 function parseProvisionRule(
@@ -1021,7 +1034,7 @@ export interface PolicyReplicationConflict {
   targetRuleId?: number;
 }
 
-export interface PolicyReplicationRulePreview {
+export interface PolicyReplicationRulePreview extends ProfileRuleMarkScripts {
   sourceRuleId: number;
   /** Null until the rule is actually created (dry_run or not applied). */
   targetRuleId: number | null;
@@ -1060,8 +1073,11 @@ export interface PolicyReplicationVpnConversion {
   error?: string;
 }
 
-/** Settings of a catch-all rule, as the destination has them or as the template sets them. */
-export interface PolicyReplicationCatchAllSettings {
+/**
+ * Settings of a catch-all rule, as the destination has them or as the template sets them. A mark
+ * or script it does not have is left out.
+ */
+export interface PolicyReplicationCatchAllSettings extends ProfileRuleMarkScripts {
   /** The policy_r.action code of a destination action catch-all rules cannot have. */
   action: ProfileCatchAllAction | number;
   active: boolean;

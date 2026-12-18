@@ -6,6 +6,11 @@ import {
   isReplicationProfileStringValue,
   type ReplicationProfileIpVersion,
 } from './replication-profile.constants';
+import {
+  getProfileRuleMarkScriptErrors,
+  PROFILE_RULE_MARK_SCRIPT_FIELDS,
+  type ProfileRuleMarkScripts,
+} from './replication-profile-rule-mark-scripts';
 
 /** The filter policies FWCloud ends with a catch-all rule (PolicyRule.checkCatchAllRules). */
 const CHAINS = ['input', 'output', 'forward'] as const;
@@ -19,8 +24,10 @@ const ACTIONS = Object.keys(ACTION_CODES) as ProfileCatchAllAction[];
 /**
  * A catch-all rule of a template: the settings the destination's own catch-all rule of the same
  * policy takes. `catchAllRules` sits next to `rules` in `provision` and `policyStructure`.
+ * Its mark and scripts follow the other settings: omitted, the destination keeps its own; null or
+ * an empty script removes them.
  */
-export interface ProfileCatchAllRule {
+export interface ProfileCatchAllRule extends ProfileRuleMarkScripts {
   chain: ProfileCatchAllChain;
   ipVersion: ReplicationProfileIpVersion;
   /** Required: a template never leaves the action of a policy to the destination's default. */
@@ -33,7 +40,15 @@ export interface ProfileCatchAllRule {
   comment?: string;
 }
 
-const FIELDS: readonly string[] = ['chain', 'ipVersion', 'action', 'active', 'options', 'comment'];
+const FIELDS: readonly string[] = [
+  'chain',
+  'ipVersion',
+  'action',
+  'active',
+  'options',
+  'comment',
+  ...PROFILE_RULE_MARK_SCRIPT_FIELDS,
+];
 
 export function getProfileCatchAllAction(code: number): ProfileCatchAllAction | undefined {
   return ACTIONS.find((action) => ACTION_CODES[action] === Number(code));
@@ -127,6 +142,9 @@ export function getProfileCatchAllRuleErrors(rules: unknown[]): ProfileCatchAllR
     }
     if (rule.comment !== undefined && typeof rule.comment !== 'string') {
       error('Catch-all rule comment must be a string.', 'comment');
+    }
+    for (const markScriptError of getProfileRuleMarkScriptErrors(rule)) {
+      error(`Catch-all rule ${markScriptError.message}`, markScriptError.field);
     }
     for (const field of Object.keys(rule).filter((key) => !FIELDS.includes(key))) {
       error(

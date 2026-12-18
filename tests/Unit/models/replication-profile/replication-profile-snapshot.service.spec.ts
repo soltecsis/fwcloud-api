@@ -8,6 +8,7 @@ import {
 } from '../../../utils/replication-profile-fixtures';
 import { createUser } from '../../../utils/utils';
 import StringHelper from '../../../../src/utils/string.helper';
+import { FwCloud } from '../../../../src/models/fwcloud/FwCloud';
 import { Cluster } from '../../../../src/models/firewall/Cluster';
 import {
   Firewall,
@@ -16,10 +17,12 @@ import {
 } from '../../../../src/models/firewall/Firewall';
 import { Interface } from '../../../../src/models/interface/Interface';
 import { IPObj } from '../../../../src/models/ipobj/IPObj';
+import { Mark } from '../../../../src/models/ipobj/Mark';
 import {
   DefaultPolicyRuleComments,
   PolicyRule,
   PolicyRuleOptMask,
+  SpecialPolicyRules,
 } from '../../../../src/models/policy/PolicyRule';
 import { PolicyCompiler } from '../../../../src/compiler/policy/PolicyCompiler';
 import { PolicyTypesMap } from '../../../../src/models/policy/PolicyType';
@@ -1831,7 +1834,13 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         { chain: 'input', ipVersion: 6, action: 'accept', active: true, options: 0 },
         { chain: 'output', ipVersion: 6, action: 'accept', active: false, options: 2 },
         { chain: 'forward', ipVersion: 6, action: 'deny', active: true, options: 0 },
-      ].map((rule) => ({ ...rule, comment: CATCH_ALL }));
+      ].map((rule) => ({
+        ...rule,
+        comment: CATCH_ALL,
+        mark: null,
+        run_before: null,
+        run_after: null,
+      }));
       expect(model.provision.catchAllRules).to.deep.eq(expected);
       expect(model.policyStructure.catchAllRules).to.deep.eq(expected);
       // Final actions are not rules of their own: the untouched defaults are still left out.
@@ -3408,6 +3417,253 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       expect(warnings).to.be.empty;
       const [rule] = getProvision(profile).rules as unknown as Array<{ inRole: string[] }>;
       expect([...rule.inRole].sort()).to.deep.equal(['ens18', 'ens19']);
+    });
+  });
+
+  describe('rule marks and scripts', () => {
+    const MARK = { code: 4100, name: 'secondary-wan', comment: 'Policy routing through WAN 2' };
+    const BEFORE = 'logger -t fwcloud "before the rule"';
+    const AFTER = 'logger -t fwcloud "after the rule"';
+    const FIELDS = ['mark', 'run_before', 'run_after'];
+    let markId: number;
+
+    beforeEach(async () => {
+      markId = (
+        await db
+          .getSource()
+          .manager.getRepository(Mark)
+          .save({ ...MARK, fwCloudId: fwc.fwcloud.id })
+      ).id;
+    });
+
+    function capture(kind: 'firewall' | 'cluster' = 'firewall', id = source.firewall.id) {
+      return service.createProfileFromSource(
+        { source: { kind, id }, name: `Marks and scripts of a ${kind}` },
+        { fwCloudId: fwc.fwcloud.id, userId: ownerId },
+      );
+    }
+
+    function addRule(policy: string, ruleOrder: number, values: Record<string, unknown>) {
+      return PolicyRule.insertPolicy_r({
+        firewall: source.firewall.id,
+        type: PolicyTypesMap.get(policy),
+        rule_order: ruleOrder,
+        action: 1,
+        active: 1,
+        options: 0,
+        special: 0,
+        ...values,
+      });
+    }
+
+    const markAndScripts = (rule: object) =>
+      Object.fromEntries(Object.entries(rule).filter(([field]) => FIELDS.includes(field)));
+
+    /** Every combination the issue lists, in both families. */
+    async function addMarkedAndScriptedRules(): Promise<void> {
+      const all = { mark: markId, run_before: BEFORE, run_after: AFTER };
+      const rules: [string, string, Record<string, unknown>][] = [
+        ['IPv4:FORWARD', 'Only mark', { mark: markId }],
+        ['IPv4:FORWARD', 'Only run_before', { run_before: BEFORE }],
+        ['IPv4:FORWARD', 'Only run_after', { run_after: AFTER }],
+        ['IPv4:FORWARD', 'All three', all],
+        ['IPv4:FORWARD', 'Neither', { run_before: '', run_after: null }],
+        ['IPv6:OUTPUT', 'IPv6 all three', all],
+        ['IPv6:INPUT', 'IPv6 only run_after', { run_after: AFTER }],
+      ];
+      for (const [index, [policy, comment, values]] of rules.entries()) {
+        await addRule(policy, index + 1, { comment, ...values });
+      }
+    }
+
+    const EXPECTED = new Map<string, Record<string, unknown>>([
+      ['Only mark', { mark: MARK }],
+      ['Only run_before', { run_before: BEFORE }],
+      ['Only run_after', { run_after: AFTER }],
+      ['All three', { mark: MARK, run_before: BEFORE, run_after: AFTER }],
+      ['Neither', {}],
+      ['IPv6 all three', { mark: MARK, run_before: BEFORE, run_after: AFTER }],
+      ['IPv6 only run_after', { run_after: AFTER }],
+    ]);
+
+    it('should capture the mark and each script of every rule on its own, in both families, through JSON and export', async () => {
+      await addMarkedAndScriptedRules();
+
+      const { profile, warnings } = await capture();
+
+      expect(warnings).to.be.empty;
+      const model = loadReplicationProfileModel(profile) as Record<string, any>;
+      const byComment = (rules: CapturedRule[]) =>
+        new Map(rules.map((rule) => [rule.comment, markAndScripts(rule)]));
+      expect(byComment(model.provision.rules)).to.deep.eq(EXPECTED);
+      expect(model.policyStructure.rules).to.deep.eq(model.provision.rules);
+      // Nothing else changes: a rule with all three is the rule without them, plus them.
+      const [all, neither] = ['All three', 'Neither'].map((comment) => {
+        const rule = model.provision.rules.find((entry) => entry.comment === comment);
+        return Object.fromEntries(
+          Object.entries(rule).filter(([field]) => ![...FIELDS, 'comment'].includes(field)),
+        );
+      });
+      expect(all).to.deep.eq(neither);
+      // The mark of the source FWCloud is never referenced by its id.
+      expect(JSON.stringify(model)).not.to.include(`"mark":${markId}`);
+
+      writeReplicationProfileModel(profile, JSON.parse(JSON.stringify(model)));
+      const reloaded = loadReplicationProfileModel(profile);
+      expect(reloaded).to.deep.eq(model);
+      for (const parsed of [reloaded, portableProfileModel(reloaded)]) {
+        expect(
+          byComment(getProfileProvisioning(JSON.parse(JSON.stringify(parsed))).rules as any),
+        ).to.deep.eq(EXPECTED);
+      }
+    });
+
+    it('should capture the marks and scripts of a cluster from its master policy', async () => {
+      await addMarkedAndScriptedRules();
+      const clusterId = await asCluster(source);
+
+      const { profile, warnings } = await capture('cluster', clusterId);
+
+      expect(warnings).to.be.empty;
+      expect(
+        new Map(getProvision(profile).rules.map((rule) => [rule.comment, markAndScripts(rule)])),
+      ).to.deep.eq(EXPECTED);
+    });
+
+    it('should capture the INPUT policy whole once a default rule gains a script', async () => {
+      const lo = await db.getSource().manager.getRepository(Interface).save({
+        name: 'lo',
+        type: '10',
+        interface_type: '10',
+        firewallId: source.firewall.id,
+      });
+      await PolicyRule.insertDefaultPolicy(source.firewall.id, lo.id, 0);
+      await db
+        .getSource()
+        .query(
+          'DELETE R FROM policy_r R JOIN policy_r F ON F.firewall = R.firewall AND F.type = R.type AND F.special = 2 AND F.id < R.id WHERE R.firewall = ? AND R.special = 2',
+          [source.firewall.id],
+        );
+      await db
+        .getSource()
+        .query(
+          'UPDATE policy_r SET run_after = ? WHERE firewall = ? AND type = 1 AND comment = ?',
+          [AFTER, source.firewall.id, DefaultPolicyRuleComments.USEFUL_ICMP],
+        );
+
+      const { profile } = await capture();
+
+      expect(
+        getProvision(profile).rules.map((rule) => [rule.comment, markAndScripts(rule)]),
+      ).to.deep.eq([
+        [DefaultPolicyRuleComments.SELF_HOST_TRAFFIC, {}],
+        [DefaultPolicyRuleComments.USEFUL_ICMP, { run_after: AFTER }],
+      ]);
+    });
+
+    it('should capture the mark and the scripts of a catch-all rule', async () => {
+      await db
+        .getSource()
+        .query(
+          'UPDATE policy_r SET mark = ?, run_before = ?, run_after = ? WHERE firewall = ? AND special = 2 AND type = ?',
+          [markId, BEFORE, AFTER, source.firewall.id, PolicyTypesMap.get('IPv4:FORWARD')],
+        );
+      await db
+        .getSource()
+        .query(
+          'UPDATE policy_r SET run_after = ? WHERE firewall = ? AND special = 2 AND type = ?',
+          [AFTER, source.firewall.id, PolicyTypesMap.get('IPv6:INPUT')],
+        );
+
+      const { profile, warnings } = await capture();
+
+      expect(warnings).to.be.empty;
+      const rules = getProfileProvisioning(loadReplicationProfileModel(profile)).catchAllRules;
+      const empty = { mark: null, run_before: null, run_after: null };
+      expect(rules.map((rule) => [rule.chain, rule.ipVersion, markAndScripts(rule)])).to.deep.eq([
+        ['input', 4, empty],
+        ['output', 4, empty],
+        ['forward', 4, { mark: MARK, run_before: BEFORE, run_after: AFTER }],
+        ['input', 6, { ...empty, run_after: AFTER }],
+        ['output', 6, empty],
+        ['forward', 6, empty],
+      ]);
+    });
+
+    it('should reject unresolved marks even on default, special and catch-all rules', async () => {
+      const manager = db.getSource().manager;
+      const other = await manager
+        .getRepository(FwCloud)
+        .save({ name: 'Other cloud', locked: false });
+      // The source has a mark with the same code, but the referenced mark belongs to another FWCloud.
+      const foreign = await manager.getRepository(Mark).save({
+        code: MARK.code,
+        name: 'Foreign mark',
+        fwCloudId: other.id,
+      });
+      const forward = await addRule('IPv4:FORWARD', 1, { mark: foreign.id, run_before: BEFORE });
+      const icmp = await addRule('IPv4:INPUT', 3, {
+        mark: foreign.id,
+        comment: DefaultPolicyRuleComments.USEFUL_ICMP,
+      });
+      await attachGroup(icmp, 5, getProvisionRulePositions(4, 'input').service);
+      await manager.query(
+        'UPDATE policy_r SET mark = ? WHERE firewall = ? AND type = ? AND special IN (?, ?)',
+        [
+          foreign.id,
+          source.firewall.id,
+          PolicyTypesMap.get('IPv6:INPUT'),
+          SpecialPolicyRules.STATEFUL,
+          SpecialPolicyRules.CATCHALL,
+        ],
+      );
+
+      const error = await expectCaptureFailure({ kind: 'firewall', id: source.firewall.id }, [
+        `FORWARD IPv4 rule 1 [id ${forward}]`,
+        `INPUT IPv4 rule 3 ("${DefaultPolicyRuleComments.USEFUL_ICMP}") [id ${icmp}]`,
+        'INPUT IPv6 rule 1 ("Stateful firewall rule.")',
+        'INPUT IPv6 rule 4 ("Catch-all rule.")',
+      ]);
+      expect(error.message.match(/mark cannot be resolved in the source FWCloud/g)).to.have.length(
+        4,
+      );
+      expect(error.message).not.to.include(foreign.name);
+    });
+
+    it('should fail without persisting and name every rule whose mark or script would be lost', async () => {
+      const nat = await addRule('IPv4:SNAT', 1, { comment: 'Marked NAT', mark: markId });
+      const control = await addRule('IPv4:FORWARD', 1, {
+        comment: 'Control character',
+        run_before: 'echo \u0001',
+      });
+      const hook = await addRule('IPv4:FORWARD', 2, {
+        comment: 'Hook',
+        special: SpecialPolicyRules.HOOKSCRIPT,
+        run_before: BEFORE,
+      });
+      const [{ id: stateful, rule_order: statefulOrder, comment: statefulComment }] = await db
+        .getSource()
+        .query(
+          'SELECT id, rule_order, comment FROM policy_r WHERE firewall = ? AND special = ? AND type = ?',
+          [source.firewall.id, SpecialPolicyRules.STATEFUL, PolicyTypesMap.get('IPv6:INPUT')],
+        );
+      await db
+        .getSource()
+        .query('UPDATE policy_r SET mark = ?, run_after = ? WHERE id = ?', [
+          markId,
+          AFTER,
+          stateful,
+        ]);
+
+      const error = await expectCaptureFailure({ kind: 'firewall', id: source.firewall.id }, []);
+
+      expect(error.message.split('\n')).to.have.members([
+        'Policy capture failed:',
+        `SNAT IPv4 rule 1 ("Marked NAT") [id ${nat}] cannot be captured: mark cannot be set on a NAT rule: FWCloud only marks INPUT, OUTPUT and FORWARD traffic.`,
+        `FORWARD IPv4 rule 1 ("Control character") [id ${control}] cannot be captured: run_before must be null or a script FWCloud accepts: at most 65535 printable ASCII or Latin-1 characters, tabs and line breaks.`,
+        `FORWARD IPv4 rule 2 ("Hook") [id ${hook}] cannot be captured: hook script rules cannot be templated yet, so its run_before script would be lost.`,
+        `INPUT IPv6 rule ${statefulOrder} ("${statefulComment}") [id ${stateful}] cannot be captured: the destination generates this special rule from its firewall options, so its mark ${MARK.code} and run_after script would be lost.`,
+      ]);
     });
   });
 });

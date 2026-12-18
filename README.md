@@ -59,11 +59,32 @@ FWCloud ends each INPUT, OUTPUT and FORWARD policy of both IP families with one 
 ```
 
 - `chain` (`input`, `output` or `forward`), `ipVersion` (`4` or `6`) and `action` are required. `action` is `accept`, `deny` (compiled as DROP) or `reject`, the actions FWCloud allows on a catch-all rule. Each policy can appear only once. Other fields are rejected, because a catch-all rule matches everything that reaches the end of its policy.
-- `active` (boolean), `options` (the native `policy_r.options` bitmask, such as LOG `4` or STATELESS `2`) and `comment` are optional. When one is omitted, the destination keeps its own value.
+- `active` (boolean), `options` (the native `policy_r.options` bitmask, such as LOG `4` or STATELESS `2`), `comment`, `mark`, `run_before` and `run_after` are optional. When one is omitted, the destination keeps its own value. A `null` mark or script removes the destination's. See [Replication profile rule marks and scripts](#replication-profile-rule-marks-and-scripts).
 - Capturing a firewall or cluster stores the catch-all rule of every filter policy, whether or not it was changed from FWCloud's default. A catch-all rule the template cannot represent makes the capture fail with HTTP `422` and names its policy. This applies to an action other than ACCEPT, DENY or REJECT, a restriction to one cluster node, a negation or validity period, a reference to interfaces or objects, or a second catch-all rule in the same policy.
 - Applying a template in `replace_defaults` mode updates the destination's catch-all rule of each listed policy in place, so no second catch-all rule is created. A policy without a catch-all rule gets one as its last rule. The result's `catchAllRules` lists every one with its `previous` and `next` settings, `targetRuleId`, and whether it `changed`. Each change also appears in `warnings`, for example `Catch-all rule of OUTPUT IPv4: action ACCEPT -> DENY.`. A `dry_run` preview reports the same entries without writing anything; a rule it would create has `targetRuleId: null`. `merge` mode never changes existing rules. For each catch-all rule that differs, it reports a `different_catch_all_rule` conflict.
 - An invalid `catchAllRules` entry is rejected with HTTP `422` when the template is saved, imported or validated. It is also rejected before any write when the template is applied. No action is ever replaced by a default.
 - Applying a template never deletes catch-all rules. This includes templates saved before catch-all rules were captured. When a template has no entry for a policy, the destination keeps its own catch-all rule and action, moved below the provisioned rules. A missing entry is never taken as ACCEPT or DENY.
+
+## Replication profile rule marks and scripts
+
+A policy rule's packet mark (`policy_r.mark`) and its `run_before` and `run_after` scripts travel with the rule, in `rules` and `catchAllRules`:
+
+```json
+{
+  "chain": "forward",
+  "ipVersion": 4,
+  "action": "accept",
+  "mark": { "code": 100, "name": "secondary-wan", "comment": "Policy routing through WAN 2" },
+  "run_before": "logger -t fwcloud \"before the rule\"",
+  "run_after": null
+}
+```
+
+- `mark` holds the code, name and optional comment of the FWCloud mark, never its database id. Applying a template uses the destination FWCloud's mark with the same code. If there is none, the application creates it in the objects tree, as the mark API does, and a `dry_run` preview warns that it would. Warnings also name a mark whose template name differs from the destination's. They also name a mark that no active routing rule of the destination uses, or that its routing rules do not cover on a cluster node a marked rule applies to: marking traffic does not route it. SNAT and DNAT rules cannot have a mark. FWCloud compiles marks for IPv4 INPUT, OUTPUT and FORWARD rules only. An IPv6 rule keeps its mark without effect, as it has in FWCloud.
+- `run_before` and `run_after` are the shell code FWCloud places before and after the rule in the generated firewall script. Templates keep them verbatim. Capturing, validating, importing, previewing and applying a template never run them. A script must pass the policy rule API's validation and fit the 65535-byte column. It must not embed credentials (private keys, credentials in URLs, `Authorization` headers, and secret-like variables, options, URL parameters, JSON keys or HTTP headers with a literal value) or reference sensitive local paths (`../`, `/etc/shadow`, `~/.ssh/`, `/run/secrets/`). A secret the firewall keeps is accepted, such as `TOKEN="$TOKEN"`, `TOKEN=$(cat /etc/fwcloud/token)` or `--password-file=/etc/rsync.pass`, and so is prose such as `# token: rotated weekly`. Error messages name the rule, the field and the setting holding a credential, never a value.
+- A missing field, `null` and an empty script all mean that a rule has none. Captured templates store `null` explicitly for catch-all rules, so the destination's catch-all rule ends up like the source's.
+- Capturing fails with HTTP `422` instead of dropping a mark or a script. This happens with an invalid script, a mark that cannot be resolved in the source FWCloud, or a mark or script on a special rule. FWCloud generates the stateful, Docker, CrowdSec and Fail2Ban rules from the firewall options, and hook script rules cannot be templated yet. Saving, importing or applying a template rejects invalid marks and scripts the same way.
+- Applying or previewing a template on a VyOS firewall fails before any write if a rule it would write has scripts: the VyOS compiler only runs the code of hook script rules. Merge mode writes no catch-all rule, so it only reports their differences. If a mark cannot be resolved or created, or a rule cannot be saved, the application stops with an error naming the rule and the field. A rule saved without all of its objects and interfaces would match other traffic, so it is left disabled and the error says so. The rules written before it stay in `createdRules`, and `applied` is `false`. `createdRules` includes the mark and scripts of every rule, so a preview shows what will be recreated.
 
 ## Assisted Profile agent transport
 
