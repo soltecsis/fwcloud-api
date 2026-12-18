@@ -5,6 +5,7 @@ import { ReplicationProfile } from '../../../../src/models/replication-profile/r
 import {
   buildReplicationProfileTemplatePath,
   getCustomReplicationProfileTemplatesDirectory,
+  getReplicationProfileModelHash,
   getReplicationProfileTemplatesDirectory,
   getUserReplicationProfileTemplatesDirectory,
   loadReplicationProfileModel,
@@ -387,6 +388,35 @@ describe(describeName('Replication Profile Template Unit Tests'), () => {
           content,
         );
       }
+    });
+  });
+
+  describe('getReplicationProfileModelHash()', () => {
+    it('should fingerprint the content of a model, whatever the order of its keys', () => {
+      const model = { provision: { rules: [{ chain: 'forward', action: 'accept' }] }, options: {} };
+      const hash = getReplicationProfileModelHash(model);
+
+      expect(hash).to.match(/^[0-9a-f]{64}$/);
+      expect(
+        getReplicationProfileModelHash({
+          options: {},
+          provision: { rules: [{ action: 'accept', chain: 'forward' }] },
+        }),
+      ).to.eq(hash);
+      for (const changed of [
+        { ...model, provision: { rules: [{ chain: 'forward', action: 'deny' }] } },
+        { ...model, provision: { rules: [] } },
+        { ...model, options: { description: 'Edited' } },
+        { ...model, policyStructure: model.provision },
+      ]) {
+        expect(getReplicationProfileModelHash(changed), JSON.stringify(changed)).not.to.eq(hash);
+      }
+      expect(getReplicationProfileModelHash({ list: [1, 2] })).not.to.eq(
+        getReplicationProfileModelHash({ list: [2, 1] }),
+      );
+      expect(getReplicationProfileModelHash({ value: '1' })).not.to.eq(
+        getReplicationProfileModelHash({ value: 1 }),
+      );
     });
   });
 

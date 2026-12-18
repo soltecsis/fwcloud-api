@@ -212,6 +212,30 @@ export function loadReplicationProfileModel(
   return model as ReplicationProfileModel;
 }
 
+/**
+ * Fingerprint of a model's content (SHA-256, hex): a preview returns it, and an application given
+ * it is refused if the model changed since, so a preview never authorizes another policy. The key
+ * order is not content, so it does not count.
+ */
+export function getReplicationProfileModelHash(model: unknown): string {
+  const canonicalJson = (value: unknown): string => {
+    if (Array.isArray(value)) {
+      return `[${value.map(canonicalJson).join(',')}]`;
+    }
+    if (value !== null && typeof value === 'object') {
+      const record = value as Record<string, unknown>;
+      return `{${Object.keys(record)
+        .filter((key) => record[key] !== undefined)
+        .sort()
+        .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+        .join(',')}}`;
+    }
+    return JSON.stringify(value) ?? 'null';
+  };
+
+  return createHash('sha256').update(canonicalJson(model)).digest('hex');
+}
+
 /** Outcome of reading a template where a broken one must not stop the caller. */
 export type ReplicationProfileTemplateRead =
   | { model: ReplicationProfileModel; error: null }

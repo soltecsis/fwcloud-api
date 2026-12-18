@@ -28,7 +28,10 @@ import {
   type ReplicationProfileMutationActor,
 } from '../../models/replication-profile/replication-profile.service';
 import type { ReplicationProfileValidationError } from '../../models/replication-profile/replication-profile-validation.service';
-import { ProfileApplicationService } from '../../models/replication-profile/profile-application.service';
+import {
+  type ProfileApplicationActor,
+  ProfileApplicationService,
+} from '../../models/replication-profile/profile-application.service';
 import {
   loadReplicationProfileModel,
   REPLICATION_PROFILE_VERSION_SLOTS,
@@ -366,27 +369,21 @@ export class ReplicationProfileController extends Controller {
     const replication = this.toPolicyReplicationRequest(body);
 
     const profileApplicationService = await this.profileApplicationService();
-    const result = await profileApplicationService.apply(
-      {
-        user: request.session.user,
-        sessionId: AuditLogHelper.resolveSessionId(request),
-        sourceIp: request.ip ?? null,
-      },
-      {
-        fwCloudId: this._fwCloud.id,
-        profileCode: String(request.params.code),
-        profileVersion: version,
-        expectedScope: body.scope,
-        replication,
-        parameters: body.parameters,
-        objectReplacements: body.objectReplacements,
-        interfaceNameMapping: body.interfaceNameMapping,
-        interfaceAddressOverrides: body.interfaceAddressOverrides,
-        credentials: body.credentials,
-        vpnConnectionIds: body.vpnConnectionIds,
-        convertVpnReferencesToIp: body.convertVpnReferencesToIp,
-      },
-    );
+    const result = await profileApplicationService.apply(this.applicationActor(request), {
+      fwCloudId: this._fwCloud.id,
+      profileCode: String(request.params.code),
+      profileVersion: version,
+      expectedScope: body.scope,
+      replication,
+      parameters: body.parameters,
+      objectReplacements: body.objectReplacements,
+      interfaceNameMapping: body.interfaceNameMapping,
+      interfaceAddressOverrides: body.interfaceAddressOverrides,
+      credentials: body.credentials,
+      vpnConnectionIds: body.vpnConnectionIds,
+      convertVpnReferencesToIp: body.convertVpnReferencesToIp,
+      previewHash: body.previewHash,
+    });
 
     return ResponseBuilder.buildResponse()
       .status(result.errors.length > 0 ? 422 : 200)
@@ -404,25 +401,19 @@ export class ReplicationProfileController extends Controller {
     const body = request.body as ReplicationProfileProvisionVpnDto;
 
     const profileApplicationService = await this.profileApplicationService();
-    const result = await profileApplicationService.provisionVpn(
-      {
-        user: request.session.user,
-        sessionId: AuditLogHelper.resolveSessionId(request),
-        sourceIp: request.ip ?? null,
+    const result = await profileApplicationService.provisionVpn(this.applicationActor(request), {
+      fwCloudId: this._fwCloud.id,
+      profileCode: String(request.params.code),
+      profileVersion: version,
+      replication: {
+        target: { kind: body.target.kind as ReplicationProfileTargetKind, id: body.target.id },
+        mode: 'replace_defaults',
+        nodeRoleMapping: body.nodeRoleMapping,
       },
-      {
-        fwCloudId: this._fwCloud.id,
-        profileCode: String(request.params.code),
-        profileVersion: version,
-        replication: {
-          target: { kind: body.target.kind as ReplicationProfileTargetKind, id: body.target.id },
-          mode: 'replace_defaults',
-          nodeRoleMapping: body.nodeRoleMapping,
-        },
-        parameters: body.parameters,
-        objectReplacements: body.objectReplacements,
-      },
-    );
+      parameters: body.parameters,
+      objectReplacements: body.objectReplacements,
+      previewHash: body.previewHash,
+    });
 
     return ResponseBuilder.buildResponse()
       .status(result.errors.length > 0 ? 422 : 200)
@@ -651,6 +642,14 @@ export class ReplicationProfileController extends Controller {
 
   private resolveUserId(request: Request): number | null {
     return request.session.user?.id ?? request.session.user_id ?? null;
+  }
+
+  private applicationActor(request: Request): ProfileApplicationActor {
+    return {
+      user: request.session.user,
+      sessionId: AuditLogHelper.resolveSessionId(request),
+      sourceIp: request.ip ?? null,
+    };
   }
 
   private mutationActor(request: Request): ReplicationProfileMutationActor {

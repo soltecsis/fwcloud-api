@@ -1104,6 +1104,11 @@ export interface PolicyReplicationResult {
    * recreation plans; a confirmed application recreates them from the saved snapshots.
    */
   missingObjects?: ResolvedProfileObjectReference[];
+  /**
+   * Fingerprint of the template this result comes from (see getReplicationProfileModelHash()).
+   * Given back as the `previewHash` of an application, it is refused if the template changed.
+   */
+  previewHash?: string;
 }
 
 /** A result with nothing done yet, or with nothing but the errors that prevented it. */
