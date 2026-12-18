@@ -48,7 +48,7 @@ Names must be nonempty, at most 255 characters, and cannot contain dots, path se
 
 ## Replication profile catch-all rules
 
-FWCloud ends each INPUT, OUTPUT and FORWARD policy of both IP families with one catch-all rule (`policy_r.special = 2`). Its action decides what happens to the traffic no other rule matches. NAT policies have no catch-all rule. A template keeps these rules in `catchAllRules`, next to `rules`, in `provision` and `policyStructure`:
+FWCloud ends each INPUT, OUTPUT and FORWARD policy of both IP families with one catch-all rule (`policy_r.special = 2`). Its action decides what happens to the traffic no other rule matches. NAT policies have no catch-all rule. A template keeps these rules in `catchAllRules`, next to `rules`, in `provision`:
 
 ```json
 "catchAllRules": [
@@ -85,6 +85,28 @@ A policy rule's packet mark (`policy_r.mark`) and its `run_before` and `run_afte
 - A missing field, `null` and an empty script all mean that a rule has none. Captured templates store `null` explicitly for catch-all rules, so the destination's catch-all rule ends up like the source's.
 - Capturing fails with HTTP `422` instead of dropping a mark or a script. This happens with an invalid script, a mark that cannot be resolved in the source FWCloud, or a mark or script on a special rule. FWCloud generates the stateful, Docker, CrowdSec and Fail2Ban rules from the firewall options, and hook script rules cannot be templated yet. Saving, importing or applying a template rejects invalid marks and scripts the same way.
 - Applying or previewing a template on a VyOS firewall fails before any write if a rule it would write has scripts: the VyOS compiler only runs the code of hook script rules. Merge mode writes no catch-all rule, so it only reports their differences. If a mark cannot be resolved or created, or a rule cannot be saved, the application stops with an error naming the rule and the field. A rule saved without all of its objects and interfaces would match other traffic, so it is left disabled and the error says so. The rules written before it stay in `createdRules`, and `applied` is `false`. `createdRules` includes the mark and scripts of every rule, so a preview shows what will be recreated.
+
+## Replication profile policy copies
+
+A template's policy (its interfaces, rules, catch-all rules, routing and system settings) is `provision`. Templates saved by earlier editors may also hold a copy of it in `policyStructure`, `policy_structure`, `templateStructure` or `template_structure`. A template can never show one policy and apply another:
+
+- `provision` is the policy that is validated, previewed and applied, even when it is empty. Only a template without `provision` uses a copy, the first one in the order above. Capturing a firewall or cluster stores `provision` only.
+- Every copy gets the same validation as `provision`. Copies keep the leniencies of earlier editors where an application reads them the same way: an interface without a role takes its name as the role, `null` interfaces, rules, routing or system settings are empty, and an empty chain is `forward`.
+- When a template has more than one copy, all of them must describe the policy `provision` describes. They are compared as an application reads them, setting by setting: the order of the rules and each rule's chain, IP version, action, interfaces, objects, services, negation, enabled state, options (such as LOG or STATELESS), validity period, cluster node, mark, scripts and comment, then catch-all rules, routing and system settings. Spellings an application reads the same way are equal, such as `FORWARD` and `forward`, an omitted `active` and `true`, or interfaces listed in another order. Values an application treats differently are not, even when one of them is omitted. For example, a rule without a comment is saved with `Provisioned by replication profile.`, so it differs from a rule with an empty comment. A catch-all rule without a mark keeps the destination's, so it differs from one with `"mark": null`, which removes it. Having the same number of rules never makes two copies equal.
+- Each difference is rejected with a `REPLICATION_PROFILE_POLICY_MISMATCH` error, up to ten per copy. The error names the copy and the place where it differs, never a value:
+
+  ```json
+  {
+    "code": "REPLICATION_PROFILE_POLICY_MISMATCH",
+    "message": "model.policyStructure and model.provision describe different policies: they differ at rules[0].action.",
+    "path": "model.policyStructure.rules[0].action",
+    "severity": "error"
+  }
+  ```
+
+  Copies are compared once a template has no other validation error. Saving a profile or a version, and importing either version, return these errors in `errors.profile` with HTTP `422` and write nothing. `POST /fwclouds/:fwcloud/profiles/validate` returns them with `valid: false`.
+- Stored templates are not migrated. A template with one copy, or with copies that describe the same policy, keeps working as stored. A stored template whose copies differ is never repaired, and neither copy is chosen. The catalog lists it with `templateError` (reason `invalid_model`) and `model: null`. Showing, exporting or applying it returns HTTP `500` with the errors in `errors.template`, before anything is written. The `latest` and `previous` versions are checked separately, but an export includes both, so it fails if either is invalid. A new version cannot be saved and a rollback cannot be made while `latest` is invalid. To correct a template, delete the invalid version or the whole profile and create it again. Deleting `latest` restores `previous`.
+- The result of `POST /fwclouds/:fwcloud/profiles/:code/:profileVersion/apply` has a `previewHash` in every mode: the SHA-256 (hex) of the template it read. To apply exactly what a `dry_run` preview showed, send its `previewHash` with the application, and with the VPN provisioning that precedes it (`POST .../:profileVersion/vpn`). If the template has changed since, the request is refused before anything is written, with HTTP `422` and `Replication profile "<name>" (<version>) changed after it was previewed. Preview it again before applying it.`. A refused application returns no `previewHash`, so only a new preview can confirm the new template. The hash covers the template only: parameters, mappings and the target come with each request. Requests without `previewHash` are applied as before. A `previewHash` other than 64 lowercase hexadecimal characters is rejected with HTTP `422`.
 
 ## Assisted Profile agent transport
 
