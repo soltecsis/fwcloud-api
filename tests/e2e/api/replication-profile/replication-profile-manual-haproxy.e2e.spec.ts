@@ -113,7 +113,7 @@ describe('Replication profiles manual HAProxy capture and application E2E', () =
           style: 'manual-style',
           comment: 'Manual multi-block config',
         });
-        expect(saved.policyStructure.system.haproxy).to.deep.eq(saved.provision.system.haproxy);
+        expect(saved).not.to.have.property('policyStructure');
         expect(loadReplicationProfileModel(profile)).to.deep.eq(saved);
         const detail = await request(app.express)
           .get(`${base(clouds[1])}/${code}/latest`)

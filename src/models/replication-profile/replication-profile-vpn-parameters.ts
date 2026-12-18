@@ -1,3 +1,5 @@
+import { PROFILE_POLICY_FIELDS } from './policy-replication.types';
+
 /** Shared with the UI: keep VPN identities and request their deployment settings. */
 export function normalizeProfileVpnRuleParameters<T>(model: T): T {
   type RecordValue = Record<string, any>;
@@ -48,14 +50,7 @@ export function normalizeProfileVpnRuleParameters<T>(model: T): T {
     }
     Object.values(value).forEach(visit);
   };
-  for (const field of [
-    'provision',
-    'policyStructure',
-    'policy_structure',
-    'templateStructure',
-    'template_structure',
-  ])
-    visit(normalized[field]);
+  for (const field of PROFILE_POLICY_FIELDS) visit(normalized[field]);
   const runtime: RecordValue = record(normalized.vpnRuntime) ? normalized.vpnRuntime : {};
   // Only VPN connections a rule actually references (or that referenced client's own server, whose
   // endpoint the client's config needs) get asked for at apply time — an unused connection in the

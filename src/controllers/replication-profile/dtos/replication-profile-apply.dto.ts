@@ -7,6 +7,7 @@ import {
   IsOptional,
   IsPositive,
   IsString,
+  Matches,
   ValidateNested,
   ValidationArguments,
   ValidationOptions,
@@ -22,6 +23,9 @@ import {
   asReplicationProfileRecord,
   REPLICATION_PROFILE_TARGET_KINDS,
 } from '../../../models/replication-profile/replication-profile.constants';
+
+/** A SHA-256 hex digest, as getReplicationProfileModelHash() returns it. */
+export const REPLICATION_PROFILE_PREVIEW_HASH = /^[0-9a-f]{64}$/;
 
 @ValidatorConstraint()
 class IsRoleIdMapConstraint implements ValidatorConstraintInterface {
@@ -192,4 +196,12 @@ export class ReplicationProfileApplyDto {
   @IsOptional()
   @IsRoleIdMap()
   vpnConnectionIds?: Record<string, number>;
+
+  /**
+   * The `previewHash` a preview (mode dry_run) of the same profile version returned. When given,
+   * the application is refused before anything is written if the template changed since.
+   */
+  @IsOptional()
+  @Matches(REPLICATION_PROFILE_PREVIEW_HASH)
+  previewHash?: string;
 }

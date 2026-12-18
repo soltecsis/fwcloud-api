@@ -5,6 +5,8 @@ import {
   portableProfileModel,
   REPLICATION_PROFILE_FORMAT,
 } from '../../../../src/models/replication-profile/replication-profile-portable';
+import { REPLICATION_PROFILE_POLICY_MISMATCH } from '../../../../src/models/replication-profile/replication-profile-policy-copies';
+import { ReplicationProfileValidationException } from '../../../../src/models/replication-profile/replication-profile-validation.service';
 
 describe('Replication profile portable format', () => {
   const document = () => ({
@@ -288,6 +290,47 @@ describe('Replication profile portable format', () => {
       expect(error).to.be.instanceOf(ValidationException);
       expect(error.toResponse().errors).to.deep.eq({ 'profile.isBuiltin': ['Unsupported field.'] });
     }
+  });
+
+  it('rejects a latest or previous version whose copies of the policy contradict each other', () => {
+    const contradictory = {
+      provision: { rules: [{ chain: 'forward', action: 'accept' }] },
+      policyStructure: {
+        rules: [
+          {
+            chain: 'forward',
+            action: 'deny',
+            destination: [{ kind: 'network', value: '192.0.2.0/24' }],
+          },
+        ],
+      },
+    };
+    const valid = { provision: contradictory.provision };
+    const input = document();
+
+    for (const versions of [
+      { latest: { model: contradictory } },
+      { latest: { model: valid }, previous: { model: contradictory } },
+    ]) {
+      try {
+        parseReplicationProfileDocument({ ...input, versions });
+        expect.fail('Expected a policy mismatch');
+      } catch (error) {
+        expect(error).to.be.instanceOf(ReplicationProfileValidationException);
+        expect(error.status).to.eq(422);
+        expect(error.toResponse().errors.profile.map(({ code, path }) => [code, path])).to.deep.eq([
+          [REPLICATION_PROFILE_POLICY_MISMATCH, 'model.policyStructure.rules[0].action'],
+          [REPLICATION_PROFILE_POLICY_MISMATCH, 'model.policyStructure.rules[0].destination'],
+        ]);
+      }
+    }
+    // Each version is checked on its own: a valid previous version is accepted with a valid latest.
+    expect(
+      parseReplicationProfileDocument({
+        ...input,
+        versions: { latest: { model: valid }, previous: { model: valid } },
+      }).versions.previous.model,
+    ).to.deep.eq(valid);
   });
 
   it('preserves independently normalized metadata for the previous version', () => {

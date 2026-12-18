@@ -1,6 +1,10 @@
 import { Type } from 'class-transformer';
-import { IsObject, IsOptional, ValidateNested } from 'class-validator';
-import { IsRoleIdMap, ReplicationProfileApplyTargetDto } from './replication-profile-apply.dto';
+import { IsObject, IsOptional, Matches, ValidateNested } from 'class-validator';
+import {
+  IsRoleIdMap,
+  REPLICATION_PROFILE_PREVIEW_HASH,
+  ReplicationProfileApplyTargetDto,
+} from './replication-profile-apply.dto';
 import type { ProfileObjectReplacement } from '../../../models/replication-profile/replication-profile-object-reference';
 
 /**
@@ -31,4 +35,9 @@ export class ReplicationProfileProvisionVpnDto {
   @IsOptional()
   @IsObject()
   objectReplacements?: Record<string, ProfileObjectReplacement>;
+
+  /** As in apply: nothing is created if the template changed since the preview. */
+  @IsOptional()
+  @Matches(REPLICATION_PROFILE_PREVIEW_HASH)
+  previewHash?: string;
 }

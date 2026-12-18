@@ -49,6 +49,7 @@ import {
 import { ReplicationProfile } from './replication-profile.model';
 import { ReplicationProfileService } from './replication-profile.service';
 import {
+  getReplicationProfileModelHash,
   loadReplicationProfileModel,
   type ReplicationProfileModel,
   type ReplicationProfileVersionSlot,
@@ -139,6 +140,11 @@ export interface ProfileApplicationRequest {
    * discarded after the operation: never persisted nor written to audit logs.
    */
   credentials?: Record<string, unknown>;
+  /**
+   * The `previewHash` of the preview this application confirms. When given, the application is
+   * refused before anything is written if the template is no longer the one previewed.
+   */
+  previewHash?: string;
 }
 
 interface TargetInfo {
@@ -227,9 +233,18 @@ export class ProfileApplicationService extends Service {
       profile = usable.profile;
       target = await this.validateTarget(request);
 
-      const model = normalizeProfileVpnRuleParameters(usable.model);
       const { replication, fwCloudId } = request;
       const { mode } = replication;
+      const previewHash = getReplicationProfileModelHash(usable.model);
+      const staleError = this.stalePreviewError(request, profile, previewHash);
+      if (staleError) {
+        // Without the new fingerprint: only a new preview may show what would be applied now.
+        const result = this.emptyPolicyReplicationResult([staleError], mode);
+        await this.auditAttempt(actor, request, profile, target, startedAt, result);
+        return result;
+      }
+
+      const model = normalizeProfileVpnRuleParameters(usable.model);
       const dryRun = mode === 'dry_run';
       let settingsPlan = await planFirewallSettings(model, replication, fwCloudId);
       const finish = async (result: PolicyReplicationResult): Promise<PolicyReplicationResult> => {
@@ -237,6 +252,7 @@ export class ProfileApplicationService extends Service {
           result.firewallSettings = settingsPlan.settings;
           result.warnings.push(...settingsPlan.warnings);
         }
+        result.previewHash = previewHash;
         await this.auditAttempt(actor, request, profile, target, startedAt, result);
         return result;
       };
@@ -408,6 +424,13 @@ export class ProfileApplicationService extends Service {
         );
         return result;
       };
+      // VPN provisioning only needs a hash when confirming a preview.
+      const staleError =
+        request.previewHash !== undefined &&
+        this.stalePreviewError(request, profile, getReplicationProfileModelHash(usable.model));
+      if (staleError) {
+        return await finish({ connectionIds: {}, errors: [staleError] });
+      }
       const model = normalizeProfileVpnRuleParameters(usable.model);
       const settingsPlan = await planFirewallSettings(
         model,
@@ -418,11 +441,8 @@ export class ProfileApplicationService extends Service {
         return await finish({ connectionIds: {}, errors: settingsPlan.errors });
       }
       // The VPN is created for an application of the profile, which could not use it without them.
-      const objects = await this.resolveObjectReferences(
-        model,
-        getProfileProvisioning(model),
-        request,
-      );
+      const provision = getProfileProvisioning(model);
+      const objects = await this.resolveObjectReferences(model, provision, request);
 
       if (objects.errors.length > 0) {
         return await finish({
@@ -662,6 +682,17 @@ export class ProfileApplicationService extends Service {
       .findOne({ where: { clusterId: target.id, fwCloudId, fwmaster: 1 } });
 
     return master?.id ?? null;
+  }
+
+  /** Why an application confirming a preview cannot go on: the template changed since. */
+  private stalePreviewError(
+    request: ProfileApplicationRequest,
+    profile: ReplicationProfile,
+    previewHash: string,
+  ): string | null {
+    return request.previewHash === undefined || request.previewHash === previewHash
+      ? null
+      : `Replication profile "${profile.name}" (${profile.versionSlot}) changed after it was previewed. Preview it again before applying it.`;
   }
 
   /** A result shape with nothing but the given errors, for auditAttempt()'s summary. */

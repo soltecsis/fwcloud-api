@@ -303,7 +303,7 @@ describe(describeName('Replication profile interface IP rule references E2E Test
         }
       }
     }
-    expect(model.policyStructure.rules).to.deep.eq(model.provision.rules);
+    expect(model).not.to.have.property('policyStructure');
     expect(loadReplicationProfileModel(persisted)).to.deep.eq(model);
     const detail = await request(app.express)
       .get(url(otherCloud))

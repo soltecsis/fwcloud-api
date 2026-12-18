@@ -300,7 +300,7 @@ describe(describeName('Replication profile external object automatic recreation 
         >;
         expect(model.objectReferences).to.have.length(services.length + 1);
         expect(model.provision.rules).to.have.length(services.length + 3);
-        expect(model.policyStructure.rules).to.deep.eq(model.provision.rules);
+        expect(model).not.to.have.property('policyStructure');
         const groupReference = model.objectReferences.find(
           (item) => item.objectType === 'serviceGroup',
         );
@@ -518,7 +518,6 @@ describe(describeName('Replication profile external object automatic recreation 
         ...(sourceCluster ? { nodeRole: 'backup' } : {}),
       });
       model.provision.rules[0].comment = 'Edited application traffic';
-      model.policyStructure.rules[0].comment = 'Edited application traffic';
       // Test authentication starts a new HTTP session for each request.
       await unlockFwCloud(fwCloud.id);
       const edited = await request(app.express)

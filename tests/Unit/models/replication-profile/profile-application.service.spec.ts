@@ -28,7 +28,12 @@ import {
 } from '../../../../src/models/replication-profile/profile-application.service';
 import { PolicyReplicationRequest } from '../../../../src/models/replication-profile/policy-replication.types';
 import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
-import { resolveReplicationProfileTemplatePath } from '../../../../src/models/replication-profile/replication-profile-template';
+import {
+  getReplicationProfileModelHash,
+  loadReplicationProfileModel,
+  resolveReplicationProfileTemplatePath,
+  writeReplicationProfileModel,
+} from '../../../../src/models/replication-profile/replication-profile-template';
 import StringHelper from '../../../../src/utils/string.helper';
 import * as fs from 'fs';
 import * as vpnConfigs from '../../../../src/models/replication-profile/profile-vpn-config-provisioning.service';
@@ -284,6 +289,98 @@ describe(describeName('ProfileApplicationService Unit Tests'), () => {
       expect(data.mode).to.be.eq('dry_run');
       expect(data.status).to.be.eq('success');
       expect(data.applied).to.be.false;
+    });
+  });
+
+  describe('preview fingerprint', () => {
+    const staleMessage = () =>
+      `Replication profile "${profile.name}" (latest) changed after it was previewed. Preview it again before applying it.`;
+    const editTemplate = () =>
+      writeReplicationProfileModel(profile, {
+        ...loadReplicationProfileModel(profile),
+        options: { description: 'Edited after the preview' },
+      });
+
+    it('should return the fingerprint of the previewed template and apply it while unchanged', async () => {
+      const target = await makeTargetFirewall();
+
+      const preview = await service.apply(
+        actor(authorizedUser),
+        makeApplyRequest(target, 'dry_run'),
+      );
+      expect(preview.previewHash).to.eq(
+        getReplicationProfileModelHash(loadReplicationProfileModel(profile)),
+      );
+
+      const result = await service.apply(
+        actor(authorizedUser),
+        makeApplyRequest(target, 'replace_defaults', { previewHash: preview.previewHash }),
+      );
+      expect(result.errors).to.be.empty;
+      expect(result.applied).to.be.true;
+      expect(result.previewHash).to.eq(preview.previewHash);
+    });
+
+    it('should refuse an application confirming a preview of another template before any write', async () => {
+      const target = await makeTargetFirewall();
+      const preview = await service.apply(
+        actor(authorizedUser),
+        makeApplyRequest(target, 'dry_run'),
+      );
+      const rulesBefore = await countTargetRules(target.firewall.id);
+      editTemplate();
+
+      for (const mode of ['replace_defaults', 'merge', 'dry_run'] as const) {
+        const result = await service.apply(
+          actor(authorizedUser),
+          makeApplyRequest(target, mode, { previewHash: preview.previewHash }),
+        );
+
+        expect(result.errors, mode).to.deep.eq([staleMessage()]);
+        expect(result.applied).to.be.false;
+        expect(result.createdRules).to.be.empty;
+        // Only a new preview may tell what would be applied now.
+        expect(result).not.to.have.property('previewHash');
+        expect(await countTargetRules(target.firewall.id)).to.eq(rulesBefore);
+      }
+
+      const failed = (await getAuditEntries()).filter((entry) => entry.status === 422);
+      expect(failed).to.have.length(3);
+      expect(JSON.parse(failed[0].data)).to.deep.include({
+        status: 'failed',
+        applied: false,
+        error: staleMessage(),
+      });
+
+      // An application that confirms no preview is checked as before, against the new template.
+      const result = await service.apply(
+        actor(authorizedUser),
+        makeApplyRequest(target, 'replace_defaults'),
+      );
+      expect(result.errors).to.be.empty;
+      expect(result.previewHash).not.to.eq(preview.previewHash);
+    });
+
+    it('should not create the VPN of a template that changed after its preview', async () => {
+      const target = await makeTargetFirewall();
+      const preview = await service.apply(
+        actor(authorizedUser),
+        makeApplyRequest(target, 'dry_run'),
+      );
+      editTemplate();
+      const provisionVpnResources = sinon.spy(service as any, 'provisionVpnResources');
+
+      try {
+        expect(
+          await service.provisionVpn(
+            actor(authorizedUser),
+            makeApplyRequest(target, 'replace_defaults', { previewHash: preview.previewHash }),
+          ),
+        ).to.deep.eq({ connectionIds: {}, errors: [staleMessage()] });
+        expect(provisionVpnResources.called).to.be.false;
+      } finally {
+        provisionVpnResources.restore();
+      }
     });
   });
 

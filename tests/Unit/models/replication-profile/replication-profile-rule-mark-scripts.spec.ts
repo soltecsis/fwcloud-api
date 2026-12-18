@@ -2,6 +2,7 @@ import { describeName, expect } from '../../../mocha/global-setup';
 import { PolicyReplicationService } from '../../../../src/models/replication-profile/policy-replication.service';
 import { getProfileProvisioning } from '../../../../src/models/replication-profile/policy-replication.types';
 import { getProfileCatchAllRuleErrors } from '../../../../src/models/replication-profile/replication-profile-catch-all';
+import { REPLICATION_PROFILE_POLICY_MISMATCH } from '../../../../src/models/replication-profile/replication-profile-policy-copies';
 import { portableProfileModel } from '../../../../src/models/replication-profile/replication-profile-portable';
 import {
   captureProfileRuleMarkScripts,
@@ -303,12 +304,12 @@ describe(describeName('Replication profile rule marks and scripts Unit Tests'), 
       ).to.deep.eq([]);
       expect(
         validate({ ...rule, mark: null, run_before: AFTER, run_after: undefined }).map(
-          ({ path }) => path,
+          ({ code, path }) => [code, path],
         ),
       ).to.deep.eq([
-        'model.policyStructure.rules[0].mark',
-        'model.policyStructure.rules[0].run_before',
-        'model.policyStructure.rules[0].run_after',
+        [REPLICATION_PROFILE_POLICY_MISMATCH, 'model.policyStructure.rules[0].mark'],
+        [REPLICATION_PROFILE_POLICY_MISMATCH, 'model.policyStructure.rules[0].run_after'],
+        [REPLICATION_PROFILE_POLICY_MISMATCH, 'model.policyStructure.rules[0].run_before'],
       ]);
     });
 
@@ -330,10 +331,9 @@ describe(describeName('Replication profile rule marks and scripts Unit Tests'), 
       ]);
     });
 
-    it('keeps reading structure-only templates as before when their rules have no mark or script', () => {
+    it('keeps reading structure-only templates with null collections and empty chains', () => {
       for (const policyStructure of [
-        { rules: null },
-        { rules: [null, { chain: 'mangle' }, { ipVersion: 5 }] },
+        { rules: null, interfaces: null, routing: null, system: null },
         // Application reads an empty chain as the forward chain, so nothing is skipped.
         {
           rules: [
@@ -347,6 +347,19 @@ describe(describeName('Replication profile rule marks and scripts Unit Tests'), 
           JSON.stringify(policyStructure),
         ).to.deep.eq([]);
       }
+    });
+
+    it('rejects structure rules an application would skip, with or without a mark or script', () => {
+      const errors = validateReplicationProfilePayload({
+        targetKind: 'firewall',
+        model: { policyStructure: { rules: [null, { chain: 'mangle' }, { ipVersion: 5 }] } },
+      });
+
+      expect(errors.map(({ code, path }) => [code, path])).to.deep.eq([
+        ['invalid_rule', 'model.policyStructure.rules[0]'],
+        ['invalid_rule_chain', 'model.policyStructure.rules[1].chain'],
+        ['invalid_rule_ip_version', 'model.policyStructure.rules[2].ipVersion'],
+      ]);
     });
 
     for (const mode of ['replace_defaults', 'merge', 'dry_run'] as const) {

@@ -220,7 +220,7 @@ describe(describeName('Replication profile interface address preservation E2E Te
           });
         }
       }
-      expect(model.policyStructure.interfaces).to.deep.eq(model.provision.interfaces);
+      expect(model).not.to.have.property('policyStructure');
 
       const persisted = await profiles().findOneByOrFail({ code, versionSlot: 'latest' });
       const diskJson = JSON.parse(

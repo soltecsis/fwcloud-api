@@ -356,7 +356,7 @@ export function countProvisionExtras(provision: PolicyReplicationProvision): num
   );
 }
 
-/** Spellings of the editor's structure, the block read when `provision` declares nothing. */
+/** Spellings of the editor's structure, a legacy copy of the policy kept in `provision`. */
 export const POLICY_STRUCTURE_FIELDS = [
   'policyStructure',
   'policy_structure',
@@ -364,27 +364,32 @@ export const POLICY_STRUCTURE_FIELDS = [
   'template_structure',
 ] as const;
 
+/**
+ * Model fields that can hold a copy of the template's policy, the canonical `provision` first.
+ * Every copy a valid model holds describes the same policy (see getProfilePolicyCopyDifferences()),
+ * so the policy the editor shows is the one validated, previewed and applied.
+ */
+export const PROFILE_POLICY_FIELDS = ['provision', ...POLICY_STRUCTURE_FIELDS] as const;
+
 /** A block of a profile model describing what to provision, and the model field holding it. */
 export interface ProfileProvisioningSource {
   field: string;
   value: Record<string, unknown>;
 }
 
-/**
- * The block getProfileProvisioning() reads: `provision` when it declares something, otherwise the
- * editor's structure (`policyStructure` or one of its spellings), otherwise an empty `provision`.
- */
-export function getProfileProvisioningSource(model: unknown): ProfileProvisioningSource | null {
+/** The copies of the policy a model holds, as objects, in PROFILE_POLICY_FIELDS order. */
+export function getProfilePolicyCopies(model: unknown): ProfileProvisioningSource[] {
   const record = asReplicationProfileRecord(model);
-  const provision = asReplicationProfileRecord(record?.provision);
 
-  if (hasProvisionCollections(provision)) {
-    return { field: 'provision', value: provision };
-  }
+  return PROFILE_POLICY_FIELDS.flatMap((field) => {
+    const value = asReplicationProfileRecord(record?.[field]);
+    return value ? [{ field, value }] : [];
+  });
+}
 
-  return (
-    getProfileStructure(record) ?? (provision ? { field: 'provision', value: provision } : null)
-  );
+/** Previews, applications and object references use the first copy, even when it is empty. */
+export function getProfileProvisioningSource(model: unknown): ProfileProvisioningSource | null {
+  return getProfilePolicyCopies(model)[0] ?? null;
 }
 
 /**
@@ -392,7 +397,7 @@ export function getProfileProvisioningSource(model: unknown): ProfileProvisionin
  * model. Returns null for regular (source-based) profiles.
  */
 export function getProfileProvisioning(model: unknown): PolicyReplicationProvision | null {
-  const source = getProfileProvisioningSource(model);
+  const [source, otherCopy] = getProfilePolicyCopies(model);
 
   if (!source) {
     return null;
@@ -400,12 +405,14 @@ export function getProfileProvisioning(model: unknown): PolicyReplicationProvisi
 
   const provision = parseProvision(source.value);
 
+  // An editor's structure, even an empty one, always denotes a policy to provision.
   if (
+    source.field === 'provision' &&
+    !otherCopy &&
     provision.interfaces.length === 0 &&
     provision.rules.length === 0 &&
     provision.catchAllRules.length === 0 &&
-    countProvisionExtras(provision) === 0 &&
-    !getProfileStructure(asReplicationProfileRecord(model))
+    countProvisionExtras(provision) === 0
   ) {
     return null;
   }
@@ -413,38 +420,8 @@ export function getProfileProvisioning(model: unknown): PolicyReplicationProvisi
   return provision;
 }
 
-function getProfileStructure(
-  record: Record<string, unknown> | null,
-): ProfileProvisioningSource | null {
-  if (!record) {
-    return null;
-  }
-
-  for (const field of POLICY_STRUCTURE_FIELDS) {
-    const structure = asReplicationProfileRecord(record[field]);
-
-    if (structure) {
-      return { field, value: structure };
-    }
-  }
-
-  return null;
-}
-
-function hasProvisionCollections(
-  record: Record<string, unknown> | null,
-): record is Record<string, unknown> {
-  return (
-    !!record &&
-    (Array.isArray(record.interfaces) ||
-      Array.isArray(record.rules) ||
-      Array.isArray(record.catchAllRules) ||
-      !!asReplicationProfileRecord(record.routing) ||
-      !!asReplicationProfileRecord(record.system))
-  );
-}
-
-function parseProvision(provisionRaw: Record<string, unknown>): PolicyReplicationProvision {
+/** Reads one copy of the policy the way an application reads it. */
+export function parseProvision(provisionRaw: Record<string, unknown>): PolicyReplicationProvision {
   const interfacesByRole = new Map<string, PolicyReplicationProvisionInterface>();
 
   const ensureInterface = (
@@ -668,10 +645,13 @@ function firstValueOrParamRef(
   return null;
 }
 
-function parseProvisionAddresses(value: unknown): PolicyReplicationProvisionAddress[] {
-  const items = Array.isArray(value) ? value : value === undefined ? [] : [value];
+/** Addresses, rule objects and services accept a single entry or a list. */
+function provisionItems(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : value === undefined ? [] : [value];
+}
 
-  return items
+function parseProvisionAddresses(value: unknown): PolicyReplicationProvisionAddress[] {
+  return provisionItems(value)
     .map((item): PolicyReplicationProvisionAddress | null => {
       if (isReplicationProfileParameterRef(item)) {
         return { value: item };
@@ -695,7 +675,7 @@ function parseProvisionAddresses(value: unknown): PolicyReplicationProvisionAddr
         ? null
         : {
             value: inner,
-            name: firstNonEmptyString(record, ['name']) ?? undefined,
+            name: asReplicationProfileNonEmptyString(record.name) ?? undefined,
             ...pickProfileFields(record, ['comment', 'ipVersion', 'diff_serv', 'options']),
           };
     })
@@ -762,33 +742,25 @@ function parseProvisionRule(
   }
 
   // A single role or a list of roles: FWCloud's In/Out positions accept several interfaces.
-  const inRoles = readRoleList(record.inRole ?? record.inRoles ?? record.sourceRole).map((role) =>
+  let inRoles = readRoleList(record.inRole ?? record.inRoles ?? record.sourceRole).map((role) =>
     ensureInterface(role),
   );
-  const outRoles = readRoleList(record.outRole ?? record.outRoles ?? record.destinationRole).map(
+  let outRoles = readRoleList(record.outRole ?? record.outRoles ?? record.destinationRole).map(
     (role) => ensureInterface(role),
   );
-
-  const comment = typeof record.comment === 'string' ? record.comment : undefined;
 
   let source = parseProvisionRuleSide(record.source, ensureInterface);
   let destination = parseProvisionRuleSide(record.destination, ensureInterface);
 
   // Legacy shorthand: a side made only of an interface reference means the
   // rule's inbound/outbound interface, not a source/destination object.
-  let effectiveInRoles = inRoles;
-  let effectiveOutRoles = outRoles;
-
-  if (effectiveInRoles.length === 0 && isSoleLegacyInterfaceShorthand(record.source, source)) {
-    effectiveInRoles = [source[0].role];
+  if (inRoles.length === 0 && isSoleLegacyInterfaceShorthand(record.source, source)) {
+    inRoles = [source[0].role];
     source = [];
   }
 
-  if (
-    effectiveOutRoles.length === 0 &&
-    isSoleLegacyInterfaceShorthand(record.destination, destination)
-  ) {
-    effectiveOutRoles = [destination[0].role];
+  if (outRoles.length === 0 && isSoleLegacyInterfaceShorthand(record.destination, destination)) {
+    outRoles = [destination[0].role];
     destination = [];
   }
 
@@ -798,8 +770,8 @@ function parseProvisionRule(
     action: isReplicationProfileStringValue(record.action, REPLICATION_PROFILE_RULE_ACTIONS)
       ? record.action
       : 'accept',
-    inRoles: effectiveInRoles,
-    outRoles: effectiveOutRoles,
+    inRoles,
+    outRoles,
     source,
     destination,
     services: parseProvisionServices(record.service ?? record.services),
@@ -812,7 +784,7 @@ function parseProvisionRule(
     // neither HTTP validation nor a direct application can silently drop a negation, enable a
     // disabled rule or apply a node's rule to every node.
     ...pickProfileFields(record, PROVISION_RULE_SETTINGS_FIELDS),
-    comment,
+    comment: optionalComment(record),
   };
 }
 
@@ -868,9 +840,7 @@ function parseProvisionRuleSide(
   value: unknown,
   ensureInterface: (role: string) => string,
 ): PolicyReplicationProvisionObject[] {
-  const items = Array.isArray(value) ? value : value === undefined ? [] : [value];
-
-  return items
+  return provisionItems(value)
     .map((item) => parseProvisionObject(item, ensureInterface))
     .filter((item): item is PolicyReplicationProvisionObject => item !== null);
 }
@@ -898,7 +868,7 @@ function parseProvisionObject(
       ])?.toLowerCase() as PolicyReplicationProvisionObject['kind'],
       value:
         firstValueOrParamRef(record, ['value', 'address', 'cidr', 'network', 'ip']) ?? undefined,
-      name: firstNonEmptyString(record, ['name']) ?? undefined,
+      name: asReplicationProfileNonEmptyString(record.name) ?? undefined,
       // Preserve even malformed selectors so validation cannot silently discard an IP reference.
       ...(record.interfaceRole !== undefined
         ? { interfaceRole: record.interfaceRole as string }
@@ -928,7 +898,7 @@ function parseProvisionObject(
   }
 
   const type = firstNonEmptyString(record, ['kind', 'type', 'objectType'])?.toLowerCase();
-  const name = firstNonEmptyString(record, ['name']) ?? undefined;
+  const name = asReplicationProfileNonEmptyString(record.name) ?? undefined;
 
   const standard = parseStandardReference(record);
 
@@ -968,9 +938,7 @@ function parseProvisionObject(
 }
 
 function parseProvisionServices(value: unknown): PolicyReplicationProvisionService[] {
-  const items = Array.isArray(value) ? value : value === undefined ? [] : [value];
-
-  return items
+  return provisionItems(value)
     .map(parseProvisionServiceEntry)
     .filter((item): item is PolicyReplicationProvisionService => item !== null);
 }
@@ -1136,6 +1104,11 @@ export interface PolicyReplicationResult {
    * recreation plans; a confirmed application recreates them from the saved snapshots.
    */
   missingObjects?: ResolvedProfileObjectReference[];
+  /**
+   * Fingerprint of the template this result comes from (see getReplicationProfileModelHash()).
+   * Given back as the `previewHash` of an application, it is refused if the template changed.
+   */
+  previewHash?: string;
 }
 
 /** A result with nothing done yet, or with nothing but the errors that prevented it. */

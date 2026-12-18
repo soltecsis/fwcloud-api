@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from 'node:util';
 import { HttpException } from '../../fonaments/exceptions/http/http-exception';
 import { ErrorPayload } from '../../fonaments/http/response-builder';
 import { Service } from '../../fonaments/services/service';
@@ -7,10 +6,17 @@ import { findSecretLikePaths } from './replication-profile-secret.guard';
 import { validateProfileVpnTemplate } from './replication-profile-vpn.validation';
 import { getProvisionInterfaceAddressReferenceErrors } from './replication-profile-interface-address-reference';
 import {
-  getProfileProvisioning,
-  getProfileProvisioningSource,
-  POLICY_STRUCTURE_FIELDS,
+  getProfilePolicyCopies,
+  parseProvision,
+  PROFILE_POLICY_FIELDS,
+  type ProfileProvisioningSource,
 } from './policy-replication.types';
+import {
+  compareProfilePolicyCopies,
+  parseProfilePolicyCopy,
+  type ParsedProfilePolicyCopy,
+  REPLICATION_PROFILE_POLICY_MISMATCH,
+} from './replication-profile-policy-copies';
 import {
   getProvisionRuleNegationError,
   normalizeRuleNegation,
@@ -55,13 +61,9 @@ import {
 } from './replication-profile-object-reference';
 
 import { getPolicyRuleValidityErrors } from '../policy/policy-rule-validity';
-import { profileHAProxyErrors } from './replication-profile-haproxy';
-import { profileKeepalivedErrors } from './replication-profile-keepalived';
+import { profileSystemRuleErrors } from './replication-profile-system-rule';
 import { getProfileCatchAllRuleErrors } from './replication-profile-catch-all';
-import {
-  getProfileRuleMarkScriptErrors,
-  PROFILE_RULE_MARK_SCRIPT_FIELDS,
-} from './replication-profile-rule-mark-scripts';
+import { getProfileRuleMarkScriptErrors } from './replication-profile-rule-mark-scripts';
 
 const Joi = require('joi');
 const sharedSchema = require('../../middleware/joi_schemas/shared');
@@ -87,6 +89,15 @@ export interface ReplicationProfileValidationError {
   severity: ValidationSeverity;
 }
 
+/** Each copy declares its own interface roles and shares the model's parameter names. */
+interface ProvisionValidationContext {
+  path: string;
+  editorCopy: boolean;
+  interfaceRoles: Set<string>;
+  parameterNames: Set<string>;
+  errors: ReplicationProfileValidationError[];
+}
+
 interface PathValue<T = unknown> {
   path: string;
   value: T;
@@ -95,8 +106,6 @@ interface PathValue<T = unknown> {
 type FieldVisitor = (key: string, value: unknown, path: string) => boolean;
 
 const COMPATIBILITY_FIELDS = ['compatibility'] as const;
-const PROVISION_FIELDS = ['provision'] as const;
-const SAVED_STRUCTURE_FIELDS = ['provision', ...POLICY_STRUCTURE_FIELDS] as const;
 const TOPOLOGY_FIELDS = ['topologyPreset', 'topology_preset'] as const;
 
 /** Parser and error message of the parameter types whose default value can be checked. */
@@ -272,15 +281,15 @@ class ReplicationProfileDefinitionValidator {
     errors.push(...validateProfileObjectReferences(model));
     const parameterNames = this.validateParameters(model, errors);
     this.validateProvision(model, errors, parameterNames);
-    this.validateSystemSettings(model, errors, 'haproxy', 'HAProxy', profileHAProxyErrors);
-    this.validateSystemSettings(model, errors, 'keepalived', 'Keepalived', profileKeepalivedErrors);
-    this.validateInterfaceAddressReferences(model, errors);
-    this.validateRuleValidityPeriods(model, errors);
-    this.validateRuleStates(model, errors);
-    this.validateRuleMarksAndScripts(model, errors);
-    this.validateStructureRuleSettings(model, errors);
-    this.validateCatchAllRules(model, errors);
-    if (!errors.length) this.validateRuleMarkScriptCopies(model, errors);
+
+    const copies = getProfilePolicyCopies(model).map(parseProfilePolicyCopy);
+    this.validateSystemSettings(copies, errors, 'HAProxy');
+    this.validateSystemSettings(copies, errors, 'Keepalived');
+    this.validateInterfaceAddressReferences(copies, errors);
+    this.validateRuleValidityPeriods(copies, errors);
+    this.validateRuleStates(copies, errors);
+    this.validateRuleMarksAndScripts(copies, errors);
+    this.validateCatchAllRules(copies, errors);
     if (model.vpnTemplate !== undefined) {
       for (const issue of validateProfileVpnTemplate(model.vpnTemplate)) {
         this.addError(
@@ -290,18 +299,35 @@ class ReplicationProfileDefinitionValidator {
           issue.path,
         );
       }
-      this.validateVpnOptionParameters(model, parameterNames, errors);
+      this.validateVpnOptionParameters(model, copies[0], parameterNames, errors);
     }
 
     if (rootTargetKind) {
       const nodeRoles =
         rootTargetKind === 'cluster' ? this.validateClusterTopology(model, errors) : null;
       this.validateFirewallSettings(model.firewallSettings, nodeRoles, errors);
-      this.validateRuleNodeRoles(model, nodeRoles, errors);
-      this.validateRuleNodeRoles(model, nodeRoles, errors, 'keepalived');
+      this.validateRuleNodeRoles(copies, nodeRoles, errors);
+      this.validateRuleNodeRoles(copies, nodeRoles, errors, 'keepalived');
     }
 
+    // Copies are compared as an application reads them, which only a valid copy describes fully.
+    if (!errors.length) this.validatePolicyCopies(copies, errors);
+
     return errors;
+  }
+
+  private validatePolicyCopies(
+    copies: ParsedProfilePolicyCopy[],
+    errors: ReplicationProfileValidationError[],
+  ): void {
+    for (const { field, canonicalField, path } of compareProfilePolicyCopies(copies)) {
+      this.addError(
+        errors,
+        REPLICATION_PROFILE_POLICY_MISMATCH,
+        `model.${field} and model.${canonicalField} describe different policies: they differ at ${path}.`,
+        `model.${field}.${path}`,
+      );
+    }
   }
 
   private validateFirewallSettings(
@@ -358,14 +384,13 @@ class ReplicationProfileDefinitionValidator {
    */
   private validateVpnOptionParameters(
     model: ValidationRecord,
+    canonical: ParsedProfilePolicyCopy | undefined,
     parameterNames: Set<string>,
     errors: ReplicationProfileValidationError[],
   ): void {
     const connections = (model.vpnTemplate as { connections?: unknown })?.connections;
     if (!Array.isArray(connections)) return;
-    const roles = new Set(
-      (getProfileProvisioning(model)?.interfaces ?? []).map((iface) => iface.role),
-    );
+    const roles = new Set(canonical?.provision.interfaces.map((iface) => iface.role));
 
     connections.forEach((connection: { options?: unknown }, i) => {
       if (!Array.isArray(connection?.options)) return;
@@ -597,69 +622,61 @@ class ReplicationProfileDefinitionValidator {
     }
   }
 
+  /** Check even malformed copies before getProfilePolicyCopies() filters out non-objects. */
   private validateProvision(
     model: ValidationRecord,
     errors: ReplicationProfileValidationError[],
-    parameterNames: Set<string> = new Set<string>(),
+    parameterNames: Set<string>,
   ): void {
-    const provision = this.getFirstField(model, 'model', PROVISION_FIELDS);
-    if (!provision || provision.value === undefined || provision.value === null) {
-      return;
-    }
+    for (const field of PROFILE_POLICY_FIELDS) {
+      const value = model[field];
+      if (value === undefined || value === null) continue;
 
-    const provisionRecord = asReplicationProfileRecord(provision.value);
-    if (!provisionRecord) {
-      this.addError(
+      const path = `model.${field}`;
+      const copy = asReplicationProfileRecord(value);
+      if (!copy) {
+        this.addError(
+          errors,
+          field === 'provision' ? 'invalid_provision' : 'invalid_policy_structure',
+          `${path} must be an object when present.`,
+          path,
+        );
+        continue;
+      }
+
+      const context: ProvisionValidationContext = {
+        path,
+        editorCopy: field !== 'provision',
+        interfaceRoles: new Set(),
+        parameterNames,
         errors,
-        'invalid_provision',
-        'model.provision must be an object when present.',
-        provision.path,
-      );
-      return;
+      };
+      this.validateProvisionInterfaces(copy.interfaces, context);
+      this.addModelDeclaredInterfaceRoles(model, context.interfaceRoles);
+      this.validateProvisionRules(copy.rules, context);
+      this.validateProvisionRouting(copy.routing, context);
+      this.validateProvisionSystem(model, copy.system, context);
     }
+  }
 
-    const interfaceRoles = this.validateProvisionInterfaces(
-      provisionRecord,
-      provision.path,
-      parameterNames,
-      errors,
-    );
-    this.addModelDeclaredInterfaceRoles(model, interfaceRoles);
-    this.validateProvisionRules(
-      provisionRecord,
-      provision.path,
-      interfaceRoles,
-      parameterNames,
-      errors,
-    );
-    this.validateProvisionRouting(
-      provisionRecord,
-      provision.path,
-      interfaceRoles,
-      parameterNames,
-      errors,
-    );
-    this.validateProvisionSystem(
-      model,
-      provisionRecord,
-      provision.path,
-      interfaceRoles,
-      parameterNames,
-      errors,
+  /**
+   * The editor's structure has always been read with a null collection as an empty one and a
+   * missing, null or empty rule chain as the forward chain, as an application reads it too.
+   */
+  private isEmptyStructureValue(value: unknown, editorCopy: boolean): boolean {
+    return (
+      value === undefined ||
+      (editorCopy && (value === null || (typeof value === 'string' && !value.trim())))
     );
   }
 
   /** Keep every saved representation unambiguous, including the editor's copy of the policy. */
   private validateInterfaceAddressReferences(
-    model: ValidationRecord,
+    copies: ParsedProfilePolicyCopy[],
     errors: ReplicationProfileValidationError[],
   ): void {
-    for (const field of SAVED_STRUCTURE_FIELDS) {
-      const structure = asReplicationProfileRecord(model[field]);
-      if (!structure) continue;
-      for (const error of getProvisionInterfaceAddressReferenceErrors(
-        getProfileProvisioning({ provision: structure }),
-      )) {
+    for (const { field, provision } of copies) {
+      for (const error of getProvisionInterfaceAddressReferenceErrors(provision)) {
         this.addError(
           errors,
           'invalid_interface_address_reference',
@@ -670,27 +687,17 @@ class ReplicationProfileDefinitionValidator {
     }
   }
 
-  private validateProvisionRouting(
-    provision: ValidationRecord,
-    provisionPath: string,
-    interfaceRoles: Set<string>,
-    parameterNames: Set<string>,
-    errors: ReplicationProfileValidationError[],
-  ): void {
-    if (provision.routing === undefined) {
+  private validateProvisionRouting(value: unknown, context: ProvisionValidationContext): void {
+    if (this.isEmptyStructureValue(value, context.editorCopy)) {
       return;
     }
 
-    const routingPath = `${provisionPath}.routing`;
-    const routing = asReplicationProfileRecord(provision.routing);
+    const { errors } = context;
+    const routingPath = `${context.path}.routing`;
+    const routing = asReplicationProfileRecord(value);
 
     if (!routing) {
-      this.addError(
-        errors,
-        'invalid_routing',
-        'model.provision.routing must be an object.',
-        routingPath,
-      );
+      this.addError(errors, 'invalid_routing', `${routingPath} must be an object.`, routingPath);
       return;
     }
 
@@ -703,12 +710,11 @@ class ReplicationProfileDefinitionValidator {
       'routing tables',
       errors,
       (table, path) => {
-        const key =
-          asReplicationProfileNonEmptyString(table.key) ??
-          asReplicationProfileNonEmptyString(table.name);
+        const name = asReplicationProfileNonEmptyString(table.name);
+        const key = asReplicationProfileNonEmptyString(table.key) ?? name;
         const number = table.number;
 
-        if (!asReplicationProfileNonEmptyString(table.name)) {
+        if (!name) {
           this.addError(
             errors,
             'invalid_routing_table',
@@ -751,26 +757,9 @@ class ReplicationProfileDefinitionValidator {
         }
 
         this.forEachRecord(table.routes, `${path}.routes`, 'routes', errors, (route, routePath) => {
-          this.validateRuleSide(
-            route.destination,
-            `${routePath}.destination`,
-            interfaceRoles,
-            parameterNames,
-            errors,
-          );
-          this.validateRuleSide(
-            route.gateway,
-            `${routePath}.gateway`,
-            interfaceRoles,
-            parameterNames,
-            errors,
-          );
-          this.validateOptionalRole(
-            route.interfaceRole,
-            `${routePath}.interfaceRole`,
-            interfaceRoles,
-            errors,
-          );
+          this.validateRuleSide(route.destination, `${routePath}.destination`, context);
+          this.validateRuleSide(route.gateway, `${routePath}.gateway`, context);
+          this.validateOptionalRole(route.interfaceRole, `${routePath}.interfaceRole`, context);
         });
       },
     );
@@ -792,38 +781,29 @@ class ReplicationProfileDefinitionValidator {
           );
         }
 
-        this.validateRuleSide(rule.from, `${path}.from`, interfaceRoles, parameterNames, errors);
+        this.validateRuleSide(rule.from, `${path}.from`, context);
       },
     );
   }
 
   private validateProvisionSystem(
     model: ValidationRecord,
-    provision: ValidationRecord,
-    provisionPath: string,
-    interfaceRoles: Set<string>,
-    parameterNames: Set<string>,
-    errors: ReplicationProfileValidationError[],
+    value: unknown,
+    context: ProvisionValidationContext,
   ): void {
-    if (provision.system === undefined) {
+    if (this.isEmptyStructureValue(value, context.editorCopy)) {
       return;
     }
 
-    const systemPath = `${provisionPath}.system`;
-    const system = asReplicationProfileRecord(provision.system);
+    const { errors } = context;
+    const systemPath = `${context.path}.system`;
+    const system = asReplicationProfileRecord(value);
 
     if (!system) {
-      this.addError(
-        errors,
-        'invalid_system',
-        'model.provision.system must be an object.',
-        systemPath,
-      );
+      this.addError(errors, 'invalid_system', `${systemPath} must be an object.`, systemPath);
       return;
     }
 
-    const side = (value: unknown, path: string) =>
-      this.validateRuleSide(value, path, interfaceRoles, parameterNames, errors);
     const positiveInteger = (value: unknown, path: string, message: string) => {
       if (
         value !== undefined &&
@@ -834,8 +814,9 @@ class ReplicationProfileDefinitionValidator {
     };
 
     this.forEachRecord(system.dhcp, `${systemPath}.dhcp`, 'DHCP entries', errors, (entry, path) => {
-      ['network', 'range', 'router'].forEach((field) => side(entry[field], `${path}.${field}`));
-      side(entry.dns, `${path}.dns`);
+      for (const field of ['network', 'range', 'router', 'dns']) {
+        this.validateRuleSide(entry[field], `${path}.${field}`, context);
+      }
       positiveInteger(
         entry.maxLease,
         `${path}.maxLease`,
@@ -857,13 +838,8 @@ class ReplicationProfileDefinitionValidator {
       errors,
       (entry, path) => {
         if (entry.rule_type === 2) return;
-        this.validateOptionalRole(
-          entry.interfaceRole,
-          `${path}.interfaceRole`,
-          interfaceRoles,
-          errors,
-        );
-        side(entry.virtualIps, `${path}.virtualIps`);
+        this.validateOptionalRole(entry.interfaceRole, `${path}.interfaceRole`, context);
+        this.validateRuleSide(entry.virtualIps, `${path}.virtualIps`, context);
 
         if (typeof entry.masterNode === 'string') {
           if (!nodeRoles.has(entry.masterNode.trim())) {
@@ -891,20 +867,10 @@ class ReplicationProfileDefinitionValidator {
       errors,
       (entry, path) => {
         if (entry.rule_type === 2) return;
-        side(entry.frontendIp, `${path}.frontendIp`);
-        side(entry.backendIps, `${path}.backendIps`);
-        this.validatePortsAndProtocols(
-          entry.frontendService,
-          `${path}.frontendService`,
-          parameterNames,
-          errors,
-        );
-        this.validatePortsAndProtocols(
-          entry.backendService,
-          `${path}.backendService`,
-          parameterNames,
-          errors,
-        );
+        this.validateRuleSide(entry.frontendIp, `${path}.frontendIp`, context);
+        this.validateRuleSide(entry.backendIps, `${path}.backendIps`, context);
+        this.validatePortsAndProtocols(entry.frontendService, `${path}.frontendService`, context);
+        this.validatePortsAndProtocols(entry.backendService, `${path}.backendService`, context);
       },
     );
   }
@@ -944,11 +910,10 @@ class ReplicationProfileDefinitionValidator {
   private validateOptionalRole(
     value: unknown,
     path: string,
-    interfaceRoles: Set<string>,
-    errors: ReplicationProfileValidationError[],
+    context: ProvisionValidationContext,
   ): void {
     if (value !== undefined && value !== null && value !== '') {
-      this.validateInterfaceRoleValue(value, path, interfaceRoles, errors);
+      this.validateInterfaceRoleValue(value, path, context.interfaceRoles, context.errors);
     }
   }
 
@@ -981,30 +946,32 @@ class ReplicationProfileDefinitionValidator {
     }
   }
 
+  /**
+   * The interfaces of one copy of the policy, by role. In the editor's structure, as when an
+   * application reads it, an interface without a role takes its name as its role, and an entry
+   * without either is an empty row of the editor that nothing creates or references.
+   */
   private validateProvisionInterfaces(
-    provision: ValidationRecord,
-    provisionPath: string,
-    parameterNames: Set<string>,
-    errors: ReplicationProfileValidationError[],
-  ): Set<string> {
-    const roles = new Set<string>();
-    const interfacesPath = `${provisionPath}.interfaces`;
-
-    if (provision.interfaces === undefined) {
-      return roles;
+    interfaces: unknown,
+    context: ProvisionValidationContext,
+  ): void {
+    const { editorCopy, interfaceRoles, parameterNames, errors } = context;
+    if (this.isEmptyStructureValue(interfaces, editorCopy)) {
+      return;
     }
 
-    if (!Array.isArray(provision.interfaces)) {
+    const interfacesPath = `${context.path}.interfaces`;
+    if (!Array.isArray(interfaces)) {
       this.addError(
         errors,
         'invalid_interfaces',
-        'model.provision.interfaces must be an array when present.',
+        `${interfacesPath} must be an array when present.`,
         interfacesPath,
       );
-      return roles;
+      return;
     }
 
-    provision.interfaces.forEach((item, index) => {
+    interfaces.forEach((item, index) => {
       const path = `${interfacesPath}[${index}]`;
       const record = asReplicationProfileRecord(item);
       if (!record) {
@@ -1018,9 +985,14 @@ class ReplicationProfileDefinitionValidator {
       }
 
       const rolePath = `${path}.role`;
-      const role = asReplicationProfileNonEmptyString(record.role);
+      const name = editorCopy
+        ? (asReplicationProfileNonEmptyString(record.name) ??
+          asReplicationProfileNonEmptyString(record.value))
+        : null;
+      const role = asReplicationProfileNonEmptyString(record.role) ?? name;
 
       if (!role) {
+        if (editorCopy) return;
         this.addError(
           errors,
           'invalid_interface_role',
@@ -1030,7 +1002,7 @@ class ReplicationProfileDefinitionValidator {
         return;
       }
 
-      if (roles.has(role)) {
+      if (interfaceRoles.has(role)) {
         this.addError(
           errors,
           'duplicate_interface_role',
@@ -1047,10 +1019,8 @@ class ReplicationProfileDefinitionValidator {
         errors,
       );
 
-      roles.add(role);
+      interfaceRoles.add(role);
     });
-
-    return roles;
   }
 
   /** Every declared interface address must be a literal IP or a known param. */
@@ -1138,24 +1108,19 @@ class ReplicationProfileDefinitionValidator {
     return true;
   }
 
-  private validateProvisionRules(
-    provision: ValidationRecord,
-    provisionPath: string,
-    interfaceRoles: Set<string>,
-    parameterNames: Set<string>,
-    errors: ReplicationProfileValidationError[],
-  ): void {
-    if (provision.rules === undefined) {
+  private validateProvisionRules(rules: unknown, context: ProvisionValidationContext): void {
+    const { editorCopy, interfaceRoles, errors } = context;
+    if (this.isEmptyStructureValue(rules, editorCopy)) {
       return;
     }
 
-    const rulesPath = `${provisionPath}.rules`;
-    if (!Array.isArray(provision.rules)) {
-      this.addError(errors, 'invalid_rules', 'model.provision.rules must be an array.', rulesPath);
+    const rulesPath = `${context.path}.rules`;
+    if (!Array.isArray(rules)) {
+      this.addError(errors, 'invalid_rules', `${rulesPath} must be an array.`, rulesPath);
       return;
     }
 
-    provision.rules.forEach((rule, index) => {
+    rules.forEach((rule, index) => {
       const rulePath = `${rulesPath}[${index}]`;
       const record = asReplicationProfileRecord(rule);
       if (!record) {
@@ -1164,41 +1129,31 @@ class ReplicationProfileDefinitionValidator {
       }
 
       this.validateRuleAction(record, rulePath, errors);
-      this.validateRuleChain(record, rulePath, errors);
+      const chain = this.validateRuleChain(record, rulePath, errors, editorCopy);
       this.validateRuleSettings(record, rulePath, errors);
       this.validateRuleInterfaceRoles(record, rulePath, interfaceRoles, errors);
-      this.validatePortsAndProtocols(record, rulePath, parameterNames, errors);
+      this.validatePortsAndProtocols(record, rulePath, context);
       const family = getReplicationProfileRuleIpVersion(record);
 
       for (const field of RULE_OBJECT_FIELDS) {
-        this.validateRuleSide(
-          record[field],
-          `${rulePath}.${field}`,
-          interfaceRoles,
-          parameterNames,
-          errors,
-          family,
-        );
+        this.validateRuleSide(record[field], `${rulePath}.${field}`, context, family);
       }
 
-      const chain =
-        typeof record.chain === 'string' ? record.chain.trim().toLowerCase() : 'forward';
-      const translatedFields = [
+      const translatedField = [
         'translatedSource',
         'translatedDestination',
         'translatedService',
-      ].filter(
-        (field) =>
-          record[field] !== undefined &&
-          (!Array.isArray(record[field]) || (record[field] as unknown[]).length > 0),
-      );
+      ].find((field) => {
+        const value = record[field];
+        return Array.isArray(value) ? value.length > 0 : value !== undefined;
+      });
 
-      if (translatedFields.length && chain !== 'snat' && chain !== 'dnat') {
+      if (translatedField && chain !== 'snat' && chain !== 'dnat') {
         this.addError(
           errors,
           'invalid_rule_translation',
           'Only SNAT and DNAT rules can translate source, destination or service.',
-          `${rulePath}.${translatedFields[0]}`,
+          `${rulePath}.${translatedField}`,
         );
       } else if (chain === 'snat' && record.translatedDestination !== undefined) {
         this.addError(
@@ -1218,51 +1173,22 @@ class ReplicationProfileDefinitionValidator {
     });
   }
 
-  /** Structure-only templates use the same rule settings checks before saving or applying. */
-  private validateStructureRuleSettings(
-    model: ValidationRecord,
-    errors: ReplicationProfileValidationError[],
-  ): void {
-    const source = getProfileProvisioningSource(model);
-    if (!source || source.field === 'provision' || !Array.isArray(source.value.rules)) {
-      return;
-    }
-
-    source.value.rules.forEach((value, index) => {
-      const rule = asReplicationProfileRecord(value);
-      if (!rule) {
-        return;
-      }
-
-      const rulePath = `model.${source.field}.rules[${index}]`;
-      // Application skips a rule with an unsupported chain or IP family, so its mark and scripts
-      // must not be lost unnoticed. A missing or empty chain is the forward chain there. Stored
-      // templates are checked again when read, and the rules of older ones were never checked.
-      if (PROFILE_RULE_MARK_SCRIPT_FIELDS.some((field) => rule[field])) {
-        const chain = asReplicationProfileNonEmptyString(rule.chain) ?? undefined;
-        this.validateRuleChain({ ...rule, chain }, rulePath, errors);
-      }
-      this.validateRuleSettings(rule, rulePath, errors);
-    });
-  }
-
   /** Check native service settings in every representation, including the editor's copy. */
   private validateSystemSettings(
-    model: ValidationRecord,
+    copies: ProfileProvisioningSource[],
     errors: ReplicationProfileValidationError[],
-    service: 'haproxy' | 'keepalived',
     label: 'HAProxy' | 'Keepalived',
-    validate: (entry: ValidationRecord) => string[],
   ): void {
-    for (const field of SAVED_STRUCTURE_FIELDS) {
-      const system = asReplicationProfileRecord(asReplicationProfileRecord(model[field])?.system);
+    const service = label.toLowerCase();
+    for (const { field, value } of copies) {
+      const system = asReplicationProfileRecord(value.system);
       this.forEachRecord(
         system?.[service],
         `model.${field}.system.${service}`,
         `${label} entries`,
         errors,
         (entry, path) => {
-          for (const message of validate(entry)) {
+          for (const message of profileSystemRuleErrors(entry, label)) {
             this.addError(errors, `invalid_${service}_configuration`, `${label}: ${message}`, path);
           }
         },
@@ -1272,11 +1198,11 @@ class ReplicationProfileDefinitionValidator {
 
   /** Catch-all rules of every saved representation, including the editor's copy of the policy. */
   private validateCatchAllRules(
-    model: ValidationRecord,
+    copies: ProfileProvisioningSource[],
     errors: ReplicationProfileValidationError[],
   ): void {
-    for (const field of SAVED_STRUCTURE_FIELDS) {
-      const rules = asReplicationProfileRecord(model[field])?.catchAllRules;
+    for (const { field, value } of copies) {
+      const rules = value.catchAllRules;
       if (rules === undefined) continue;
       const path = `model.${field}.catchAllRules`;
       if (!Array.isArray(rules)) {
@@ -1297,10 +1223,10 @@ class ReplicationProfileDefinitionValidator {
 
   /** Validate every saved representation, including the structure the editor will reopen. */
   private validateRuleValidityPeriods(
-    model: ValidationRecord,
+    copies: ProfileProvisioningSource[],
     errors: ReplicationProfileValidationError[],
   ): void {
-    this.forEachSavedRule(model, (rule, rulePath) => {
+    this.forEachSavedRule(copies, (rule, rulePath) => {
       for (const error of getPolicyRuleValidityErrors(rule))
         this.addError(errors, 'invalid_rule_validity', error.message, `${rulePath}.${error.field}`);
     });
@@ -1308,10 +1234,10 @@ class ReplicationProfileDefinitionValidator {
 
   /** A state that is not a boolean is rejected in every saved representation, never enabled. */
   private validateRuleStates(
-    model: ValidationRecord,
+    copies: ProfileProvisioningSource[],
     errors: ReplicationProfileValidationError[],
   ): void {
-    this.forEachSavedRule(model, (rule, rulePath) => {
+    this.forEachSavedRule(copies, (rule, rulePath) => {
       if (rule.active !== undefined && typeof rule.active !== 'boolean') {
         this.addError(
           errors,
@@ -1325,10 +1251,10 @@ class ReplicationProfileDefinitionValidator {
 
   /** Marks and scripts of every saved representation, as FWCloud's rule and mark APIs check them. */
   private validateRuleMarksAndScripts(
-    model: ValidationRecord,
+    copies: ProfileProvisioningSource[],
     errors: ReplicationProfileValidationError[],
   ): void {
-    this.forEachSavedRule(model, (rule, rulePath) => {
+    this.forEachSavedRule(copies, (rule, rulePath) => {
       for (const error of getProfileRuleMarkScriptErrors(rule)) {
         this.addError(
           errors,
@@ -1340,74 +1266,21 @@ class ReplicationProfileDefinitionValidator {
     });
   }
 
-  /** Application reads the provisioning block while the editor can rebuild it from its copy. */
-  private validateRuleMarkScriptCopies(
-    model: ValidationRecord,
-    errors: ReplicationProfileValidationError[],
-  ): void {
-    const source = getProfileProvisioningSource(model);
-    if (!source) return;
-    for (const field of POLICY_STRUCTURE_FIELDS) {
-      const copy = asReplicationProfileRecord(model[field]);
-      if (!copy || field === source.field) continue;
-      for (const collection of ['rules', 'catchAllRules']) {
-        const editor = copy[collection];
-        if (!Array.isArray(editor)) continue;
-        const applied = Array.isArray(source.value[collection]) ? source.value[collection] : [];
-        // Only a catch-all distinguishes omission (keep the target value) from removal.
-        const value = (row: ValidationRecord | null, key: string) =>
-          collection === 'rules' ? row?.[key] || null : row?.[key];
-        for (let index = 0; index < Math.max(editor.length, applied.length); index++) {
-          const rule = asReplicationProfileRecord(editor[index]);
-          const original = asReplicationProfileRecord(applied[index]);
-          for (const key of PROFILE_RULE_MARK_SCRIPT_FIELDS) {
-            if (!isDeepStrictEqual(value(original, key), value(rule, key))) {
-              this.addError(
-                errors,
-                key === 'mark' ? 'invalid_rule_mark' : 'invalid_rule_script',
-                `The editor and model.${source.field} disagree on ${key} for ${collection}[${index}].`,
-                `model.${field}.${collection}[${index}].${key}`,
-              );
-            }
-          }
-        }
-      }
-    }
-  }
-
   /** Every policy or Keepalived rule object: provision, then the editor's structure. */
   private forEachSavedRule(
-    model: ValidationRecord,
-    visit: (
-      rule: ValidationRecord,
-      rulePath: string,
-      field: string,
-      index: number,
-      rules: unknown[],
-    ) => void,
+    copies: ProfileProvisioningSource[],
+    visit: (rule: ValidationRecord, rulePath: string) => void,
     service?: 'keepalived',
   ): void {
-    for (const field of SAVED_STRUCTURE_FIELDS) {
-      const rules = this.getSavedRules(model, field, service);
-      if (!rules) continue;
+    for (const { field, value } of copies) {
+      const rules = service ? asReplicationProfileRecord(value.system)?.[service] : value.rules;
+      if (!Array.isArray(rules)) continue;
       const path = service ? `model.${field}.system.${service}` : `model.${field}.rules`;
-      rules.forEach((value, index) => {
-        const rule = asReplicationProfileRecord(value);
-        if (rule) visit(rule, `${path}[${index}]`, field, index, rules);
+      rules.forEach((entry, index) => {
+        const rule = asReplicationProfileRecord(entry);
+        if (rule) visit(rule, `${path}[${index}]`);
       });
     }
-  }
-
-  private getSavedRules(
-    model: ValidationRecord,
-    field: string,
-    service?: 'keepalived',
-  ): unknown[] | null {
-    const structure = asReplicationProfileRecord(model[field]);
-    const rules = service
-      ? asReplicationProfileRecord(structure?.system)?.[service]
-      : structure?.rules;
-    return Array.isArray(rules) ? rules : null;
   }
 
   private validateRuleSettings(
@@ -1420,7 +1293,7 @@ class ReplicationProfileDefinitionValidator {
       if (normalizeRuleNegation(rule.negate)) {
         // Use the application parser's aliases and legacy interface shorthand. Empty negation
         // needs no rule parsing; an unparseable rule with a restriction must still be rejected.
-        const parsed = getProfileProvisioning({ policyStructure: { rules: [rule] } })?.rules[0];
+        const parsed = parseProvision({ rules: [rule] }).rules[0];
         message = parsed
           ? getProvisionRuleNegationError(parsed)
           : 'Rule negate cannot be applied because its chain or IP version is invalid.';
@@ -1466,18 +1339,19 @@ class ReplicationProfileDefinitionValidator {
     rule: ValidationRecord,
     rulePath: string,
     errors: ReplicationProfileValidationError[],
-  ): void {
-    if (rule.chain !== undefined) {
-      const chain = typeof rule.chain === 'string' ? rule.chain.trim().toLowerCase() : rule.chain;
-
-      if (!isReplicationProfileStringValue(chain, REPLICATION_PROFILE_RULE_CHAINS)) {
-        this.addError(
-          errors,
-          'invalid_rule_chain',
-          `Rule chain must be one of: ${REPLICATION_PROFILE_RULE_CHAINS.join(', ')}.`,
-          `${rulePath}.chain`,
-        );
-      }
+    editorCopy: boolean,
+  ): string {
+    const chain = asReplicationProfileNonEmptyString(rule.chain)?.toLowerCase();
+    if (
+      !this.isEmptyStructureValue(rule.chain, editorCopy) &&
+      !isReplicationProfileStringValue(chain, REPLICATION_PROFILE_RULE_CHAINS)
+    ) {
+      this.addError(
+        errors,
+        'invalid_rule_chain',
+        `Rule chain must be one of: ${REPLICATION_PROFILE_RULE_CHAINS.join(', ')}.`,
+        `${rulePath}.chain`,
+      );
     }
 
     const ipVersion = rule.ipVersion ?? rule.ip_version;
@@ -1490,6 +1364,7 @@ class ReplicationProfileDefinitionValidator {
         `${rulePath}.ipVersion`,
       );
     }
+    return chain ?? 'forward';
   }
 
   /**
@@ -1499,15 +1374,14 @@ class ReplicationProfileDefinitionValidator {
   private validateRuleSide(
     value: unknown,
     path: string,
-    interfaceRoles: Set<string>,
-    parameterNames: Set<string>,
-    errors: ReplicationProfileValidationError[],
+    context: ProvisionValidationContext,
     family?: 4 | 6,
   ): void {
     if (value === undefined || value === null) {
       return;
     }
 
+    const { interfaceRoles, parameterNames, errors } = context;
     const items = Array.isArray(value) ? value : [value];
 
     items.forEach((item, index) => {
@@ -1679,7 +1553,7 @@ class ReplicationProfileDefinitionValidator {
       this.addError(
         errors,
         'invalid_rule_role',
-        `Rule references role "${role}", but this role is not declared by the profile (model.provision.interfaces, model.roleAssignments.interfaceRoles or model.compatibility.supportedRoles).`,
+        `Rule references role "${role}", but this role is not declared by the profile (the interfaces of this copy of the policy, model.roleAssignments.interfaceRoles or model.compatibility.supportedRoles).`,
         path,
       );
     }
@@ -1688,9 +1562,9 @@ class ReplicationProfileDefinitionValidator {
   private validatePortsAndProtocols(
     value: unknown,
     path: string,
-    parameterNames: Set<string>,
-    errors: ReplicationProfileValidationError[],
+    context: ProvisionValidationContext,
   ): void {
+    const { parameterNames, errors } = context;
     this.visitNestedFields(value, path, (key, item, itemPath) => {
       if (this.isProtocolField(key)) {
         this.validateProtocolValue(item, itemPath, errors);
@@ -2278,37 +2152,21 @@ class ReplicationProfileDefinitionValidator {
   /**
    * A rule restricted to a cluster node names one node role of the topology (null: the profile
    * creates a firewall, which has no nodes), as policy_r.fw_apply_to holds one node at most. Other
-   * spellings are rejected: they would leave the rule applied to every node. Validates every saved
-   * representation, including the structure the editor will reopen, and requires both to restrict
-   * the same rules: an application reads provision, the editor rewrites it from the structure.
+   * spellings are rejected because they would leave the rule applied to every node.
    * Keepalived uses the same restriction checks, including manual configurations.
    */
   private validateRuleNodeRoles(
-    model: ValidationRecord,
+    copies: ProfileProvisioningSource[],
     nodeRoles: Set<string> | null,
     errors: ReplicationProfileValidationError[],
     service?: 'keepalived',
   ): void {
-    const provisionRules = this.getSavedRules(model, 'provision', service);
     const ruleLabel = service ? 'Keepalived rule' : 'rule';
     const restrictionLabel = service ? 'Keepalived rules' : 'Rules';
     this.forEachSavedRule(
-      model,
-      (rule, rulePath, field, index, rules) => {
+      copies,
+      (rule, rulePath) => {
         const nodeRolePath = `${rulePath}.nodeRole`;
-        if (
-          field !== 'provision' &&
-          provisionRules?.length === rules.length &&
-          JSON.stringify(asReplicationProfileRecord(provisionRules[index])?.nodeRole) !==
-            JSON.stringify(rule.nodeRole)
-        ) {
-          this.addError(
-            errors,
-            'invalid_rule_node_role',
-            `model.provision and model.${field} restrict ${ruleLabel} ${index + 1} to different nodes.`,
-            nodeRolePath,
-          );
-        }
         for (const key of Object.keys(rule)) {
           if (key !== 'nodeRole' && this.isNodeRestrictionField(key)) {
             this.addError(

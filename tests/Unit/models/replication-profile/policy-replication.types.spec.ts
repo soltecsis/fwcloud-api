@@ -1,5 +1,9 @@
 import { describeName, expect } from '../../../mocha/global-setup';
-import { getProfileProvisioning } from '../../../../src/models/replication-profile/policy-replication.types';
+import {
+  getProfilePolicyCopies,
+  getProfileProvisioning,
+  getProfileProvisioningSource,
+} from '../../../../src/models/replication-profile/policy-replication.types';
 import { normalizeRuleNegation } from '../../../../src/models/replication-profile/replication-profile-rule-negation';
 
 /** Blocks every parsed provision carries even when the profile does not declare them. */
@@ -230,6 +234,73 @@ describe(describeName('Policy Replication Types Unit Tests'), () => {
         },
       ],
       ...EMPTY_BLOCKS,
+    });
+  });
+
+  describe('copies of the policy', () => {
+    const restricted = {
+      rules: [{ action: 'deny', destination: [{ kind: 'network', value: '192.0.2.0/24' }] }],
+    };
+
+    it('should apply provision whenever the model holds it, even empty, never another copy', () => {
+      for (const provision of [{}, { rules: [] }, { rules: [{ action: 'accept' }] }]) {
+        const model = { policyStructure: restricted, policy_structure: restricted, provision };
+
+        expect(getProfileProvisioningSource(model), JSON.stringify(provision)).to.deep.equal({
+          field: 'provision',
+          value: provision,
+        });
+      }
+      expect(getProfileProvisioning({ policyStructure: restricted, provision: {} })).to.deep.equal({
+        interfaces: [],
+        rules: [],
+        ...EMPTY_BLOCKS,
+      });
+    });
+
+    it('should take a model holding nothing but an empty provision for a regular profile', () => {
+      for (const model of [
+        {},
+        { provision: null },
+        { provision: {} },
+        { provision: { rules: [] } },
+      ]) {
+        expect(getProfileProvisioning(model), JSON.stringify(model)).to.equal(null);
+      }
+      // An editor's structure, even an empty one, is an empty policy to provision.
+      expect(getProfileProvisioning({ provision: {}, policyStructure: {} })).to.deep.equal({
+        interfaces: [],
+        rules: [],
+        ...EMPTY_BLOCKS,
+      });
+    });
+
+    it('should apply the first structure spelling of a legacy model without provision', () => {
+      const other = { rules: [] };
+
+      expect(
+        getProfileProvisioningSource({ template_structure: other, policy_structure: restricted }),
+      ).to.deep.equal({ field: 'policy_structure', value: restricted });
+      expect(getProfileProvisioningSource({ templateStructure: restricted })).to.deep.equal({
+        field: 'templateStructure',
+        value: restricted,
+      });
+      expect(getProfileProvisioningSource({ provision: null, policyStructure: [] })).to.equal(null);
+    });
+
+    it('should list every copy of the policy, the applied one first, and nothing else', () => {
+      expect(
+        getProfilePolicyCopies({
+          template_structure: restricted,
+          policy_structure: [],
+          policyStructure: null,
+          provision: { rules: [] },
+          rules: restricted.rules,
+        }),
+      ).to.deep.equal([
+        { field: 'provision', value: { rules: [] } },
+        { field: 'template_structure', value: restricted },
+      ]);
     });
   });
 
