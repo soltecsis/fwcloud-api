@@ -20,7 +20,7 @@
     along with FWCloud.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { getProfileProvisioningSource, POLICY_STRUCTURE_FIELDS } from './policy-replication.types';
+import { getProfileProvisioningSource, PROFILE_POLICY_FIELDS } from './policy-replication.types';
 import {
   asReplicationProfileNonEmptyString,
   asReplicationProfileRecord,
@@ -296,8 +296,8 @@ export function getProfileObjectReferences(model: unknown): ReplicationProfileOb
 
 /**
  * Where each reference is used by the block an application provisions (see
- * getProfileProvisioningSource()). The editor saves its structure twice, as `policyStructure` and
- * as `provision`, so only that block counts: the other one would list every usage twice.
+ * getProfileProvisioningSource()). Any other copy of the policy a model holds describes the same
+ * policy, so only that block counts: another copy would list every usage twice.
  */
 export function getProfileObjectReferenceLocations(model: unknown): Map<string, string[]> {
   const source = getProfileProvisioningSource(model);
@@ -396,7 +396,7 @@ export function validateProfileObjectReferences(
     }
   });
 
-  const sites = ['provision', ...POLICY_STRUCTURE_FIELDS].flatMap((field) =>
+  const sites = PROFILE_POLICY_FIELDS.flatMap((field) =>
     collectUsageSites(model[field], `model.${field}`),
   );
   const sitePaths = new Set(sites.map((site) => site.path));

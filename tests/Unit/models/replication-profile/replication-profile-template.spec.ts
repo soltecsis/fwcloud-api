@@ -14,6 +14,7 @@ import {
   resolveReplicationProfileTemplatePath,
   writeReplicationProfileModel,
 } from '../../../../src/models/replication-profile/replication-profile-template';
+import { REPLICATION_PROFILE_POLICY_MISMATCH } from '../../../../src/models/replication-profile/replication-profile-policy-copies';
 import { expectThrownAs } from '../../../utils/assertions';
 import {
   readVersionedReplicationProfileTemplate,
@@ -325,6 +326,67 @@ describe(describeName('Replication Profile Template Unit Tests'), () => {
           .readdirSync(path.dirname(resolveReplicationProfileTemplatePath(profile)))
           .filter((fileName) => fileName.startsWith(`${codePrefix}written`)),
       ).to.deep.eq([`${codePrefix}written.v1.json`]);
+    });
+  });
+
+  describe('copies of the policy', () => {
+    const accept = { chain: 'forward', action: 'accept' };
+    const contradictory = () => ({
+      provision: { rules: [accept] },
+      policyStructure: {
+        rules: [
+          {
+            chain: 'forward',
+            action: 'deny',
+            destination: [{ kind: 'network', value: '192.0.2.0/24' }],
+          },
+        ],
+      },
+    });
+
+    it('should not write a template whose copies describe different policies', () => {
+      const profile = reference(`custom/fixtures/${codePrefix}mismatch.v1.json`);
+
+      expect(() => writeReplicationProfileModel(profile, contradictory())).to.throw(
+        'definition is invalid',
+      );
+      expect(templateExists(profile)).to.be.false;
+    });
+
+    it('should flag a stored contradictory template on every read, never repairing it', () => {
+      const content = JSON.stringify(contradictory());
+      const profile = writeRawTemplate(content);
+
+      for (let read = 0; read < 2; read++) {
+        const error = catchTemplateError(() => loadReplicationProfileModel(profile));
+
+        expect(error.reason).to.eq('invalid_model');
+        expect(error.validationErrors.map(({ code, path }) => [code, path])).to.deep.eq([
+          [REPLICATION_PROFILE_POLICY_MISMATCH, 'model.policyStructure.rules[0].action'],
+          [REPLICATION_PROFILE_POLICY_MISMATCH, 'model.policyStructure.rules[0].destination'],
+        ]);
+      }
+      expect(fs.readFileSync(resolveReplicationProfileTemplatePath(profile), 'utf8')).to.eq(
+        content,
+      );
+    });
+
+    it('should read legacy templates with one copy or equivalent copies as stored', () => {
+      for (const model of [
+        { policyStructure: { rules: [accept] } },
+        {
+          provision: { rules: [accept] },
+          policyStructure: { rules: [{ ...accept, active: true }] },
+        },
+      ]) {
+        const content = JSON.stringify(model);
+        const profile = writeRawTemplate(content);
+
+        expect(loadReplicationProfileModel(profile)).to.deep.eq(model);
+        expect(fs.readFileSync(resolveReplicationProfileTemplatePath(profile), 'utf8')).to.eq(
+          content,
+        );
+      }
     });
   });
 

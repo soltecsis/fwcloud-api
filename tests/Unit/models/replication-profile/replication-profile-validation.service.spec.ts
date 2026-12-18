@@ -8,6 +8,7 @@ import {
 } from '../../../../src/models/replication-profile/replication-profile-validation.service';
 import { readVersionedReplicationProfileTemplate } from '../../../utils/replication-profile-fixtures';
 import { POLICY_STRUCTURE_FIELDS } from '../../../../src/models/replication-profile/policy-replication.types';
+import { REPLICATION_PROFILE_POLICY_MISMATCH } from '../../../../src/models/replication-profile/replication-profile-policy-copies';
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -94,6 +95,16 @@ function topologyPreset(payload: Record<string, unknown>): Record<string, unknow
 
 function errorsFor(payload: unknown): ReplicationProfileValidationError[] {
   return validateReplicationProfilePayload(payload);
+}
+
+/** The error of an editor structure that differs from provision at `path`. */
+function policyMismatch(path: string): ReplicationProfileValidationError {
+  return {
+    code: REPLICATION_PROFILE_POLICY_MISMATCH,
+    message: `model.policyStructure and model.provision describe different policies: they differ at ${path}.`,
+    path: `model.policyStructure.${path}`,
+    severity: 'error',
+  };
 }
 
 function codesFor(payload: unknown): string[] {
@@ -804,18 +815,16 @@ describe(describeName('Replication Profile Validation Service Unit Tests'), () =
         const structureRule = { ...firstRule(payload) };
         if (structureRole === undefined) delete structureRule.nodeRole;
         else structureRule.nodeRole = structureRole;
-        model(payload).policyStructure = { rules: [structureRule] };
+        model(payload).policyStructure = { ...clone(provision(payload)), rules: [structureRule] };
 
-        expect(ruleNodeErrors(payload), String(structureRole)).to.have.length(1);
-        expect(ruleNodeErrors(payload)[0]).to.include({
-          code: 'invalid_rule_node_role',
-          path: 'model.policyStructure.rules[0].nodeRole',
-        });
+        expect(errorsFor(payload), String(structureRole)).to.deep.equal([
+          policyMismatch('rules[0].nodeRole'),
+        ]);
       }
 
       const consistent = clusterProfile();
-      model(consistent).policyStructure = { rules: [{ ...firstRule(consistent) }] };
-      expect(ruleNodeErrors(consistent)).to.deep.equal([]);
+      model(consistent).policyStructure = clone(provision(consistent));
+      expect(errorsFor(consistent)).to.deep.equal([]);
     });
   });
 
@@ -898,13 +907,14 @@ describe(describeName('Replication Profile Validation Service Unit Tests'), () =
         const structureEntry = { ...withKeepalived(payload, 'secondary') };
         if (structureRole === undefined) delete structureEntry.nodeRole;
         else structureEntry.nodeRole = structureRole;
-        model(payload).policyStructure = { system: { keepalived: [structureEntry] } };
+        model(payload).policyStructure = {
+          ...clone(provision(payload)),
+          system: { keepalived: [structureEntry] },
+        };
 
-        expect(keepalivedNodeErrors(payload), String(structureRole)).to.have.length(1);
-        expect(keepalivedNodeErrors(payload)[0]).to.include({
-          code: 'invalid_rule_node_role',
-          path: 'model.policyStructure.system.keepalived[0].nodeRole',
-        });
+        expect(errorsFor(payload), String(structureRole)).to.deep.equal([
+          policyMismatch('system.keepalived[0].nodeRole'),
+        ]);
       }
     });
   });
