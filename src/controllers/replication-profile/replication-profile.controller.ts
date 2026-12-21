@@ -12,6 +12,9 @@ import { ReplicationProfile } from '../../models/replication-profile/replication
 import {
   REPLICATION_PROFILE_CATALOG_ORIGINS,
   REPLICATION_PROFILE_TARGET_KINDS,
+  REPLICATION_PROFILE_VERSION_SLOTS,
+  getReplicationProfileOrigin,
+  isReplicationProfilePositiveInteger,
   isReplicationProfileStringValue,
   normalizeReplicationProfileCatalogOrigin,
   normalizeReplicationProfileTargetKind,
@@ -19,25 +22,22 @@ import {
 import type {
   ReplicationProfileCatalogOrigin,
   ReplicationProfileTargetKind,
+  ReplicationProfileVersionSlot,
 } from '../../models/replication-profile/replication-profile.constants';
 import {
   ReplicationProfileService,
   type ReplicationProfileCatalogFilters,
   type CreateCustomReplicationProfileOptions,
   type ReplicationProfileManagementFailureAuditInput,
+  type ReplicationProfileMutationOptions,
   type ReplicationProfileMutationActor,
+  type ReplicationProfileWithTemplate,
 } from '../../models/replication-profile/replication-profile.service';
 import type { ReplicationProfileValidationError } from '../../models/replication-profile/replication-profile-validation.service';
 import {
   type ProfileApplicationActor,
   ProfileApplicationService,
 } from '../../models/replication-profile/profile-application.service';
-import {
-  loadReplicationProfileModel,
-  REPLICATION_PROFILE_VERSION_SLOTS,
-  type ReplicationProfileTemplateRead,
-  type ReplicationProfileVersionSlot,
-} from '../../models/replication-profile/replication-profile-template';
 import { normalizeProfileVpnRuleParameters } from '../../models/replication-profile/replication-profile-vpn-parameters';
 import type {
   PolicyReplicationMode,
@@ -83,19 +83,9 @@ export class ReplicationProfileController extends Controller {
     const replicationProfileService = await this.replicationProfileService();
 
     const profiles = await replicationProfileService.findCatalog(this.parseCatalogQuery(request));
-    const hasPrevious = await replicationProfileService.hasPreviousVersions(
-      profiles.map(({ profile }) => profile),
-    );
-
     return ResponseBuilder.buildResponse()
       .status(200)
-      .body(
-        await Promise.all(
-          profiles.map(({ profile, template }, index) =>
-            this.toResponse(profile, template, hasPrevious[index]),
-          ),
-        ),
-      );
+      .body(await Promise.all(profiles.map((entry) => this.toResponse(entry))));
   }
 
   /** Predefined FWCloud objects and services a profile can reference by id. */
@@ -115,19 +105,21 @@ export class ReplicationProfileController extends Controller {
 
     const version = this.parseVersionParam(request);
 
-    const profile = await replicationProfileService.findByCodeAndVersion(
-      String(request.params.code),
+    const selected = await replicationProfileService.readProfile({
+      code: String(request.params.code),
       version,
-      this.resolveUserId(request),
-    );
+      userId: this.resolveUserId(request),
+      templateId: this.parseTemplateId(request),
+    });
 
-    if (!profile) {
+    if (!selected?.profile.isActive || selected.profile.isDeprecated) {
       throw new NotFoundException('Replication profile not found');
     }
+    if (selected.template.error) throw selected.template.error;
 
     return ResponseBuilder.buildResponse()
       .status(200)
-      .body(await this.toResponse(profile));
+      .body(await this.toResponse(selected));
   }
 
   @Validate(ReplicationProfileStoreDto)
@@ -158,7 +150,7 @@ export class ReplicationProfileController extends Controller {
 
     return ResponseBuilder.buildResponse()
       .status(201)
-      .body(await this.toResponse(profile));
+      .body(await this.savedResponse(profile));
   }
 
   @Validate()
@@ -168,6 +160,7 @@ export class ReplicationProfileController extends Controller {
     const document = await service.exportProfile(
       String(request.params.code),
       this.resolveUserId(request),
+      this.parseTemplateId(request),
     );
     const filename = `${service.slugFromName(document.profile.code).slice(0, 120)}.replication-profile.json`;
     return ResponseBuilder.buildResponse()
@@ -182,7 +175,7 @@ export class ReplicationProfileController extends Controller {
     const profile = await service.importProfile(request.body, this.profileMutationOptions(request));
     return ResponseBuilder.buildResponse()
       .status(201)
-      .body(await this.toResponse(profile));
+      .body(await this.savedResponse(profile));
   }
 
   /**
@@ -227,7 +220,7 @@ export class ReplicationProfileController extends Controller {
     return ResponseBuilder.buildResponse()
       .status(201)
       .body({
-        ...(await this.toResponse(profile)),
+        ...(await this.savedResponse(profile)),
         warnings,
       });
   }
@@ -276,12 +269,12 @@ export class ReplicationProfileController extends Controller {
       code,
       version,
       body,
-      this.profileMutationOptions(request),
+      this.selectedProfileOptions(request),
     );
 
     return ResponseBuilder.buildResponse()
       .status(201)
-      .body(await this.toResponse(profile));
+      .body(await this.savedResponse(profile));
   }
 
   @Validate(ReplicationProfileVersionStoreDto)
@@ -307,12 +300,12 @@ export class ReplicationProfileController extends Controller {
     const profile = await replicationProfileService.createCustomProfileVersion(
       code,
       body,
-      this.profileMutationOptions(request),
+      this.selectedProfileOptions(request),
     );
 
     return ResponseBuilder.buildResponse()
       .status(201)
-      .body(await this.toResponse(profile));
+      .body(await this.savedResponse(profile));
   }
 
   @Validate()
@@ -325,10 +318,10 @@ export class ReplicationProfileController extends Controller {
       service,
       { operation: 'rollback', profileCode: code },
     );
-    const profile = await service.rollbackCustomProfile(code, this.profileMutationOptions(request));
+    const profile = await service.rollbackCustomProfile(code, this.selectedProfileOptions(request));
     return ResponseBuilder.buildResponse()
       .status(200)
-      .body(await this.toResponse(profile));
+      .body(await this.savedResponse(profile));
   }
 
   @Validate()
@@ -348,18 +341,14 @@ export class ReplicationProfileController extends Controller {
       },
     );
 
-    const { profile, template } = await replicationProfileService.removeCustomProfile(
-      code,
-      version,
-      {
-        ...this.profileMutationOptions(request),
-        allVersions: this.parseAllVersionsQuery(request),
-      },
-    );
+    const removed = await replicationProfileService.removeCustomProfile(code, version, {
+      ...this.selectedProfileOptions(request),
+      allVersions: this.parseAllVersionsQuery(request),
+    });
 
     return ResponseBuilder.buildResponse()
       .status(200)
-      .body(await this.toResponse(profile, template));
+      .body(await this.toResponse(removed));
   }
 
   @Validate(ReplicationProfileApplyDto)
@@ -371,6 +360,7 @@ export class ReplicationProfileController extends Controller {
     const profileApplicationService = await this.profileApplicationService();
     const result = await profileApplicationService.apply(this.applicationActor(request), {
       fwCloudId: this._fwCloud.id,
+      templateId: this.parseTemplateId(request),
       profileCode: String(request.params.code),
       profileVersion: version,
       expectedScope: body.scope,
@@ -403,6 +393,7 @@ export class ReplicationProfileController extends Controller {
     const profileApplicationService = await this.profileApplicationService();
     const result = await profileApplicationService.provisionVpn(this.applicationActor(request), {
       fwCloudId: this._fwCloud.id,
+      templateId: this.parseTemplateId(request),
       profileCode: String(request.params.code),
       profileVersion: version,
       replication: {
@@ -418,6 +409,22 @@ export class ReplicationProfileController extends Controller {
     return ResponseBuilder.buildResponse()
       .status(result.errors.length > 0 ? 422 : 200)
       .body(result);
+  }
+
+  private parseTemplateId(request: Request): number | undefined {
+    const value = request.query.templateId;
+    if (value === undefined) return undefined;
+    if (
+      typeof value === 'string' &&
+      /^[1-9]\d*$/.test(value) &&
+      isReplicationProfilePositiveInteger(Number(value))
+    )
+      return Number(value);
+    throw new ValidationException(
+      'The given data is invalid.',
+      { templateId: ['templateId must be a positive integer.'] },
+      400,
+    );
   }
 
   private parseVersionParam(request: Request): ReplicationProfileVersionSlot {
@@ -671,6 +678,10 @@ export class ReplicationProfileController extends Controller {
     };
   }
 
+  private selectedProfileOptions(request: Request): ReplicationProfileMutationOptions {
+    return { ...this.profileMutationOptions(request), templateId: this.parseTemplateId(request) };
+  }
+
   private requestProfileCode(
     body: Partial<ReplicationProfileStoreDto>,
     replicationProfileService: ReplicationProfileService,
@@ -684,16 +695,26 @@ export class ReplicationProfileController extends Controller {
       : null;
   }
 
-  /** Without an already read template, an unreadable one fails the request. */
-  private async toResponse(
-    profile: ReplicationProfile,
-    template: ReplicationProfileTemplateRead = {
-      model: loadReplicationProfileModel(profile),
-      error: null,
-    },
-    /** Given by listings, which read it for all their profiles at once. */
-    hasPrevious?: boolean,
-  ): Promise<ReplicationProfileResponseDto> {
+  /** Recheck the saved identity in case the same path was reused after commit. */
+  private async savedResponse(profile: ReplicationProfile): Promise<ReplicationProfileResponseDto> {
+    const service = await this.replicationProfileService();
+    const saved = await service.readProfile({
+      code: profile.code,
+      version: 'latest',
+      userId: profile.userId,
+      templateId: profile.id,
+    });
+    if (!saved) throw new NotFoundException('Replication profile not found');
+    if (saved.template.error) throw saved.template.error;
+    return this.toResponse(saved);
+  }
+
+  private async toResponse({
+    profile,
+    template,
+    hasPrevious,
+    templateId,
+  }: ReplicationProfileWithTemplate): Promise<ReplicationProfileResponseDto> {
     const isCustom = !profile.isBuiltin;
     const model = normalizeProfileVpnRuleParameters(template.model);
 
@@ -706,10 +727,11 @@ export class ReplicationProfileController extends Controller {
 
     return {
       id: profile.id,
+      templateId,
+      origin: getReplicationProfileOrigin(profile),
       code: profile.code,
       version: profile.versionSlot,
-      hasPrevious:
-        hasPrevious ?? (await (await this.replicationProfileService()).hasPreviousVersion(profile)),
+      hasPrevious,
       name: profile.name,
       description: profile.description,
       scope: profile.scope,

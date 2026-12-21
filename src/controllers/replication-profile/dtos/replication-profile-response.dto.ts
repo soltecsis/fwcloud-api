@@ -2,6 +2,7 @@ import type {
   ReplicationProfileModel,
   ReplicationProfileVersionSlot,
 } from '../../../models/replication-profile/replication-profile-template';
+import type { ReplicationProfileOrigin } from '../../../models/replication-profile/replication-profile.constants';
 
 export interface ReplicationProfileTemplateErrorDto {
   reason: string;
@@ -9,6 +10,10 @@ export interface ReplicationProfileTemplateErrorDto {
 }
 
 export interface ReplicationProfileResponseDto {
+  /** Stable across both slots. Pass as the templateId query parameter on profile routes. */
+  templateId: number;
+  origin: ReplicationProfileOrigin;
+  /** Database row of this particular slot. */
   id: number;
   code: string;
   version: ReplicationProfileVersionSlot;

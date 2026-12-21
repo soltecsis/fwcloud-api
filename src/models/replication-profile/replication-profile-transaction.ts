@@ -45,18 +45,33 @@ export async function undoReplicationProfileChanges(
  * unlike a row lock it covers the first creation of a template. It is held
  * per owner, so free codes and unique names are chosen without races.
  */
-export async function replicationProfileTransaction<T>(
+export async function withReplicationProfileLock<T>(
   userId: number,
-  operation: (manager: EntityManager, files: ReplicationProfileTemplateChanges) => Promise<T>,
+  operation: (runner: QueryRunner) => Promise<T>,
 ): Promise<T> {
   const runner = db.getSource().createQueryRunner();
-  const files = new ReplicationProfileTemplateChanges();
   let locked = false;
   await runner.connect();
   try {
     locked = await acquireReplicationProfileLock(runner, userId);
     if (!locked)
       throw new HttpException('Replication profile is being modified. Please retry.', 409);
+    return await operation(runner);
+  } finally {
+    try {
+      if (locked) await releaseReplicationProfileLock(runner, userId);
+    } finally {
+      await runner.release();
+    }
+  }
+}
+
+export async function replicationProfileTransaction<T>(
+  userId: number,
+  operation: (manager: EntityManager, files: ReplicationProfileTemplateChanges) => Promise<T>,
+): Promise<T> {
+  return withReplicationProfileLock(userId, async (runner) => {
+    const files = new ReplicationProfileTemplateChanges();
     await runner.startTransaction();
     try {
       const result = await operation(runner.manager, files);
@@ -67,11 +82,5 @@ export async function replicationProfileTransaction<T>(
       await undoReplicationProfileChanges(runner, files);
       throw error;
     }
-  } finally {
-    try {
-      if (locked) await releaseReplicationProfileLock(runner, userId);
-    } finally {
-      await runner.release();
-    }
-  }
+  });
 }

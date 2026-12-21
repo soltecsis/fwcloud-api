@@ -154,6 +154,7 @@ export interface ProvisionOptions {
   parameters?: ReplicationProfileParameter[];
   parameterValues?: ReplicationProfileParameterValues;
   /** Identify the profile so its object bindings can be recorded and reused. */
+  templateId?: number;
   profileCode?: string;
   profileVersion?: number;
   /**
@@ -375,6 +376,15 @@ interface ProvisionCatchAllPlan {
   policyTypeId: number;
   existing?: CatchAllRuleRow;
 }
+
+/** Shared SQL parameters for binding lookups and writes, in unique key order. */
+type ProfileBindingScope = [
+  fwCloudId: number,
+  templateId: number,
+  profileCode: string,
+  profileVersion: number,
+  firewallId: number,
+];
 
 interface ProvisionBinding {
   kind: 'interface' | 'ipobj' | 'rule';
@@ -725,15 +735,18 @@ export class PolicyReplicationService extends Service {
       return result;
     }
 
-    // Bindings recorded by a previous application of this same profile version.
-    // Reusing them is what makes a re-apply idempotent instead of additive.
-    const previousBindings = options.profileCode
-      ? await this.loadProfileBindings(
+    // Only legacy direct callers can reuse bindings whose template identity is unknown.
+    const bindingScope: ProfileBindingScope | null = options.profileCode
+      ? [
           fwCloudId,
+          options.templateId ?? 0,
           options.profileCode,
           options.profileVersion ?? 0,
           firewallId,
-        )
+        ]
+      : null;
+    const previousBindings = bindingScope
+      ? await this.loadProfileBindings(bindingScope)
       : new Map<string, number>();
 
     await this.validateKeepalivedDependencies(
@@ -831,14 +844,8 @@ export class PolicyReplicationService extends Service {
       return result;
     }
 
-    if (options.profileCode) {
-      await this.persistProfileBindings(
-        fwCloudId,
-        options.profileCode,
-        options.profileVersion ?? 0,
-        firewallId,
-        bindings,
-      );
+    if (bindingScope) {
+      await this.persistProfileBindings(bindingScope, bindings);
     }
 
     result.applied = true;
@@ -2474,26 +2481,18 @@ export class PolicyReplicationService extends Service {
     return differences;
   }
 
-  private async loadProfileBindings(
-    fwCloudId: number,
-    profileCode: string,
-    profileVersion: number,
-    firewallId: number,
-  ): Promise<Map<string, number>> {
+  private async loadProfileBindings(scope: ProfileBindingScope): Promise<Map<string, number>> {
     const rows = await dbQuery<{ binding_kind: string; binding_key: string; object_id: number }>(
       `SELECT binding_kind, binding_key, object_id FROM profile_object_binding
-       WHERE fwcloud = ? AND profile_code = ? AND profile_version = ? AND target_firewall = ?`,
-      [fwCloudId, profileCode, profileVersion, firewallId],
+       WHERE fwcloud = ? AND template_id = ? AND profile_code = ? AND profile_version = ? AND target_firewall = ?`,
+      scope,
     );
 
     return new Map(rows.map((row) => [`${row.binding_kind}:${row.binding_key}`, row.object_id]));
   }
 
   private async persistProfileBindings(
-    fwCloudId: number,
-    profileCode: string,
-    profileVersion: number,
-    firewallId: number,
+    scope: ProfileBindingScope,
     bindings: ProvisionBinding[],
   ): Promise<void> {
     for (const binding of bindings) {
@@ -2503,19 +2502,10 @@ export class PolicyReplicationService extends Service {
 
       await dbQuery(
         `INSERT INTO profile_object_binding
-           (fwcloud, profile_code, profile_version, target_firewall, binding_kind, binding_key, object_id, created_by_profile)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           (fwcloud, template_id, profile_code, profile_version, target_firewall, binding_kind, binding_key, object_id, created_by_profile)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE object_id = VALUES(object_id)`,
-        [
-          fwCloudId,
-          profileCode,
-          profileVersion,
-          firewallId,
-          binding.kind,
-          binding.key,
-          binding.objectId,
-          binding.created ? 1 : 0,
-        ],
+        [...scope, binding.kind, binding.key, binding.objectId, binding.created ? 1 : 0],
       );
     }
   }

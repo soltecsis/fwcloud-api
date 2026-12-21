@@ -1,16 +1,14 @@
 import { BeforeInsert, BeforeUpdate, Column, Entity, PrimaryGeneratedColumn } from 'typeorm';
 import Model from '../Model';
 import { HttpException } from '../../fonaments/exceptions/http/http-exception';
-import {
-  REPLICATION_PROFILE_VERSION_SLOTS,
-  resolveReplicationProfileTemplatePath,
-} from './replication-profile-template';
-import type { ReplicationProfileVersionSlot } from './replication-profile-template';
+import { resolveReplicationProfileTemplatePath } from './replication-profile-template';
 import { assertReplicationProfileName } from './replication-profile-name';
 import {
   isReplicationProfileOwnerId,
   isReplicationProfileStringValue,
   REPLICATION_PROFILE_TARGET_KINDS,
+  REPLICATION_PROFILE_VERSION_SLOTS,
+  type ReplicationProfileVersionSlot,
 } from './replication-profile.constants';
 import type { ReplicationProfileTargetKind } from './replication-profile.constants';
 

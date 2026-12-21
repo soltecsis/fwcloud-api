@@ -50,7 +50,6 @@ import { ReplicationProfile } from './replication-profile.model';
 import { ReplicationProfileService } from './replication-profile.service';
 import {
   getReplicationProfileModelHash,
-  loadReplicationProfileModel,
   type ReplicationProfileModel,
   type ReplicationProfileVersionSlot,
 } from './replication-profile-template';
@@ -76,7 +75,7 @@ import {
   resolveSuppliedVpnConfigs,
   resolveVpnConnectionValues,
 } from './profile-vpn-config-provisioning.service';
-import { ResolvedVpnConfig } from './replication-profile.constants';
+import { getReplicationProfileOrigin, ResolvedVpnConfig } from './replication-profile.constants';
 import { applyInterfaceAddressOverrides } from './replication-profile-interface-addresses';
 import type {
   ProfileObjectReplacement,
@@ -111,6 +110,7 @@ export interface ProfileApplicationRequest {
    * another one, but its target and everything it uses must belong to this one.
    */
   fwCloudId: number;
+  templateId?: number;
   profileCode: string;
   profileVersion: number | ReplicationProfileVersionSlot;
   /** Expected catalog scope; when set, the profile scope must match it. */
@@ -151,6 +151,21 @@ interface TargetInfo {
   kind: 'firewall' | 'cluster';
   id: number;
   name: string;
+}
+
+interface UsableReplicationProfile {
+  templateId: number;
+  profile: ReplicationProfile;
+  model: ReplicationProfileModel;
+}
+
+function previewFingerprint({ templateId, profile, model }: UsableReplicationProfile): string {
+  return getReplicationProfileModelHash({
+    templateId,
+    slot: profile.versionSlot,
+    revision: profile.version,
+    model,
+  });
 }
 
 export interface ProfileVpnProvisionResult {
@@ -235,7 +250,7 @@ export class ProfileApplicationService extends Service {
 
       const { replication, fwCloudId } = request;
       const { mode } = replication;
-      const previewHash = getReplicationProfileModelHash(usable.model);
+      const previewHash = previewFingerprint(usable);
       const staleError = this.stalePreviewError(request, profile, previewHash);
       if (staleError) {
         // Without the new fingerprint: only a new preview may show what would be applied now.
@@ -252,6 +267,8 @@ export class ProfileApplicationService extends Service {
           result.firewallSettings = settingsPlan.settings;
           result.warnings.push(...settingsPlan.warnings);
         }
+        result.templateId = usable.templateId;
+        result.origin = getReplicationProfileOrigin(profile);
         result.previewHash = previewHash;
         await this.auditAttempt(actor, request, profile, target, startedAt, result);
         return result;
@@ -334,6 +351,7 @@ export class ProfileApplicationService extends Service {
             {
               parameters,
               parameterValues: request.parameters,
+              templateId: usable.templateId,
               profileCode: profile.code,
               profileVersion: profile.version,
               previewFirewallOptions: settingsPlan?.settings.options,
@@ -427,7 +445,7 @@ export class ProfileApplicationService extends Service {
       // VPN provisioning only needs a hash when confirming a preview.
       const staleError =
         request.previewHash !== undefined &&
-        this.stalePreviewError(request, profile, getReplicationProfileModelHash(usable.model));
+        this.stalePreviewError(request, profile, previewFingerprint(usable));
       if (staleError) {
         return await finish({ connectionIds: {}, errors: [staleError] });
       }
@@ -712,18 +730,20 @@ export class ProfileApplicationService extends Service {
   protected async loadUsableProfile(
     request: ProfileApplicationRequest,
     userId: number,
-  ): Promise<{ profile: ReplicationProfile; model: ReplicationProfileModel }> {
-    const profile = await this._replicationProfileService.findAnyByCodeAndVersion(
-      request.profileCode,
-      request.profileVersion,
+  ): Promise<UsableReplicationProfile> {
+    const selected = await this._replicationProfileService.readProfile({
+      code: request.profileCode,
+      version: request.profileVersion,
+      templateId: request.templateId,
       userId,
-    );
+    });
 
-    if (!profile) {
+    if (!selected) {
       throw new NotFoundException(
         `Replication profile "${request.profileCode}" (version ${request.profileVersion}) not found`,
       );
     }
+    const { profile, template, templateId } = selected;
 
     if (!profile.isActive) {
       throw new ProfileApplicationScopeException(
@@ -744,7 +764,8 @@ export class ProfileApplicationService extends Service {
     }
 
     // Loaded once here: the compatibility check and the application share the same model.
-    const model = loadReplicationProfileModel(profile);
+    if (template.error) throw template.error;
+    const model = template.model;
 
     if (
       !this._replicationProfileService.supportsTargetKind(
@@ -758,7 +779,7 @@ export class ProfileApplicationService extends Service {
       );
     }
 
-    return { profile, model };
+    return { profile, templateId, model };
   }
 
   /** Verifies that the target firewall/cluster belongs to the request FWCloud. */

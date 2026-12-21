@@ -1,6 +1,10 @@
 export const REPLICATION_PROFILE_TARGET_KINDS = ['firewall', 'cluster'] as const;
 export type ReplicationProfileTargetKind = (typeof REPLICATION_PROFILE_TARGET_KINDS)[number];
 
+/** Retained versions of a template: the current one and the one it replaced. */
+export const REPLICATION_PROFILE_VERSION_SLOTS = ['latest', 'previous'] as const;
+export type ReplicationProfileVersionSlot = (typeof REPLICATION_PROFILE_VERSION_SLOTS)[number];
+
 /** Ids of database rows are positive, safely representable integers. */
 export function isReplicationProfilePositiveInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) > 0;
@@ -16,8 +20,22 @@ export const REPLICATION_PROFILE_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 export const REPLICATION_PROFILE_CODE_MESSAGE =
   'code must start with a letter or digit and use only letters, digits, "_" or "-"';
 
-export const REPLICATION_PROFILE_CATALOG_ORIGINS = ['builtin', 'custom', 'all'] as const;
+export const REPLICATION_PROFILE_CATALOG_ORIGINS = [
+  'built-in',
+  'builtin',
+  'custom',
+  'all',
+] as const;
 export type ReplicationProfileCatalogOrigin = (typeof REPLICATION_PROFILE_CATALOG_ORIGINS)[number];
+
+/** Origin reported for a template; `builtin` is only accepted as a catalog filter. */
+export type ReplicationProfileOrigin = 'built-in' | 'custom';
+
+export function getReplicationProfileOrigin(profile: {
+  isBuiltin: boolean;
+}): ReplicationProfileOrigin {
+  return profile.isBuiltin ? 'built-in' : 'custom';
+}
 
 /** Interface roles supported by the MVP custom-profile DTO contract. */
 export const REPLICATION_PROFILE_INTERFACE_ROLES = ['wan', 'lan', 'dmz', 'sync'] as const;

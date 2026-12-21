@@ -6,9 +6,27 @@ https://fwcloud.net
 
 FWCloud's source code is published under the free software license <a href="http://www.gnu.org/licenses/agpl-3.0.en.html">GNU AGPL, v3</a> and thus is freely available for download, use and share.<br>
 
+## Selecting a replication profile
+
+`GET /fwclouds/:fwcloud/profiles` returns a numeric `templateId` and an `origin` of `built-in` or `custom` for each entry. The catalog accepts both `origin=built-in` and the older `origin=builtin` spelling. The same code can appear in both origins. Use `templateId` to track the selection across catalog refreshes, edits and rollbacks. Both `latest` and `previous` share this ID. The existing `id` identifies an individual version row.
+
+Pass the catalog entry's `code` in the path and its `templateId` in the query on every request for that template, including clone, version creation, rollback, deletion, export, preview, VPN provisioning and application. For example, a client selecting template 42 would use these requests.
+
+```http
+GET /fwclouds/7/profiles/default/latest?templateId=42
+POST /fwclouds/7/profiles/default/latest/apply?templateId=42
+GET /fwclouds/7/profiles/default/export?templateId=42
+```
+
+The API derives ownership from the authenticated session. An unknown or inaccessible ID, a code that does not match that ID, or a nonexistent slot returns HTTP `404`. Built-in modifications return `403`. Requests omitting `templateId` still work if the code and requested slot match exactly one built-in or caller-owned template. Multiple matches return `409` even if one template is inactive or deprecated. A malformed or repeated `templateId` returns `400`.
+
+Run `npm run fwcloud -- migration:run` with the API stopped. The single migration `1797851427969-replication_profiles.ts` installs or upgrades profiles, version slots and application bindings. Earlier bindings lack ownership and origin information and remain separate. On the first application after upgrade, reselect any interface mappings that relied on those bindings.
+
+On a fresh installation, rolling back this migration removes both tables and keeps the JSON files. On installations with the former migrations recorded, rollback preserves the existing tables. Restoring the old binding schema fails if bindings would collide under the old key or a stored code exceeds the old 128-character limit.
+
 ## Replication profile import and export
 
-`GET /fwclouds/:fwcloud/assistant/profiles/:code/export` downloads a portable JSON template with `Content-Type: application/json` and an attachment filename. `POST /fwclouds/:fwcloud/assistant/profiles/import` accepts that document as an `application/json` request body and returns the created profile with HTTP `201`. Both routes also accept the existing `/fwclouds/:fwcloud/profiles/` prefix. Normal authentication, FWCloud access and mutation confirmation rules apply.
+`GET /fwclouds/:fwcloud/assistant/profiles/:code/export?templateId=:templateId` downloads a portable JSON template with `Content-Type: application/json` and an attachment filename. `POST /fwclouds/:fwcloud/assistant/profiles/import` accepts that document as an `application/json` request body and returns the created profile with its own `templateId` and HTTP `201`. Both routes also accept the existing `/fwclouds/:fwcloud/profiles/` prefix. Normal authentication, FWCloud access and mutation confirmation rules apply.
 
 The version 1 document format is:
 
@@ -106,7 +124,7 @@ A template's policy (its interfaces, rules, catch-all rules, routing and system 
 
   Copies are compared once a template has no other validation error. Saving a profile or a version, and importing either version, return these errors in `errors.profile` with HTTP `422` and write nothing. `POST /fwclouds/:fwcloud/profiles/validate` returns them with `valid: false`.
 - Stored templates are not migrated. A template with one copy, or with copies that describe the same policy, keeps working as stored. A stored template whose copies differ is never repaired, and neither copy is chosen. The catalog lists it with `templateError` (reason `invalid_model`) and `model: null`. Showing, exporting or applying it returns HTTP `500` with the errors in `errors.template`, before anything is written. The `latest` and `previous` versions are checked separately, but an export includes both, so it fails if either is invalid. A new version cannot be saved and a rollback cannot be made while `latest` is invalid. To correct a template, delete the invalid version or the whole profile and create it again. Deleting `latest` restores `previous`.
-- The result of `POST /fwclouds/:fwcloud/profiles/:code/:profileVersion/apply` has a `previewHash` in every mode: the SHA-256 (hex) of the template it read. To apply exactly what a `dry_run` preview showed, send its `previewHash` with the application, and with the VPN provisioning that precedes it (`POST .../:profileVersion/vpn`). If the template has changed since, the request is refused before anything is written, with HTTP `422` and `Replication profile "<name>" (<version>) changed after it was previewed. Preview it again before applying it.`. A refused application returns no `previewHash`, so only a new preview can confirm the new template. The hash covers the template only: parameters, mappings and the target come with each request. Requests without `previewHash` are applied as before. A `previewHash` other than 64 lowercase hexadecimal characters is rejected with HTTP `422`.
+- `POST /fwclouds/:fwcloud/profiles/:code/:profileVersion/apply?templateId=:templateId` returns the resolved `templateId`, `origin` and `previewHash` in every mode. This SHA-256 fingerprint covers the resolved template ID, version slot, internal revision and stored model. Send the `dry_run` preview's hash in the request body for application and any preceding VPN provisioning (`POST .../:profileVersion/vpn?templateId=:templateId`). A mismatch returns HTTP `422` before any changes, without a new hash. Generate a fresh preview to confirm the new selection or revision. Parameters, mappings and the target still come with each request. Requests without `previewHash` remain supported. A hash other than 64 lowercase hexadecimal characters is rejected with HTTP `422`.
 
 ## Assisted Profile agent transport
 
