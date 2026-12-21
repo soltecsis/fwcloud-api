@@ -1,6 +1,10 @@
 export const REPLICATION_PROFILE_TARGET_KINDS = ['firewall', 'cluster'] as const;
 export type ReplicationProfileTargetKind = (typeof REPLICATION_PROFILE_TARGET_KINDS)[number];
 
+/** Retained versions of a template: the current one and the one it replaced. */
+export const REPLICATION_PROFILE_VERSION_SLOTS = ['latest', 'previous'] as const;
+export type ReplicationProfileVersionSlot = (typeof REPLICATION_PROFILE_VERSION_SLOTS)[number];
+
 /** Ids of database rows are positive, safely representable integers. */
 export function isReplicationProfilePositiveInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) > 0;

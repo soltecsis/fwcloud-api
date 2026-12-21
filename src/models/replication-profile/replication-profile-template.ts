@@ -30,6 +30,8 @@ import { assertProfileDefinitionHasNoSecrets } from './replication-profile-secre
 import {
   isReplicationProfileOwnerId,
   isReplicationProfileStringValue,
+  REPLICATION_PROFILE_VERSION_SLOTS,
+  type ReplicationProfileVersionSlot,
 } from './replication-profile.constants';
 import {
   assertReplicationProfilePayloadIsValid,
@@ -52,9 +54,7 @@ import type { ReplicationProfileFirewallSettings } from './replication-profile-f
 export type ReplicationProfileModel = Record<string, unknown> & {
   firewallSettings?: ReplicationProfileFirewallSettings;
 };
-/** Retained versions of a template: the current one and the one it replaced. */
-export const REPLICATION_PROFILE_VERSION_SLOTS = ['latest', 'previous'] as const;
-export type ReplicationProfileVersionSlot = (typeof REPLICATION_PROFILE_VERSION_SLOTS)[number];
+export { REPLICATION_PROFILE_VERSION_SLOTS, type ReplicationProfileVersionSlot };
 
 /** The profile fields a template is located and validated with. */
 export interface ReplicationProfileTemplateReference {
