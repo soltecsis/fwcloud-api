@@ -2,7 +2,7 @@ import db from '../../database/database-manager';
 import { HttpException } from '../../fonaments/exceptions/http/http-exception';
 import { NotFoundException } from '../../fonaments/exceptions/not-found-exception';
 import { Service } from '../../fonaments/services/service';
-import { FindOptionsWhere, In, IsNull, Repository } from 'typeorm';
+import { FindOptionsWhere, IsNull, Repository } from 'typeorm';
 import { ReplicationProfile } from './replication-profile.model';
 import {
   type ReplicationProfileCatalogOrigin,
@@ -37,7 +37,10 @@ import {
   replicationProfileNameKey,
   replicationProfileNameTakenException,
 } from './replication-profile-name';
-import { replicationProfileTransaction } from './replication-profile-transaction';
+import {
+  replicationProfileTransaction,
+  withReplicationProfileLock,
+} from './replication-profile-transaction';
 import {
   parseReplicationProfileDocument,
   portableProfileMetadata,
@@ -100,7 +103,12 @@ export interface ReplicationProfileMutationActor {
   sourceIp?: string | null;
 }
 
-export interface RemoveCustomReplicationProfileOptions extends CreateCustomReplicationProfileOptions {
+export interface ReplicationProfileMutationOptions extends CreateCustomReplicationProfileOptions {
+  /** The selected source template, including when cloning to a new code. */
+  templateId?: number;
+}
+
+export interface RemoveCustomReplicationProfileOptions extends ReplicationProfileMutationOptions {
   /** Remove every version of this code owned by the requesting user. */
   allVersions?: boolean;
 }
@@ -110,8 +118,23 @@ export interface RemoveCustomReplicationProfileOptions extends CreateCustomRepli
  * broken template here instead of failing because of it.
  */
 export interface ReplicationProfileWithTemplate {
+  templateId: number;
   profile: ReplicationProfile;
   template: ReplicationProfileTemplateRead;
+  hasPrevious: boolean;
+}
+
+interface ReplicationProfileSelection {
+  code: string;
+  version: number | ReplicationProfileVersionSlot;
+  userId?: number | null;
+  templateId?: number;
+}
+
+interface ResolvedReplicationProfile {
+  profile: ReplicationProfile;
+  latest: ReplicationProfile;
+  previous?: ReplicationProfile;
 }
 
 export interface ReplicationProfileManagementFailureAuditInput {
@@ -219,6 +242,17 @@ export class ReplicationProfileService extends Service {
     return db.getSource().manager.getRepository(ReplicationProfile);
   }
 
+  /** A writer can rotate or reuse a JSON path between a SQL lookup and a file read. */
+  private readTemplates<T>(
+    userId: number | null | undefined,
+    read: (repository: Repository<ReplicationProfile>) => Promise<T>,
+  ): Promise<T> {
+    if (!isReplicationProfileOwnerId(userId)) return read(this.repository);
+    return withReplicationProfileLock(userId, (runner) =>
+      read(runner.manager.getRepository(ReplicationProfile)),
+    );
+  }
+
   /**
    * Catalog profiles with their templates read once, for both the target kind
    * filter and the response. A profile whose template cannot be read is still
@@ -243,58 +277,78 @@ export class ReplicationProfileService extends Service {
       return [];
     }
 
-    const profiles = await this.repository.find({ where: scopes });
+    return this.readTemplates(filters.userId, async (repository) => {
+      const profiles = await repository.find({ where: scopes });
+      profiles.sort((left, right) => this.compareCatalogProfiles(left, right));
+      const hasPrevious = await this.hasPreviousVersions(profiles, repository);
+      return this.filterCatalogProfiles(profiles, filters, hasPrevious);
+    });
+  }
 
-    // Sort once, including the built-in/custom precedence that SQL ordering did not cover.
-    return this.filterCatalogProfiles(
-      profiles.sort((left, right) => this.compareCatalogProfiles(left, right)),
-      filters,
-    );
+  public readProfile(
+    selection: ReplicationProfileSelection,
+  ): Promise<ReplicationProfileWithTemplate | null> {
+    return this.readTemplates(selection.userId, async (repository) => {
+      const resolved = await this.resolveProfile(selection, repository);
+      if (!resolved) return null;
+      return {
+        templateId: resolved.latest.id,
+        profile: resolved.profile,
+        template: readReplicationProfileModel(resolved.profile),
+        hasPrevious: !!resolved.previous,
+      };
+    });
   }
 
   public async findByCodeAndVersion(
     code: string,
     version: number | ReplicationProfileVersionSlot,
     userId?: number | null,
+    templateId?: number,
   ): Promise<ReplicationProfile | null> {
-    return this.findOneInUserScope(
-      {
-        code,
-        ...this.versionWhere(version),
-        isActive: true,
-        isDeprecated: false,
-      },
-      userId,
-    );
+    const profile = await this.findAnyByCodeAndVersion(code, version, userId, templateId);
+    return profile?.isActive && !profile.isDeprecated ? profile : null;
   }
 
   public async findAnyByCodeAndVersion(
     code: string,
     version: number | ReplicationProfileVersionSlot,
     userId?: number | null,
+    templateId?: number,
   ): Promise<ReplicationProfile | null> {
-    return this.findOneInUserScope(
-      {
-        code,
-        ...this.versionWhere(version),
-      },
-      userId,
-    );
+    const resolved = await this.resolveProfile({ code, version, userId, templateId });
+    return resolved?.profile ?? null;
   }
 
   /**
-   * A custom profile of the user takes precedence over a built-in one with the
-   * same code and version. Without a user only the built-in ones are searched,
-   * so the custom profiles of somebody else are never reached.
+   * The latest row keeps its primary key for the lifetime of a template. Its
+   * previous slot shares that identity, even though it has its own row id.
+   * The unique (user_ns, code, version_slot) key limits this query to two
+   * slots each for the built-in and the caller's own template.
    */
-  private findOneInUserScope(
-    where: FindOptionsWhere<ReplicationProfile>,
-    userId?: number | null,
-  ): Promise<ReplicationProfile | null> {
-    return this.repository.findOne({
-      where: this.buildProfileScopes(where, userId, 'all'),
-      order: { isBuiltin: 'ASC' },
+  private async resolveProfile(
+    { code, version, userId, templateId }: ReplicationProfileSelection,
+    repository = this.repository,
+  ): Promise<ResolvedReplicationProfile | null> {
+    const rows = await repository.find({
+      where: this.buildProfileScopes({ code }, userId, 'all'),
     });
+    let resolved: ResolvedReplicationProfile | null = null;
+    for (const latest of rows) {
+      if (latest.versionSlot !== 'latest' || (templateId !== undefined && latest.id !== templateId))
+        continue;
+      const previous = rows.find(
+        (row) => row.versionSlot === 'previous' && row.userId === latest.userId,
+      );
+      const profile = [latest, previous].find((row) =>
+        typeof version === 'number' ? row?.version === version : row?.versionSlot === version,
+      );
+      if (!profile) continue;
+      if (resolved)
+        throw new HttpException('Ambiguous replication profile. Specify templateId.', 409);
+      resolved = { profile, latest, previous };
+    }
+    return resolved;
   }
 
   /**
@@ -312,7 +366,7 @@ export class ReplicationProfileService extends Service {
       scopes.push({ ...where, isBuiltin: true, userId: IsNull() });
     }
 
-    if (origin !== 'builtin' && isReplicationProfileOwnerId(userId)) {
+    if (origin !== 'builtin' && origin !== 'built-in' && isReplicationProfileOwnerId(userId)) {
       scopes.push(this.ownedCustomProfileWhere(where, userId));
     }
 
@@ -375,18 +429,22 @@ export class ReplicationProfileService extends Service {
   public async exportProfile(
     code: string,
     userId: number | null,
+    templateId?: number,
   ): Promise<ReplicationProfilePortableDocument> {
-    const latest = await this.findAnyByCodeAndVersion(code, 'latest', userId);
-    if (!latest) throw new NotFoundException('Replication profile not found');
-    // Match the owner and origin of latest, never a same-code version of a different template.
-    const previous = await this.repository.findOne({
-      where: {
-        code: latest.code,
-        userId: latest.userId ?? IsNull(),
-        isBuiltin: latest.isBuiltin,
-        versionSlot: 'previous',
-      },
+    return this.readTemplates(userId, async (repository) => {
+      const resolved = await this.resolveProfile(
+        { code, version: 'latest', userId, templateId },
+        repository,
+      );
+      if (!resolved) throw new NotFoundException('Replication profile not found');
+      return this.exportDocument(resolved);
     });
+  }
+
+  private exportDocument({
+    latest,
+    previous,
+  }: ResolvedReplicationProfile): ReplicationProfilePortableDocument {
     try {
       const document: ReplicationProfilePortableDocument = {
         format: REPLICATION_PROFILE_FORMAT,
@@ -457,7 +515,7 @@ export class ReplicationProfileService extends Service {
     code: string,
     version: number | ReplicationProfileVersionSlot,
     payload: CloneCustomReplicationProfilePayload,
-    options: CreateCustomReplicationProfileOptions,
+    options: ReplicationProfileMutationOptions,
   ): Promise<ReplicationProfile> {
     const startedAt = new Date();
     const actor = this.actorFromMutationOptions(options);
@@ -466,11 +524,16 @@ export class ReplicationProfileService extends Service {
 
     try {
       const userId = this.requireOwnerUserId(options);
-      sourceProfile = await this.findAnyByCodeAndVersion(code, version, userId);
-
-      if (!sourceProfile) {
+      const source = await this.readProfile({
+        code,
+        version,
+        userId,
+        templateId: options.templateId,
+      });
+      if (!source) {
         throw new NotFoundException('Replication profile not found');
       }
+      sourceProfile = source.profile;
 
       if (!sourceProfile.isActive || sourceProfile.isDeprecated) {
         throw new HttpException('Inactive or deprecated profiles cannot be cloned.', 422);
@@ -482,7 +545,14 @@ export class ReplicationProfileService extends Service {
 
       assertReplicationProfileCode(cloneCode);
 
-      targetPayload = this.buildClonePayload(sourceProfile, payload, cloneCode, cloneVersion);
+      if (source.template.error) throw source.template.error;
+      targetPayload = this.buildClonePayload(
+        sourceProfile,
+        source.template.model,
+        payload,
+        cloneCode,
+        cloneVersion,
+      );
 
       assertReplicationProfileName(targetPayload.name);
       this.assertPayloadDefinitionIsValid(targetPayload);
@@ -532,7 +602,7 @@ export class ReplicationProfileService extends Service {
   public async createCustomProfileVersion(
     code: string,
     payload: CreateCustomReplicationProfileVersionPayload,
-    options: CreateCustomReplicationProfileOptions,
+    options: ReplicationProfileMutationOptions,
   ): Promise<ReplicationProfile> {
     const startedAt = new Date();
     const actor = this.actorFromMutationOptions(options);
@@ -583,7 +653,7 @@ export class ReplicationProfileService extends Service {
 
   public async rollbackCustomProfile(
     code: string,
-    options: CreateCustomReplicationProfileOptions,
+    options: ReplicationProfileMutationOptions,
   ): Promise<ReplicationProfile> {
     const startedAt = new Date();
     const actor = this.actorFromMutationOptions(options);
@@ -620,49 +690,55 @@ export class ReplicationProfileService extends Service {
   }
 
   /** Whether each profile keeps a previous version, read with a single query. */
-  public async hasPreviousVersions(profiles: ReplicationProfile[]): Promise<boolean[]> {
+  public async hasPreviousVersions(
+    profiles: ReplicationProfile[],
+    repository = this.repository,
+  ): Promise<boolean[]> {
     if (profiles.length === 0) {
       return [];
     }
 
-    // Codes are compared case-insensitively, as the database compares them.
-    const key = (profile: ReplicationProfile): string =>
-      `${profile.isBuiltin ? 1 : 0}:${profile.userId ?? 0}:${profile.code.toLowerCase()}`;
-    const previous = await this.repository.find({
-      select: { code: true, userId: true, isBuiltin: true },
-      where: { versionSlot: 'previous', code: In([...new Set(profiles.map(({ code }) => code))]) },
-    });
-    const keys = new Set(previous.map(key));
-
-    return profiles.map((profile) => keys.has(key(profile)));
+    // Restrict the join to the selected rows. The generated namespace groups
+    // the two slots using the same collation and ownership key as the index.
+    const matches = await repository
+      .createQueryBuilder('profile')
+      .select('profile.id', 'id')
+      .innerJoin(
+        ReplicationProfile,
+        'previous',
+        "previous.user_ns = profile.user_ns AND previous.code = profile.code AND previous.versionSlot = 'previous'",
+      )
+      .whereInIds(profiles.map(({ id }) => id))
+      .getRawMany<{ id: number }>();
+    const ids = new Set(matches.map(({ id }) => id));
+    return profiles.map(({ id }) => ids.has(id));
   }
 
-  private versionWhere(
-    version: number | ReplicationProfileVersionSlot,
-  ): FindOptionsWhere<ReplicationProfile> {
-    return typeof version === 'number' ? { version } : { versionSlot: version };
+  private async resolveCustomProfile(
+    selection: ReplicationProfileSelection,
+    repository: Repository<ReplicationProfile>,
+    builtInMessage: string,
+  ): Promise<ResolvedReplicationProfile> {
+    const resolved = await this.resolveProfile(selection, repository);
+    if (!resolved) throw new NotFoundException('Replication profile not found');
+    if (resolved.profile.isBuiltin) throw new HttpException(builtInMessage, 403);
+    return resolved;
   }
 
   /** Saves `payload` as the new latest version or, without one, restores the previous version. */
   private async rotateCustomProfile(
     code: string,
-    options: CreateCustomReplicationProfileOptions,
+    options: ReplicationProfileMutationOptions,
     payload?: CreateCustomReplicationProfileVersionPayload,
   ): Promise<{ profile: ReplicationProfile; previousProfile: ReplicationProfile }> {
     const userId = this.requireOwnerUserId(options);
     return replicationProfileTransaction(userId, async (manager, files) => {
       const repository = manager.getRepository(ReplicationProfile);
-      const profiles = await repository.find({
-        where: this.ownedCustomProfileWhere({ code }, userId),
-      });
-      const latest = profiles.find((profile) => profile.versionSlot === 'latest');
-      const previous = profiles.find((profile) => profile.versionSlot === 'previous');
-      if (!latest)
-        throw await this.resolveMissingCustomProfileError(
-          { code },
-          'Built-in profiles cannot be modified through this endpoint.',
-          repository,
-        );
+      const { latest, previous } = await this.resolveCustomProfile(
+        { code, version: 'latest', userId, templateId: options.templateId },
+        repository,
+        'Built-in profiles cannot be modified through this endpoint.',
+      );
       if (!latest.isActive || latest.isDeprecated)
         throw new HttpException(
           'Inactive or deprecated profiles cannot be modified through this endpoint.',
@@ -703,7 +779,7 @@ export class ReplicationProfileService extends Service {
       // Applied object bindings still refer to their original numeric revision.
       Object.assign(latest, {
         ...this.profileMetadata(metadata, name),
-        version: Math.max(...profiles.map((profile) => profile.version)) + 1,
+        version: Math.max(latest.version, previous?.version ?? 0) + 1,
         updated_at: new Date(),
         updated_by: userId,
       });
@@ -759,46 +835,44 @@ export class ReplicationProfileService extends Service {
 
     try {
       const userId = this.requireOwnerUserId(options);
-      const { removedProfile, template, profilesToRemove } = await replicationProfileTransaction(
-        userId,
-        async (manager, files) => {
+      const { removedProfile, templateId, template, versions } =
+        await replicationProfileTransaction(userId, async (manager, files) => {
           const repository = manager.getRepository(ReplicationProfile);
-          const owned = await repository.find({
-            where: this.ownedCustomProfileWhere({ code }, userId),
-            order: { version: 'ASC' },
-          });
-          profile =
-            owned.find((entry) =>
-              typeof version === 'number'
-                ? entry.version === version
-                : entry.versionSlot === version,
-            ) ?? null;
-          if (!profile)
-            throw await this.resolveMissingCustomProfileError(
-              { code, ...this.versionWhere(version) },
-              'Built-in profiles cannot be deleted.',
-              repository,
-            );
-          const profilesToRemove = options.allVersions ? owned : [profile];
+          const resolved = await this.resolveCustomProfile(
+            { code, version, userId, templateId: options.templateId },
+            repository,
+            'Built-in profiles cannot be deleted.',
+          );
+          const { latest, previous } = resolved;
+          // Read before remove(), which clears the ids of the removed entities.
+          const templateId = latest.id;
+          profile = resolved.profile;
           const template = readReplicationProfileModel(profile);
           const removedProfile = { ...profile } as ReplicationProfile;
-          await repository.remove(profilesToRemove);
-          for (const removed of profilesToRemove) files.remove(removed);
-          const previous = owned.find((entry) => entry.versionSlot === 'previous');
-          if (!options.allVersions && removedProfile.versionSlot === 'latest' && previous) {
+          const removed = options.allVersions && previous ? [previous, latest] : [profile];
+          const versions = removed.map((row) => row.version);
+          if (!options.allVersions && profile === latest && previous) {
+            // Promote the content in place. The latest id stays stable and the
+            // new revision cannot reuse a deleted revision's bindings.
             const model = loadReplicationProfileModel(previous);
-            const oldPath = { ...previous };
-            previous.versionSlot = 'latest';
-            // As in a rollback, the promoted version takes the current name.
-            previous.name = removedProfile.name;
-            previous.path = buildReplicationProfileTemplatePath(previous);
-            await repository.save(previous);
-            files.write(previous, model);
-            files.remove(oldPath);
+            Object.assign(latest, {
+              ...this.profileMetadata(previous, latest.name),
+              isActive: previous.isActive,
+              isDeprecated: previous.isDeprecated,
+              version: Math.max(latest.version, previous.version) + 1,
+              updated_at: new Date(),
+              updated_by: userId,
+            });
+            await repository.save(latest);
+            await repository.remove(previous);
+            files.write(latest, model);
+            files.remove(previous);
+          } else {
+            await repository.remove(removed);
+            for (const row of removed) files.remove(row);
           }
-          return { removedProfile, template, profilesToRemove };
-        },
-      );
+          return { removedProfile, templateId, template, versions };
+        });
 
       await this.auditProfileManagementSuccess({
         operation: 'remove',
@@ -809,11 +883,11 @@ export class ReplicationProfileService extends Service {
         startedAt,
         removal: {
           allVersions: options.allVersions === true,
-          versions: profilesToRemove.map((removed) => removed.version),
+          versions,
         },
       });
 
-      return { profile: removedProfile, template };
+      return { profile: removedProfile, templateId, template, hasPrevious: false };
     } catch (error) {
       await this.auditProfileManagementFailure({
         operation: 'remove',
@@ -835,32 +909,6 @@ export class ReplicationProfileService extends Service {
     }
   }
 
-  /**
-   * Builds the error to raise when a custom profile the caller expected to own
-   * could not be found: a built-in profile with the same identity yields a 403
-   * (built-ins are shared and public), everything else -- including profiles
-   * owned by another user -- yields the generic 404 so their existence is
-   * never leaked.
-   */
-  /** Inside a transaction, `repository` keeps the lookup on its connection. */
-  private async resolveMissingCustomProfileError(
-    builtInIdentity: FindOptionsWhere<ReplicationProfile>,
-    builtInMessage: string,
-    repository: Repository<ReplicationProfile> = this.repository,
-  ): Promise<HttpException> {
-    const builtInExists = await repository.exists({
-      where: {
-        ...builtInIdentity,
-        userId: IsNull(),
-        isBuiltin: true,
-      },
-    });
-
-    return builtInExists
-      ? new HttpException(builtInMessage, 403)
-      : new NotFoundException('Replication profile not found');
-  }
-
   /** Narrows a lookup to the custom profiles of one user, never a built-in or somebody else's. */
   private ownedCustomProfileWhere(
     where: FindOptionsWhere<ReplicationProfile>,
@@ -871,6 +919,7 @@ export class ReplicationProfileService extends Service {
 
   private buildClonePayload(
     sourceProfile: ReplicationProfile,
+    model: ReplicationProfileModel,
     payload: CloneCustomReplicationProfilePayload,
     code: string,
     version: number,
@@ -883,7 +932,7 @@ export class ReplicationProfileService extends Service {
       scope: payload.scope ?? sourceProfile.scope,
       targetKind: payload.targetKind ?? sourceProfile.targetKind,
       category: payload.category ?? sourceProfile.category,
-      model: loadReplicationProfileModel(sourceProfile),
+      model,
     };
   }
 
@@ -1128,12 +1177,13 @@ export class ReplicationProfileService extends Service {
   private filterCatalogProfiles(
     profiles: ReplicationProfile[],
     filters: ReplicationProfileCatalogFilters,
+    hasPrevious: boolean[],
   ): ReplicationProfileWithTemplate[] {
     const search = filters.search?.trim().toLowerCase();
 
     const entries: ReplicationProfileWithTemplate[] = [];
 
-    for (const profile of profiles) {
+    for (const [index, profile] of profiles.entries()) {
       if (search && !this.matchesCatalogSearch(profile, search)) {
         continue;
       }
@@ -1143,7 +1193,12 @@ export class ReplicationProfileService extends Service {
         !filters.targetKind ||
         this.supportsTargetKind(profile, filters.targetKind, template.model)
       ) {
-        entries.push({ profile, template });
+        entries.push({
+          profile,
+          template,
+          templateId: profile.id,
+          hasPrevious: hasPrevious[index],
+        });
       }
     }
 

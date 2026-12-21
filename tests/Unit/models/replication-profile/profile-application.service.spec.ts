@@ -308,7 +308,8 @@ describe(describeName('ProfileApplicationService Unit Tests'), () => {
         actor(authorizedUser),
         makeApplyRequest(target, 'dry_run'),
       );
-      expect(preview.previewHash).to.eq(
+      expect(preview.previewHash).to.match(/^[0-9a-f]{64}$/);
+      expect(preview.previewHash).not.to.eq(
         getReplicationProfileModelHash(loadReplicationProfileModel(profile)),
       );
 

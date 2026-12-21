@@ -1502,14 +1502,15 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .delete(deleteUrl(code, 'latest'))
         .set('Cookie', [attachSession(adminUserSessionId)])
         .expect(200);
-      expect(await repository.findOne({ where: { id: latest.id } })).to.be.null;
+      expect(await repository.findOne({ where: { id: previous.id } })).to.be.null;
       await request(app.express)
         .get(deleteUrl(code, 'latest'))
         .set('Cookie', [attachSession(adminUserSessionId)])
         .expect(200)
         .then(({ body }) =>
           expect(body.data).to.include({
-            id: previous.id,
+            id: latest.id,
+            templateId: latest.id,
             version: 'latest',
             hasPrevious: false,
             name: latest.name,
@@ -1537,7 +1538,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
 
       await request(app.express)
         .delete(deleteUrl(code, profiles[1].versionSlot))
-        .query({ allVersions: true })
+        .query({ allVersions: true, templateId: profiles[1].id })
         .set('Cookie', [attachSession(adminUserSessionId)])
         .expect(200)
         .then((response) => {
@@ -1574,11 +1575,10 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .set('Cookie', [attachSession(adminUserSessionId)])
         .expect(200);
 
-      expect(await repository.findOne({ where: { id: latest.id } })).to.be.null;
+      expect(await repository.findOne({ where: { id: latest.id } })).not.to.be.null;
       expect(templateExists(latest)).to.be.true;
-      expect(await repository.findOne({ where: { id: previous.id } })).not.to.be.null;
-      expect(templateExists(await repository.findOneOrFail({ where: { id: previous.id } }))).to.be
-        .true;
+      expect(await repository.findOne({ where: { id: previous.id } })).to.be.null;
+      expect(templateExists(previous)).to.be.false;
     });
 
     it('should reject invalid allVersions values without deleting any versions or templates', async () => {

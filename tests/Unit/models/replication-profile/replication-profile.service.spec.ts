@@ -377,7 +377,7 @@ describe(describeName('Replication Profile Service Unit Tests'), () => {
       expect(profile.isDeprecated).to.be.false;
     });
 
-    it('should resolve the custom profiles of the user before global profiles, whatever their FWCloud', async () => {
+    it('requires an identity when the same revision exists for both accessible origins', async () => {
       const fwCloudA = await makeFwCloud();
       const fwCloudB = await makeFwCloud();
       const code = `${codePrefix}shared`;
@@ -398,20 +398,44 @@ describe(describeName('Replication Profile Service Unit Tests'), () => {
         }),
       );
 
-      expect((await service.findByCodeAndVersion(code, 1, userId)).id).to.be.eq(owned.id);
-      expect((await service.findByCodeAndVersion(code, 1, otherUserId)).id).to.be.eq(foreign.id);
+      for (const [ownerId, custom, other] of [
+        [userId, owned, foreign],
+        [otherUserId, foreign, owned],
+      ] as const) {
+        await expect(service.findByCodeAndVersion(code, 1, ownerId)).to.be.rejectedWith(
+          'Ambiguous replication profile',
+        );
+        expect((await service.findByCodeAndVersion(code, 1, ownerId, global.id)).id).to.eq(
+          global.id,
+        );
+        expect((await service.findByCodeAndVersion(code, 1, ownerId, custom.id)).id).to.eq(
+          custom.id,
+        );
+        expect(await service.findByCodeAndVersion(code, 1, ownerId, other.id)).to.be.null;
+      }
       expect((await service.findByCodeAndVersion(code, 1, 999999)).id).to.be.eq(global.id);
       expect((await service.findByCodeAndVersion(code, 1)).id).to.be.eq(global.id);
     });
 
-    it('should fall back to built-ins only when the lookup excludes the matching custom profile', async () => {
+    it('resolves identity before checking active and deprecated flags', async () => {
       for (const state of [{ isActive: false }, { isDeprecated: true }]) {
         const code = `${codePrefix}${state.isActive === false ? 'inactive' : 'deprecated'}`;
         const builtin = await repository.save(makeProfile({ code, isBuiltin: true }));
         const custom = await repository.save(makeProfile({ code, ...state }));
 
-        expect((await service.findByCodeAndVersion(code, 1, userId)).id).to.be.eq(builtin.id);
-        expect((await service.findAnyByCodeAndVersion(code, 1, userId)).id).to.be.eq(custom.id);
+        await expect(service.findByCodeAndVersion(code, 1, userId)).to.be.rejectedWith(
+          'Ambiguous replication profile',
+        );
+        await expect(service.findAnyByCodeAndVersion(code, 1, userId)).to.be.rejectedWith(
+          'Ambiguous replication profile',
+        );
+        expect((await service.findByCodeAndVersion(code, 1, userId, builtin.id)).id).to.eq(
+          builtin.id,
+        );
+        expect(await service.findByCodeAndVersion(code, 1, userId, custom.id)).to.be.null;
+        expect((await service.findAnyByCodeAndVersion(code, 1, userId, custom.id)).id).to.eq(
+          custom.id,
+        );
 
         for (const invalidUserId of [undefined, null, 0, -1, NaN]) {
           expect((await service.findByCodeAndVersion(code, 1, invalidUserId)).id).to.be.eq(
@@ -1010,14 +1034,15 @@ describe(describeName('Replication Profile Service Unit Tests'), () => {
       ]);
       await service.removeCustomProfile(code, 'latest', { fwCloudId: fwCloud.id, userId });
       const promoted = await service.findByCodeAndVersion(code, 'latest', userId);
-      expect(promoted).to.include({ id: previous.id, name: latest.name });
-      expect(await repository.findOne({ where: { id: latest.id } })).to.be.null;
+      expect(promoted).to.include({ id: latest.id, name: latest.name, version: 3 });
+      expect(await repository.findOne({ where: { id: previous.id } })).to.be.null;
       const saved = await service.createCustomProfileVersion(
         code,
         makeCreatePayload({ name: 'Edited template' }) as any,
         { fwCloudId: fwCloud.id, userId },
       );
-      expect(saved.id).to.eq(previous.id);
+      expect(saved.id).to.eq(latest.id);
+      expect(saved.version).to.eq(4);
       expect(await repository.count({ where: { code, userId } })).to.eq(2);
     });
 
@@ -1043,6 +1068,7 @@ describe(describeName('Replication Profile Service Unit Tests'), () => {
       ]);
 
       const result = await service.removeCustomProfile(code, profiles[1].version, {
+        templateId: profiles[1].id,
         fwCloudId: fwCloud.id,
         userId,
         allVersions: true,

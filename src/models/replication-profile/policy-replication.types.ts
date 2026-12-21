@@ -60,6 +60,7 @@ import {
 import { isReplicationProfileParameterRef } from './replication-profile-parameters';
 import type {
   ReplicationProfileIpVersion,
+  ReplicationProfileOrigin,
   ReplicationProfileRuleChain,
   ReplicationProfileTargetKind,
 } from './replication-profile.constants';
@@ -1104,10 +1105,10 @@ export interface PolicyReplicationResult {
    * recreation plans; a confirmed application recreates them from the saved snapshots.
    */
   missingObjects?: ResolvedProfileObjectReference[];
-  /**
-   * Fingerprint of the template this result comes from (see getReplicationProfileModelHash()).
-   * Given back as the `previewHash` of an application, it is refused if the template changed.
-   */
+  /** Resolved identity for previews and applications of a catalog template. */
+  templateId?: number;
+  origin?: ReplicationProfileOrigin;
+  /** Confirms the same template, slot, revision and model on a subsequent application. */
   previewHash?: string;
 }
 

@@ -20,8 +20,22 @@ export const REPLICATION_PROFILE_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 export const REPLICATION_PROFILE_CODE_MESSAGE =
   'code must start with a letter or digit and use only letters, digits, "_" or "-"';
 
-export const REPLICATION_PROFILE_CATALOG_ORIGINS = ['builtin', 'custom', 'all'] as const;
+export const REPLICATION_PROFILE_CATALOG_ORIGINS = [
+  'built-in',
+  'builtin',
+  'custom',
+  'all',
+] as const;
 export type ReplicationProfileCatalogOrigin = (typeof REPLICATION_PROFILE_CATALOG_ORIGINS)[number];
+
+/** Origin reported for a template; `builtin` is only accepted as a catalog filter. */
+export type ReplicationProfileOrigin = 'built-in' | 'custom';
+
+export function getReplicationProfileOrigin(profile: {
+  isBuiltin: boolean;
+}): ReplicationProfileOrigin {
+  return profile.isBuiltin ? 'built-in' : 'custom';
+}
 
 /** Interface roles supported by the MVP custom-profile DTO contract. */
 export const REPLICATION_PROFILE_INTERFACE_ROLES = ['wan', 'lan', 'dmz', 'sync'] as const;

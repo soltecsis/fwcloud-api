@@ -213,9 +213,8 @@ export function loadReplicationProfileModel(
 }
 
 /**
- * Fingerprint of a model's content (SHA-256, hex): a preview returns it, and an application given
- * it is refused if the model changed since, so a preview never authorizes another policy. The key
- * order is not content, so it does not count.
+ * Canonical SHA-256 fingerprint, independent of object key order. Preview
+ * confirmations include the logical identity and revision alongside the model.
  */
 export function getReplicationProfileModelHash(model: unknown): string {
   const canonicalJson = (value: unknown): string => {
