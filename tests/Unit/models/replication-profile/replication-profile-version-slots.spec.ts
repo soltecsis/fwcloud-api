@@ -12,7 +12,7 @@ import {
   resolveReplicationProfileTemplatePath,
   writeReplicationProfileModel,
 } from '../../../../src/models/replication-profile/replication-profile-template';
-import { ReplicationProfileVersionSlots1792022400000 } from '../../../../src/database/migrations/1.0.0/1792022400000-replication_profile_version_slots';
+import { ReplicationProfiles1797851427969 } from '../../../../src/database/migrations/1.0.0/1797851427969-replication_profiles';
 import { AuditLog } from '../../../../src/models/audit/AuditLog';
 import { FwCloud } from '../../../../src/models/fwcloud/FwCloud';
 import { createUser } from '../../../utils/utils';
@@ -454,7 +454,7 @@ describe(describeName('Replication profile latest/previous versions'), () => {
     await legacyVersions(otherUserId, '.office');
     const runner = db.getSource().createQueryRunner();
     try {
-      await new ReplicationProfileVersionSlots1792022400000().up(runner);
+      await new ReplicationProfiles1797851427969().up(runner);
     } finally {
       await runner.release();
     }
@@ -487,7 +487,7 @@ describe(describeName('Replication profile latest/previous versions'), () => {
       );
     const runner = db.getSource().createQueryRunner();
     try {
-      await new ReplicationProfileVersionSlots1792022400000().up(runner);
+      await new ReplicationProfiles1797851427969().up(runner);
     } finally {
       await runner.release();
     }
@@ -514,7 +514,7 @@ describe(describeName('Replication profile latest/previous versions'), () => {
       );
     const runner = db.getSource().createQueryRunner();
     try {
-      await new ReplicationProfileVersionSlots1792022400000().up(runner);
+      await new ReplicationProfiles1797851427969().up(runner);
     } finally {
       await runner.release();
     }
@@ -536,7 +536,7 @@ describe(describeName('Replication profile latest/previous versions'), () => {
     const before = await versions();
     const runner = db.getSource().createQueryRunner();
     try {
-      await expect(new ReplicationProfileVersionSlots1792022400000().up(runner)).to.be.rejectedWith(
+      await expect(new ReplicationProfiles1797851427969().up(runner)).to.be.rejectedWith(
         'Template migration collision',
       );
     } finally {

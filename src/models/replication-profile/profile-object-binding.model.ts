@@ -44,6 +44,10 @@ export class ProfileObjectBinding extends Model {
   @Column({ name: 'fwcloud' })
   fwCloudId: number;
 
+  /** Stable template identity. Zero denotes a legacy binding of unknown origin. */
+  @Column({ name: 'template_id', default: 0 })
+  templateId: number;
+
   @Column({ name: 'profile_code' })
   profileCode: string;
 

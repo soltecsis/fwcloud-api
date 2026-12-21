@@ -1,5 +1,5 @@
 import * as fs from 'fs';
-import { MigrationInterface, QueryRunner, Table } from 'typeorm';
+import { MigrationExecutor, MigrationInterface, QueryRunner, Table } from 'typeorm';
 import defaultReplicationProfile from '../../../models/replication-profile/presets/default-replication-profile.v1.json';
 import {
   buildReplicationProfileTemplatePath,
@@ -33,20 +33,22 @@ interface LegacyTemplate {
 }
 
 /**
- * Consolidates profile creation, user ownership and latest/previous versioning.
- * Keep the newest migration identity so databases which ran the earlier
- * creation/ownership migrations can still run this upgrade. The schema checks
- * also make an interrupted MySQL DDL phase safe to retry.
+ * Installs profiles, ownership, version slots and template-scoped bindings.
+ * A new migration name lets installations with the former separate migrations
+ * upgrade in place. The schema checks also allow retrying interrupted MySQL DDL.
  * Run through the migration CLI with the API stopped.
  */
-export class ReplicationProfileVersionSlots1792022400000 implements MigrationInterface {
+export class ReplicationProfiles1797851427969 implements MigrationInterface {
   // DDL commits implicitly on MySQL; keep DDL outside the data/files transaction.
   public transaction = false;
   private readonly index = 'UQ_replication_profiles_ns_code_slot';
+  private readonly bindingKey =
+    'UNIQUE INDEX UQ_profile_object_binding (fwcloud, template_id, profile_code, profile_version, target_firewall, binding_kind, binding_key)';
 
   public async up(runner: QueryRunner): Promise<void> {
     await this.ensureProfilesTable(runner);
     await this.ensureUserOwnership(runner);
+    await this.ensureBindingsTable(runner);
     await this.ensureDefaultProfile(runner);
     await this.migrateVersionSlots(runner);
   }
@@ -163,10 +165,72 @@ export class ReplicationProfileVersionSlots1792022400000 implements MigrationInt
   }
 
   public async down(runner: QueryRunner): Promise<void> {
-    // The consolidated migration owns the entire table. JSON files are kept,
-    // just as in the original creation migration, so database rollback does
-    // not delete the user's template files.
-    await runner.query('DROP TABLE IF EXISTS replication_profiles');
+    // Drop only tables installed by this migration. Keep the JSON files and
+    // the migration history of installations that already had these tables.
+    const executor = new MigrationExecutor(runner.dataSource, runner);
+    const history = new Set((await executor.getExecutedMigrations()).map(({ name }) => name));
+    if (!history.has('ProfileObjectBindingTemplateId1797811200000')) {
+      if (history.has('CreateProfileObjectBinding1789000000000')) {
+        await this.restoreLegacyBindings(runner);
+      } else {
+        await runner.query('DROP TABLE IF EXISTS profile_object_binding');
+      }
+    }
+    if (
+      !history.has('ReplicationProfileVersionSlots1792022400000') &&
+      !history.has('CreateReplicationProfiles1779870504111') &&
+      !history.has('AddFwcloudScopeToReplicationProfiles1781712000001')
+    ) {
+      await runner.query('DROP TABLE IF EXISTS replication_profiles');
+    }
+  }
+
+  private async ensureBindingsTable(runner: QueryRunner): Promise<void> {
+    if (!(await runner.hasTable('profile_object_binding'))) {
+      await runner.query(`CREATE TABLE profile_object_binding (
+        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        fwcloud INT NOT NULL,
+        template_id INT NOT NULL DEFAULT 0,
+        profile_code VARCHAR(255) NOT NULL,
+        profile_version INT NOT NULL,
+        target_firewall INT NOT NULL,
+        binding_kind VARCHAR(32) NOT NULL,
+        binding_key VARCHAR(128) NOT NULL,
+        object_id INT NOT NULL,
+        created_by_profile TINYINT NOT NULL DEFAULT 0,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        INDEX IDX_profile_object_binding_target (profile_code, profile_version, target_firewall),
+        ${this.bindingKey},
+        CONSTRAINT FK_profile_object_binding_fwcloud FOREIGN KEY (fwcloud) REFERENCES fwcloud(id) ON DELETE CASCADE,
+        CONSTRAINT FK_profile_object_binding_firewall FOREIGN KEY (target_firewall) REFERENCES firewall(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB`);
+    } else if (!(await runner.hasColumn('profile_object_binding', 'template_id'))) {
+      // Older bindings cannot be attributed to an owner or origin. Reserve zero
+      // for them and replace the key supporting the FWCloud FK in one statement.
+      await runner.query(`ALTER TABLE profile_object_binding
+        ADD COLUMN template_id INT NOT NULL DEFAULT 0 AFTER fwcloud,
+        MODIFY COLUMN profile_code VARCHAR(255) NOT NULL,
+        DROP INDEX UQ_profile_object_binding,
+        ADD ${this.bindingKey}`);
+    }
+  }
+
+  private async restoreLegacyBindings(runner: QueryRunner): Promise<void> {
+    if (!(await runner.hasColumn('profile_object_binding', 'template_id'))) return;
+    // Non-strict MySQL can truncate codes when shrinking a column.
+    const [longCode] = await runner.query(
+      'SELECT id FROM profile_object_binding WHERE CHAR_LENGTH(profile_code) > 128 LIMIT 1',
+    );
+    if (longCode)
+      throw new Error('Cannot downgrade bindings with codes longer than 128 characters.');
+
+    // The original unique key rejects collisions instead of merging bindings.
+    await runner.query(`ALTER TABLE profile_object_binding
+      DROP INDEX UQ_profile_object_binding,
+      DROP COLUMN template_id,
+      MODIFY COLUMN profile_code VARCHAR(128) NOT NULL,
+      ADD UNIQUE INDEX UQ_profile_object_binding
+        (fwcloud, profile_code, profile_version, target_firewall, binding_kind, binding_key)`);
   }
 
   private async ensureProfilesTable(runner: QueryRunner): Promise<void> {
