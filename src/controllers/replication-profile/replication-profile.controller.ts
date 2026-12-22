@@ -60,6 +60,11 @@ import {
   type ReplicationProfileSnapshotSource,
 } from '../../models/replication-profile/replication-profile-snapshot.service';
 import { resolveProfileObjectReferences } from '../../models/replication-profile/replication-profile-object-reference.service';
+import {
+  pendingProfileApplications,
+  profileApplicationStatus,
+  retryProfileCleanup,
+} from '../../models/replication-profile/profile-application-operation';
 
 export class ReplicationProfileController extends Controller {
   protected _fwCloud: FwCloud;
@@ -349,6 +354,38 @@ export class ReplicationProfileController extends Controller {
     return ResponseBuilder.buildResponse()
       .status(200)
       .body(await this.toResponse(removed));
+  }
+
+  @Validate()
+  public async pendingApplications(request: Request): Promise<ResponseBuilder> {
+    (await ReplicationProfilePolicy.apply(request.session.user, this._fwCloud)).authorize();
+    return ResponseBuilder.buildResponse()
+      .status(200)
+      .body(await pendingProfileApplications(this._fwCloud.id));
+  }
+
+  @Validate()
+  public async applicationStatus(request: Request): Promise<ResponseBuilder> {
+    (await ReplicationProfilePolicy.apply(request.session.user, this._fwCloud)).authorize();
+    return ResponseBuilder.buildResponse()
+      .status(200)
+      .body(await profileApplicationStatus(this._fwCloud.id, this.operationId(request)));
+  }
+
+  @Validate()
+  public async retryCleanup(request: Request): Promise<ResponseBuilder> {
+    (await ReplicationProfilePolicy.apply(request.session.user, this._fwCloud)).authorize();
+    const operation = await retryProfileCleanup(this._fwCloud.id, this.operationId(request));
+    return ResponseBuilder.buildResponse()
+      .status(operation.state === 'reconciliation_required' ? 409 : 200)
+      .body(operation);
+  }
+
+  private operationId(request: Request): number {
+    const id = Number(request.params.operationId);
+    if (!isReplicationProfilePositiveInteger(id))
+      throw new NotFoundException('Profile application not found.');
+    return id;
   }
 
   @Validate(ReplicationProfileApplyDto)

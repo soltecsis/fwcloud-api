@@ -10,6 +10,8 @@ import { Interface } from '../../../../src/models/interface/Interface';
 import { IPObj } from '../../../../src/models/ipobj/IPObj';
 import { IPObjGroup } from '../../../../src/models/ipobj/IPObjGroup';
 import { PolicyRule, PolicyRuleOptMask } from '../../../../src/models/policy/PolicyRule';
+import { Tree } from '../../../../src/models/tree/Tree';
+import type { ProfileApplicationStatus } from '../../../../src/models/replication-profile/profile-application-resources';
 import { getProvisionRulePositions } from '../../../../src/models/replication-profile/policy-replication.service';
 import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
 import {
@@ -215,6 +217,74 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
   }
 
   for (const kind of ['firewall', 'cluster'] as const) {
+    it(`does not orphan shared groups after a failed rule write and wizard ${kind} deletion`, async () => {
+      const { addressGroup, serviceGroup } = await createGroups();
+      await addRule(1, addressGroup, serviceGroup);
+      const profile = await capture();
+      const cloud = destinationCloud.id;
+      const cluster = kind === 'cluster' ? await clusterFor(destination) : undefined;
+      const id = cluster?.cluster.id ?? destination.id;
+      const parent = cluster
+        ? await Tree.newNode(db.getQuery(), cloud, 'cluster', null, 'CL', id, 100)
+        : null;
+      for (const firewall of cluster ? [destination, cluster.backup] : [destination]) {
+        await Tree.newNode(db.getQuery(), cloud, firewall.name, parent, 'FW', firewall.id, 0);
+      }
+
+      let operation: ProfileApplicationStatus;
+      await manager().query(`CREATE TRIGGER fail_profile_rule BEFORE INSERT ON policy_r
+        FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Injected policy write failure'`);
+      try {
+        const response = await request(app.express)
+          .post(`${profileUrl(profile)}/apply`)
+          .set('Cookie', [attachSession(sessionId)])
+          .send({ target: { kind, id }, mode: 'merge' })
+          .expect(422);
+        expect(response.body.data.errors.join(' ')).to.include('could not save the policy rule');
+        operation = response.body.data.application;
+        expect(operation).to.deep.include({
+          fwCloudId: cloud,
+          target: { kind, id },
+          state: 'rolled_back',
+        });
+        const created = operation.resources.filter((r) => r.creation === 'created');
+        expect(created.filter((r) => r.type === 'ipobj').map((r) => r.objectType)).to.have.members([
+          7, 5, 6, 2, 4,
+        ]);
+        expect(
+          created.filter((r) => r.type === 'ipobj_g').map((r) => r.objectType),
+        ).to.have.members([20, 21]);
+        const links = created.filter((r) => r.type === 'ipobj__ipobjg');
+        expect(links).to.have.length(5);
+        expect(
+          created.every((r) => typeof r.id === 'number' && r.id > 0 && r.cleanup === 'removed'),
+        ).to.eq(true);
+        expect(
+          await manager().query('SELECT id_gi FROM ipobj__ipobjg WHERE id_gi IN (?)', [
+            links.map((r) => r.id),
+          ]),
+        ).to.be.empty;
+        expect(await manager().countBy(IPObj, { fwCloudId: cloud })).to.eq(0);
+        expect(await manager().countBy(IPObjGroup, { fwCloudId: cloud })).to.eq(0);
+      } finally {
+        await manager().query('DROP TRIGGER fail_profile_rule');
+      }
+      await manager().update(FwCloud, cloud, { locked: false, locked_by: null, locked_at: null });
+      await request(app.express)
+        .put(`/${kind}/del`)
+        .set('Cookie', [attachSession(sessionId)])
+        .send({ fwcloud: cloud, [kind]: id })
+        .expect(204);
+      const status = await request(app.express)
+        .get(`/fwclouds/${cloud}/profile-applications/${operation.operationId}`)
+        .set('Cookie', [attachSession(sessionId)])
+        .expect(200);
+      expect(status.body.data).to.deep.equal(operation);
+      expect(await manager().countBy(Firewall, { fwCloudId: cloud })).to.eq(0);
+      expect(await manager().countBy(IPObj, { fwCloudId: cloud })).to.eq(0);
+      expect(await manager().countBy(IPObjGroup, { fwCloudId: cloud })).to.eq(0);
+    });
+
     it(`should capture shared custom address and service groups from a ${kind}, persist JSON and recreate complete policy in another FWCloud`, async () => {
       const { addresses, services, addressGroup, serviceGroup } = await createGroups();
       const sourceCluster = kind === 'cluster' ? await clusterFor(source) : undefined;
@@ -468,6 +538,39 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
       await copyObjects(services),
       destinationCloud.id,
     );
+    await manager()
+      .query(`CREATE TRIGGER fail_existing_group_reference BEFORE INSERT ON policy_r__ipobj
+      FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Injected reference failure'`);
+    try {
+      const failed = await request(app.express)
+        .post(`${profileUrl(profile)}/apply`)
+        .set('Cookie', [attachSession(sessionId)])
+        .send({ target: { kind: 'firewall', id: destination.id }, mode: 'merge' })
+        .expect(422);
+      const operation = failed.body.data.application;
+      expect(operation.state).to.equal('rolled_back');
+      const groups = operation.resources.filter((r) => r.type === 'ipobj_g');
+      expect(groups.map((r) => r.id)).to.have.members([
+        existingAddressGroup.id,
+        existingServiceGroup.id,
+      ]);
+      expect(groups.every((r) => r.creation === 'reused' && r.cleanup === 'not_required')).to.eq(
+        true,
+      );
+      expect(
+        await manager().query('SELECT id_gi FROM ipobj__ipobjg WHERE ipobj_g IN (?, ?)', [
+          existingAddressGroup.id,
+          existingServiceGroup.id,
+        ]),
+      ).to.have.length(5);
+    } finally {
+      await manager().query('DROP TRIGGER fail_existing_group_reference');
+    }
+    await manager().update(FwCloud, destinationCloud.id, {
+      locked: false,
+      locked_by: null,
+      locked_at: null,
+    });
     await request(app.express)
       .post(`${profileUrl(profile)}/apply`)
       .set('Cookie', [attachSession(sessionId)])

@@ -278,6 +278,23 @@ export class Routes extends RouteCollection {
             .get('/profiles', ReplicationProfileController, 'index')
             .name('fwclouds.profiles.index');
           router
+            .get('/profile-applications', ReplicationProfileController, 'pendingApplications')
+            .name('fwclouds.profiles.applications.pending');
+          router
+            .get(
+              '/profile-applications/:operationId',
+              ReplicationProfileController,
+              'applicationStatus',
+            )
+            .name('fwclouds.profiles.applications.show');
+          router
+            .post(
+              '/profile-applications/:operationId/cleanup',
+              ReplicationProfileController,
+              'retryCleanup',
+            )
+            .name('fwclouds.profiles.applications.cleanup');
+          router
             .post('/profiles', ReplicationProfileController, 'store')
             .name('fwclouds.profiles.store');
           router
