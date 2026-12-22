@@ -194,9 +194,10 @@ export class Ca extends Model {
   }
 
   // Execute EASY-RSA command.
-  public static async runEasyRsaCmd(req, easyrsaDataCmd) {
+  public static async runEasyRsaCmd(req, easyrsaDataCmd, stagingDirectory?: string) {
     const pki = config.get('pki');
-    const argv = ['--batch', `--pki-dir=${pki.data_dir}/${req.body.fwcloud}/${req.caId}`];
+    const directory = stagingDirectory ?? `${pki.data_dir}/${req.body.fwcloud}/${req.caId}`;
+    const argv = ['--batch', `--pki-dir=${directory}`];
 
     switch (easyrsaDataCmd) {
       case 'init-pki':
