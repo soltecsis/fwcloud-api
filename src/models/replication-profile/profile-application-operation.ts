@@ -314,7 +314,11 @@ export async function runProfileApplication<T extends ApplicationResult>(
     let result: T | null = null;
     let failure: unknown;
     try {
-      await runner.startTransaction();
+      // The PKI checkpoint updates the pending log row from another connection
+      // mid-transaction. Under REPEATABLE READ, MariaDB's snapshot isolation
+      // (on by default from 11.6.2) rejects the final update of that row with
+      // ER_CHECKREAD and rolls back the whole application.
+      await runner.startTransaction('READ COMMITTED');
       const [destination] = await runner.query(
         target.kind === 'cluster'
           ? 'SELECT id FROM cluster WHERE id = ? AND fwcloud = ? FOR UPDATE'
