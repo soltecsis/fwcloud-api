@@ -61,7 +61,7 @@
     "libsodium-wrappers": "0.8.4",
     "method-override": "3.0.0",
     "moment": "2.31.0",
-    "mysql2": "3.24.6",
+    "mysql2": "3.27.0",
     "openai": "6.49.0",
     "openpgp": "6.3.3",
     "qrcode": "1.5.4",
