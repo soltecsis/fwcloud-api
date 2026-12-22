@@ -185,7 +185,7 @@ describe(describeName('Replication profile rule marks and scripts provisioning U
     expect(await rules()).to.deep.eq([]);
   });
 
-  it('should report the earlier writes when a required mark cannot be created', async () => {
+  it('should report and roll back earlier writes when a required mark cannot be created', async () => {
     // A default rule of a policy the template fills, which a successful application drops.
     const defaultRuleId = await PolicyRule.insertPolicy_r({
       firewall: target.id,
@@ -202,8 +202,15 @@ describe(describeName('Replication profile rule marks and scripts provisioning U
       `Rule 2: could not resolve mark ${MARK.code} in the destination FWCloud.`,
     ]);
     const saved = (await rules()).filter((row) => row.id !== defaultRuleId);
-    expect(saved.map(settings)).to.deep.eq([['Only run_before', null, BEFORE, null]]);
-    expect(result.createdRules.map((rule) => rule.targetRuleId)).to.deep.eq([saved[0].id]);
+    expect(saved).to.be.empty;
+    expect(result.createdRules).to.have.length(1);
+    expect(result.application.state).to.equal('rolled_back');
+    expect(result.application.resources).to.deep.include({
+      type: 'policy_r',
+      id: result.createdRules[0].targetRuleId,
+      creation: 'created',
+      cleanup: 'removed',
+    });
     expect(result.removedDefaultRules).to.deep.eq([]);
     expect((await rules()).map((row) => row.id)).to.include(defaultRuleId);
     expect(await marksWithCode(MARK.code)).to.deep.eq([]);
@@ -221,28 +228,26 @@ describe(describeName('Replication profile rule marks and scripts provisioning U
     expect(await rules()).to.deep.eq([]);
   });
 
-  it('should leave disabled a rule whose objects could not all be saved', async () => {
+  it('should roll back a rule and its links when an object reference cannot be saved', async () => {
     sinon.stub(service as any, 'insertRuleSide').rejects(new Error(`INSERT ... ${AFTER}`));
     const scripted = { ...RULES[4], comment: 'Scripts', run_before: BEFORE, run_after: AFTER };
     const result = await apply('replace_defaults', model([scripted, RULES[1]]));
 
-    // Its interfaces were saved before its objects failed, and the next rule was never written.
-    const saved = await rules();
-    expect(saved.map(settings)).to.deep.eq([['Scripts', null, BEFORE, AFTER]]);
-    const ruleId = saved[0].id;
-    expect(await query('SELECT active FROM policy_r WHERE id = ?', [ruleId])).to.deep.eq([
-      { active: 0 },
-    ]);
+    expect(await rules()).to.be.empty;
+    expect(result.createdRules).to.have.length(1);
+    const ruleId = result.createdRules[0].targetRuleId;
+    expect(await query('SELECT interface FROM policy_r__interface WHERE rule = ?', [ruleId])).to.be
+      .empty;
+    expect(result.application.state).to.eq('rolled_back');
     expect(
-      await query('SELECT interface FROM policy_r__interface WHERE rule = ?', [ruleId]),
+      result.application.resources.filter(
+        (r) => r.type === 'policy_r__interface' && r.cleanup === 'removed',
+      ),
     ).to.have.length(2);
     expect(result.applied).to.eq(false);
     expect(result.errors).to.deep.eq([
-      `Rule 1: destination rule ${ruleId} was created but its references could not be saved completely, so it was left disabled.`,
+      'Rule 1: the destination rule references could not be saved.',
     ]);
-    expect(
-      result.createdRules.map(({ targetRuleId, active }) => [targetRuleId, active]),
-    ).to.deep.eq([[ruleId, false]]);
   });
 
   it('should reject the scripts a VyOS firewall would never run, but not its marks', async () => {
@@ -466,7 +471,8 @@ describe(describeName('Replication profile rule marks and scripts provisioning U
       { chain: 'forward', ipVersion: 4, action: 'deny', mark: MARK, run_after: AFTER },
     ];
 
-    it('should keep completed catch-all changes in the result after mark resolution fails', async () => {
+    it('should report attempted catch-all changes and restore the original rules when mark resolution fails', async () => {
+      const before = await Promise.all([INPUT4, OUTPUT4, FORWARD4].map(catchAll));
       sinon.stub(Mark, 'createMark').rejects();
       const result = await apply('replace_defaults', model([], CATCH_ALL_RULES));
 
@@ -478,8 +484,8 @@ describe(describeName('Replication profile rule marks and scripts provisioning U
         ['input', false],
         ['output', true],
       ]);
-      expect(settings(await catchAll(OUTPUT4)).slice(1)).to.deep.eq([null, null, null]);
-      expect(settings(await catchAll(FORWARD4)).slice(1)).to.deep.eq([null, null, null]);
+      expect(result.application.state).to.equal('rolled_back');
+      expect(await Promise.all([INPUT4, OUTPUT4, FORWARD4].map(catchAll))).to.deep.equal(before);
     });
 
     it('should stop at a catch-all rule it could not save, without exposing why', async () => {

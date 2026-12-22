@@ -275,7 +275,7 @@ describe(describeName('Replication profile Keepalived dependencies E2E Tests'), 
       .not.to.be.ok;
   });
 
-  it('reports a Keepalived service failure, audits the failed step and preserves the actual partial application', async () => {
+  it('reports a Keepalived service failure, audits the failed step and rolls back partial changes', async () => {
     await capture();
     const target = await cluster(targetCloud);
     const destination = await discover(target, '02:00:00:00:00:18');
@@ -294,8 +294,12 @@ describe(describeName('Replication profile Keepalived dependencies E2E Tests'), 
     expect(await readRules(target.master.id)).to.deep.eq([]);
     expect(
       await manager().getRepository(Interface).countBy({ firewallId: target.master.id }),
-    ).to.eq(2);
-    expect(await manager().getRepository(IPObj).countBy({ interfaceId: destination.id })).to.eq(1);
+    ).to.eq(1);
+    expect(response.body.data.application.state).to.eq('rolled_back');
+    expect((await manager().findOneByOrFail(Interface, { id: destination.id })).name).to.eq(
+      destination.name,
+    );
+    expect(await manager().getRepository(IPObj).countBy({ interfaceId: destination.id })).to.eq(0);
     const entry = await manager()
       .getRepository(AuditLog)
       .findOneOrFail({
@@ -334,6 +338,10 @@ describe(describeName('Replication profile Keepalived dependencies E2E Tests'), 
     expect(await readRules(target.master.id)).to.deep.eq([]);
     expect(
       await manager().getRepository(Interface).countBy({ firewallId: target.master.id }),
-    ).to.eq(2);
+    ).to.eq(1);
+    expect(response.body.data.application.state).to.eq('rolled_back');
+    expect((await manager().findOneByOrFail(Interface, { id: destination.id })).name).to.eq(
+      destination.name,
+    );
   });
 });

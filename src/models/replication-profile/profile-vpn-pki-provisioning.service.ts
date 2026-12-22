@@ -217,13 +217,15 @@ async function createOneCa(
     const failure = cleanup.find((result) => result.status === 'rejected');
     if (failure?.status === 'rejected') throw failure.reason;
   });
-  await Ca.runEasyRsaCmd(req, 'init-pki');
-  await Ca.runEasyRsaCmd(req, 'build-ca');
-  await Ca.runEasyRsaCmd(req, 'gen-crl');
+  await rollback.prepareCa(req.caId);
+  const directory = rollback.caDirectory(req.caId);
+  await Ca.runEasyRsaCmd(req, 'init-pki', directory);
+  await Ca.runEasyRsaCmd(req, 'build-ca', directory);
+  await Ca.runEasyRsaCmd(req, 'gen-crl', directory);
   // The interactive panel fires this in the background (it can take minutes); a profile
   // application is already an offline/batch operation, so awaiting it keeps the result complete
   // and avoids reporting success before the CA is actually usable.
-  await Ca.runEasyRsaCmd(req, 'gen-dh');
+  await Ca.runEasyRsaCmd(req, 'gen-dh', directory);
   await Tree.newNode(dbCon, fwCloudId, cn, pkiRootNodeId, 'CA', req.caId, 300);
 
   return req.caId;
@@ -255,7 +257,11 @@ async function createOneCertificate(
     // Every CA used here belongs to this attempt; its rollback removes all PKI files together.
   });
   req.caId = realCaId;
-  await Ca.runEasyRsaCmd(req, kind === 'client' ? 'build-client-full' : 'build-server-full');
+  await Ca.runEasyRsaCmd(
+    req,
+    kind === 'client' ? 'build-client-full' : 'build-server-full',
+    rollback.caDirectory(realCaId),
+  );
   // Rebuilds this CA's certificate tree nodes (the panel calls this after every certificate too).
   await CaPrefix.applyCrtPrefixes(req, realCaId);
 

@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import sinon from 'sinon';
+import * as operations from '../../../../src/models/replication-profile/profile-application-operation';
 import db from '../../../../src/database/database-manager';
 import { ReplicationProfilePolicy } from '../../../../src/policies/replication-profile.policy';
 import { ProfileApplicationService } from '../../../../src/models/replication-profile/profile-application.service';
@@ -40,6 +41,14 @@ describe('Profile application: VPN references', () => {
     ownedRows = [];
     ownerQueries = [];
     service = Object.create(ProfileApplicationService.prototype);
+    // This fixture uses in-memory VPN undo actions instead of a database connection.
+    sandbox
+      .stub(operations, 'runProfileApplication')
+      .callsFake(async (_actor, _request, _start, _logs, work, audit) => {
+        const result = await work(undefined);
+        await audit(result);
+        return result;
+      });
     sandbox
       .stub(db, 'getSource')
       .returns({ manager: { getRepository: () => ({ findOne: async () => ({ id: 7 }) }) } } as any);

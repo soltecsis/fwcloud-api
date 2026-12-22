@@ -22,6 +22,13 @@
 
 import { QueryRunner } from 'typeorm';
 import db from '../../database/database-manager';
+import { applicationResources } from './profile-application-resources';
+import type { ProfileObjectBindingKind } from './profile-object-binding.model';
+import {
+  PROFILE_APPLICATION_AUDIT_CALL,
+  runProfileApplication,
+} from './profile-application-operation';
+import { AuditLogService } from '../audit/AuditLog.service';
 import { Service } from '../../fonaments/services/service';
 import {
   HAProxyRuleService,
@@ -386,12 +393,20 @@ type ProfileBindingScope = [
   firewallId: number,
 ];
 
+const BINDING_SCOPE_FILTER = `fwcloud = ? AND template_id = ? AND profile_code = ?
+  AND profile_version = ? AND target_firewall = ?`;
+
 interface ProvisionBinding {
-  kind: 'interface' | 'ipobj' | 'rule';
+  kind: ProfileObjectBindingKind;
   key: string;
   objectId: number;
   created: boolean;
 }
+
+type ResolveTargetInterface = (iface: PolicyReplicationProvisionInterface) => {
+  existing: InterfaceRow | undefined;
+  mapped: boolean;
+};
 
 /**
  * VPN relation tables of a policy_r rule. Besides the table/column shape used
@@ -616,23 +631,16 @@ export class PolicyReplicationService extends Service {
 
     const context = await this.loadContext(request, result);
 
-    if (result.errors.length === 0) {
-      const plan = await this.buildPlan(context);
+    if (result.errors.length) return result;
+    const plan = await this.buildPlan(context);
+    result.resolvedReferences = Array.from(context.resolvedReferences.values());
+    if (request.mode === 'dry_run' || result.errors.length) return result;
+    if (request.mode === 'merge' && result.conflicts.length) return result;
 
-      result.resolvedReferences = Array.from(context.resolvedReferences.values());
-
-      if (request.mode === 'dry_run' || result.errors.length > 0) {
-        return result;
-      }
-
-      if (request.mode === 'merge' && result.conflicts.length > 0) {
-        return result;
-      }
-
+    return this.runPolicy(context.targetFirewall.fwcloud, request, async () => {
       await this.applyPlan(context, plan);
-    }
-
-    return result;
+      return result;
+    });
   }
 
   /**
@@ -649,6 +657,47 @@ export class PolicyReplicationService extends Service {
     mode: PolicyReplicationMode = 'replace_defaults',
     options: ProvisionOptions = {},
   ): Promise<PolicyReplicationResult> {
+    const errors = getProvisionSettingsErrors(provision);
+    if (errors.length) return createPolicyReplicationResult(mode, errors);
+    return this.runPolicy(fwCloudId, { target, mode }, () =>
+      this.provisionPolicy(target, provision, fwCloudId, mode, options),
+    );
+  }
+
+  /** Internal policy-only callers need the same boundary. A profile application already owns it. */
+  private async runPolicy(
+    fwCloudId: number,
+    replication: PolicyReplicationRequest,
+    work: () => Promise<PolicyReplicationResult>,
+  ): Promise<PolicyReplicationResult> {
+    if (replication.mode === 'dry_run' || applicationResources.getStore()) return work();
+
+    const startedAt = new Date();
+    const logs = await this._app.getService<AuditLogService>(AuditLogService.name);
+    return runProfileApplication(
+      null,
+      { fwCloudId, replication },
+      startedAt,
+      logs,
+      work,
+      (result, error, operation) =>
+        operation.finalize({
+          call: PROFILE_APPLICATION_AUDIT_CALL,
+          startedAt,
+          description: result?.applied ? 'Replicated policy.' : 'Policy replication failed.',
+          status: error ? 500 : result?.applied ? 200 : 422,
+          data: { mode: replication.mode, applied: !!result?.applied, errors: result?.errors },
+        }),
+    );
+  }
+
+  private async provisionPolicy(
+    target: PolicyReplicationTarget,
+    provision: PolicyReplicationProvision,
+    fwCloudId: number,
+    mode: PolicyReplicationMode,
+    options: ProvisionOptions,
+  ): Promise<PolicyReplicationResult> {
     const result = createPolicyReplicationResult(mode);
     const extraCount = countProvisionExtras(provision);
     if (extraCount > 0) {
@@ -660,11 +709,6 @@ export class PolicyReplicationService extends Service {
         keepalived: 0,
         haproxy: 0,
       };
-    }
-
-    result.errors.push(...getProvisionSettingsErrors(provision));
-    if (result.errors.length > 0) {
-      return result;
     }
 
     const firewallId = await this.resolveProvisionTargetFirewallId(target);
@@ -749,13 +793,23 @@ export class PolicyReplicationService extends Service {
       ? await this.loadProfileBindings(bindingScope)
       : new Map<string, number>();
 
+    // Keep dependency validation and provisioning on the same precedence rules.
+    const resolveTargetInterface: ResolveTargetInterface = ({ role, name }) => {
+      const mapped = mappedInterfaceIds.get(role);
+      const id =
+        mapped ??
+        previousBindings.get(`interface:${role}`) ??
+        existingInterfaceIdsByName.get(name.toLowerCase());
+      return {
+        existing: id === undefined ? undefined : existingInterfaces.get(id),
+        mapped: mapped !== undefined,
+      };
+    };
+
     await this.validateKeepalivedDependencies(
       provision,
       firewallId,
-      existingInterfaces,
-      existingInterfaceIdsByName,
-      mappedInterfaceIds,
-      previousBindings,
+      resolveTargetInterface,
       options.nodeRoleMapping,
       result,
     );
@@ -774,13 +828,10 @@ export class PolicyReplicationService extends Service {
     const interfaceIdByRole = await this.provisionInterfaces(
       provision,
       firewallId,
-      existingInterfaces,
-      existingInterfaceIdsByName,
+      resolveTargetInterface,
       fwCloudId,
       parameterValues,
       resolver,
-      previousBindings,
-      mappedInterfaceIds,
       bindings,
       result,
       isDryRun,
@@ -799,35 +850,35 @@ export class PolicyReplicationService extends Service {
       options.vpnConfigIds,
       ruleNodeIds,
     );
+    // Previews continue through all stages to report every validation error.
+    if (result.errors.length && !isDryRun) return result;
     await this.provisionCatchAllRules(catchAllPlan, firewallId, marks, result, mode, isDryRun);
+    if (result.errors.length && !isDryRun) return result;
 
     if (extraCount > 0) {
-      // Routing and system entries are only written once the policy went in cleanly.
-      if (result.errors.length === 0 || isDryRun) {
-        await this.provisionRouting(
-          provision,
-          firewallId,
-          interfaceIdByRole,
-          parameterValues,
-          resolver,
-          result,
-          isDryRun,
-        );
-      }
+      await this.provisionRouting(
+        provision,
+        firewallId,
+        interfaceIdByRole,
+        parameterValues,
+        resolver,
+        result,
+        isDryRun,
+      );
+      if (result.errors.length && !isDryRun) return result;
 
-      if (result.errors.length === 0 || isDryRun) {
-        await this.provisionSystem(
-          provision,
-          firewallId,
-          interfaceIdByRole,
-          parameterValues,
-          resolver,
-          result,
-          isDryRun,
-          options,
-          keepalivedNodeIds,
-        );
-      }
+      await this.provisionSystem(
+        provision,
+        firewallId,
+        interfaceIdByRole,
+        parameterValues,
+        resolver,
+        result,
+        isDryRun,
+        options,
+        keepalivedNodeIds,
+      );
+      if (result.errors.length && !isDryRun) return result;
     }
 
     await marks.report(firewallId, result.warnings, result.errors);
@@ -845,7 +896,7 @@ export class PolicyReplicationService extends Service {
     }
 
     if (bindingScope) {
-      await this.persistProfileBindings(bindingScope, bindings);
+      await this.persistProfileBindings(bindingScope, bindings, previousBindings);
     }
 
     result.applied = true;
@@ -857,10 +908,7 @@ export class PolicyReplicationService extends Service {
   private async validateKeepalivedDependencies(
     provision: PolicyReplicationProvision,
     firewallId: number,
-    existing: Map<number, InterfaceRow>,
-    existingInterfaceIdsByName: Map<string, number>,
-    mapped: Map<string, number>,
-    previousBindings: Map<string, number>,
+    resolveTargetInterface: ResolveTargetInterface,
     nodeRoleMapping: Record<string, number> | undefined,
     result: PolicyReplicationResult,
   ): Promise<void> {
@@ -880,16 +928,12 @@ export class PolicyReplicationService extends Service {
           `${label}: interface role "${entry.interfaceRole ?? '(missing)'}" is not declared.`,
         );
       } else {
-        const id =
-          mapped.get(declared.role) ??
-          previousBindings.get(`interface:${declared.role}`) ??
-          existingInterfaceIdsByName.get(declared.name.toLowerCase());
-        const iface = id === undefined ? undefined : existing.get(id);
+        const { existing } = resolveTargetInterface(declared);
 
         // A new interface is created from its declared name later in this plan. Keepalived
         // uses that name, not the optional hardware MAC recorded by interface discovery.
         const error = KeepalivedRuleService.interfaceValidationError(
-          iface ?? { name: declared.name },
+          existing ?? { name: declared.name },
         );
 
         if (error) {
@@ -920,13 +964,10 @@ export class PolicyReplicationService extends Service {
   private async provisionInterfaces(
     provision: PolicyReplicationProvision,
     firewallId: number,
-    existingInterfaces: Map<number, InterfaceRow>,
-    existingInterfaceIdsByName: Map<string, number>,
+    resolveTargetInterface: ResolveTargetInterface,
     fwCloudId: number,
     parameterValues: Map<string, unknown>,
     resolver: ObjectBindingResolver,
-    previousBindings: Map<string, number>,
-    mappedInterfaceIds: Map<string, number>,
     bindings: ProvisionBinding[],
     result: PolicyReplicationResult,
     isDryRun: boolean,
@@ -940,19 +981,15 @@ export class PolicyReplicationService extends Service {
       : await findTreeNodeId(fwCloudId, 'FDI', 'id_obj', firewallId);
 
     for (const iface of provision.interfaces) {
-      const bindingKey = `interface:${iface.role}`;
-      const mapped = mappedInterfaceIds.get(iface.role);
-      const reused =
-        mapped ??
-        previousBindings.get(bindingKey) ??
-        existingInterfaceIdsByName.get(iface.name.toLowerCase());
+      const { existing, mapped } = resolveTargetInterface(iface);
       let interfaceId: number;
 
-      if (reused !== undefined && existingInterfaces.has(reused)) {
-        interfaceId = reused;
+      if (existing) {
+        interfaceId = existing.id;
+        applicationResources.getStore()?.record('interface', interfaceId, 'reused');
 
         // An explicit assignment is what the operator asked for, not something to warn about.
-        if (mapped === undefined) {
+        if (!mapped) {
           result.warnings.push(
             `Interface "${iface.name}" already exists on the target; reusing it for role "${iface.role}".`,
           );
@@ -979,7 +1016,7 @@ export class PolicyReplicationService extends Service {
         kind: 'interface',
         key: iface.role,
         objectId: interfaceId,
-        created: reused === undefined,
+        created: !existing,
       });
       result.resolvedReferences.push({
         kind: 'interface',
@@ -1287,17 +1324,7 @@ export class PolicyReplicationService extends Service {
             sides,
           );
         } catch {
-          // Without some of its objects or interfaces the rule would match other traffic.
-          const disabled = await dbQuery('UPDATE policy_r SET active = 0 WHERE id = ?', [
-            targetRuleId,
-          ]).then(
-            () => true,
-            () => false,
-          );
-          if (disabled) created.active = false;
-          result.errors.push(
-            `${label}: destination rule ${targetRuleId} was created but its references could not be saved completely, ${disabled ? 'so it was left disabled' : 'and it could not be disabled'}.`,
-          );
+          result.errors.push(`${label}: the destination rule references could not be saved.`);
           break;
         }
       }
@@ -1310,7 +1337,7 @@ export class PolicyReplicationService extends Service {
       result.removedDefaultRules = await this.removeProvisionDefaultRules(defaultRuleIds, isDryRun);
     }
 
-    if (!isDryRun) {
+    if (!isDryRun && !result.errors.length) {
       await this.pushProvisionCatchAllRules(firewallId, plannedByType);
     }
   }
@@ -1767,9 +1794,13 @@ export class PolicyReplicationService extends Service {
       return null;
     }
 
+    const type = Number(row.type);
+    applicationResources
+      .getStore()
+      ?.record(kind === 'std' ? 'ipobj' : 'ipobj_g', row.id, 'reused', type);
     return {
       ref: kind === 'std' ? { ipobjId: row.id } : { ipobjGroupId: row.id },
-      type: Number(row.type),
+      type,
     };
   }
 
@@ -2156,6 +2187,10 @@ export class PolicyReplicationService extends Service {
       'INSERT INTO policy_r__interface (rule, interface, position, position_order) VALUES (?, ?, ?, ?)',
       [ruleId, interfaceId, position, order],
     );
+    applicationResources.getStore()?.recordPolicyLink('policy_r__interface', ruleId, {
+      interface: interfaceId,
+      position,
+    });
   }
 
   private async insertRuleSide(
@@ -2175,6 +2210,10 @@ export class PolicyReplicationService extends Service {
           `INSERT INTO ${ref.vpnRelation.table} (rule, ${ref.vpnRelation.column}, position, position_order) VALUES (?, ?, ?, ?)`,
           [ruleId, ref.vpnConfigId, position, index + 1],
         );
+        applicationResources.getStore()?.recordPolicyLink(ref.vpnRelation.table, ruleId, {
+          [ref.vpnRelation.column]: ref.vpnConfigId,
+          position,
+        });
         continue;
       }
 
@@ -2484,7 +2523,7 @@ export class PolicyReplicationService extends Service {
   private async loadProfileBindings(scope: ProfileBindingScope): Promise<Map<string, number>> {
     const rows = await dbQuery<{ binding_kind: string; binding_key: string; object_id: number }>(
       `SELECT binding_kind, binding_key, object_id FROM profile_object_binding
-       WHERE fwcloud = ? AND template_id = ? AND profile_code = ? AND profile_version = ? AND target_firewall = ?`,
+       WHERE ${BINDING_SCOPE_FILTER}`,
       scope,
     );
 
@@ -2494,19 +2533,30 @@ export class PolicyReplicationService extends Service {
   private async persistProfileBindings(
     scope: ProfileBindingScope,
     bindings: ProvisionBinding[],
+    previous: Map<string, number>,
   ): Promise<void> {
-    for (const binding of bindings) {
-      if (!binding.objectId) {
-        continue;
-      }
+    for (const { kind, key, objectId, created } of bindings) {
+      if (!objectId) continue;
+      const bindingKey = `${kind}:${key}`;
+      const previousId = previous.get(bindingKey);
+      // Reusing an unchanged binding preserves its original ownership flag.
+      if (previousId === objectId) continue;
 
-      await dbQuery(
-        `INSERT INTO profile_object_binding
+      if (previousId === undefined) {
+        await dbQuery(
+          `INSERT INTO profile_object_binding
            (fwcloud, template_id, profile_code, profile_version, target_firewall, binding_kind, binding_key, object_id, created_by_profile)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE object_id = VALUES(object_id)`,
-        [...scope, binding.kind, binding.key, binding.objectId, binding.created ? 1 : 0],
-      );
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [...scope, kind, key, objectId, created ? 1 : 0],
+        );
+      } else {
+        await dbQuery(
+          `UPDATE profile_object_binding SET object_id = ?, created_by_profile = ?
+           WHERE ${BINDING_SCOPE_FILTER} AND binding_kind = ? AND binding_key = ?`,
+          [objectId, created ? 1 : 0, ...scope, kind, key],
+        );
+      }
+      previous.set(bindingKey, objectId);
     }
   }
 
@@ -2540,6 +2590,7 @@ export class PolicyReplicationService extends Service {
       let tableId = existing?.id ?? 0;
 
       if (existing) {
+        applicationResources.getStore()?.record('routing_table', existing.id, 'reused');
         result.warnings.push(
           `${label}: table number ${table.number} already exists on the target; reusing it.`,
         );
@@ -3506,6 +3557,8 @@ export class PolicyReplicationService extends Service {
           values.ipobj = resolved;
           signatureKey = `${row.position}:O:${resolved}`;
         } else {
+          if (row.ipobj_g > 0)
+            applicationResources.getStore()?.record('ipobj_g', row.ipobj_g, 'reused');
           signatureKey = `${row.position}:G:${row.ipobj_g}`;
         }
 
@@ -3545,6 +3598,7 @@ export class PolicyReplicationService extends Service {
             continue;
           }
 
+          applicationResources.getStore()?.record(ownerKind, refId, 'reused');
           planned.push({
             table,
             values: {
@@ -3682,6 +3736,7 @@ export class PolicyReplicationService extends Service {
     }
 
     if (!ipobj.interface || !context.sourceInterfaces.has(ipobj.interface)) {
+      applicationResources.getStore()?.record('ipobj', ipobjId, 'reused', ipobj.type);
       return ipobjId;
     }
 
@@ -3794,6 +3849,13 @@ export class PolicyReplicationService extends Service {
     context: ReplicationContext,
     reference: PolicyReplicationResolvedReference,
   ): void {
+    applicationResources
+      .getStore()
+      ?.record(
+        reference.kind === 'node' ? 'firewall' : reference.kind,
+        reference.targetId,
+        'reused',
+      );
     context.resolvedReferences.set(`${reference.kind}:${reference.sourceId}`, reference);
   }
 
@@ -4036,6 +4098,9 @@ export class PolicyReplicationService extends Service {
             `INSERT INTO ${relation.table} (${columns.join(', ')}) VALUES (${sqlPlaceholders(columns.length)})`,
             [newRuleId, ...Object.values(relation.values)],
           );
+          applicationResources
+            .getStore()
+            ?.recordPolicyLink(relation.table, newRuleId, relation.values);
         }
       }
 

@@ -783,8 +783,8 @@ describe(describeName('ProfileApplicationService Unit Tests'), () => {
       const rulesBefore = await countTargetRules(target.firewall.id);
 
       const dataSource = db.getSource();
-      const originalCreateQueryRunner = dataSource.createQueryRunner.bind(dataSource);
-      const stub = sinon.stub(dataSource, 'createQueryRunner').callsFake(() => {
+      const originalCreateQueryRunner = dataSource.driver.createQueryRunner.bind(dataSource.driver);
+      const stub = sinon.stub(dataSource.driver, 'createQueryRunner').callsFake(() => {
         const queryRunner = originalCreateQueryRunner();
         const originalQuery = queryRunner.query.bind(queryRunner);
         let ruleInserts = 0;
@@ -1203,8 +1203,10 @@ describe(describeName('ProfileApplicationService Unit Tests'), () => {
           'applied',
           'durationMs',
           'error',
+          'fileOwner',
           'fwCloudId',
           'mode',
+          'operation',
           'profileCode',
           'profileId',
           'profileName',

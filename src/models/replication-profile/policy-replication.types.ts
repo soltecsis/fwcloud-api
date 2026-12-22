@@ -1068,6 +1068,7 @@ export interface PolicyReplicationCatchAllRuleChange {
 }
 
 export interface PolicyReplicationResult {
+  application?: import('./profile-application-resources').ProfileApplicationStatus;
   /** The global settings requested for this target, including during a dry run. */
   firewallSettings?: ReplicationProfileFirewallSettings;
   vpnConversions?: PolicyReplicationVpnConversion[];

@@ -29,6 +29,7 @@ import { describeName, expect, testSuite } from '../../../mocha/global-setup';
 import {
   AuditLogService,
   ListAuditLogsOptions,
+  PENDING_APPLICATION_CALL,
 } from '../../../../src/models/audit/AuditLog.service';
 import { AuditLog } from '../../../../src/models/audit/AuditLog';
 import { User } from '../../../../src/models/user/User';
@@ -695,6 +696,15 @@ describe(describeName('AuditLogService unit suite'), () => {
   });
 
   describe('archive configuration', () => {
+    it('keeps pending profile applications beyond the normal retention period', async () => {
+      const pending = await createAuditLog({
+        call: PENDING_APPLICATION_CALL,
+        startedAt: new Date('2000-01-01T00:00:00Z'),
+      });
+      expect(await service.archiveHistory()).to.equal(0);
+      expect(await repository.existsBy({ id: pending.id })).to.equal(true);
+    });
+
     it('returns defaults when no custom configuration is present', async () => {
       await fse.remove(customConfigFile);
 

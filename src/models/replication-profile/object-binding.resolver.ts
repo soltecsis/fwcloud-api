@@ -21,6 +21,7 @@
 */
 
 import db from '../../database/database-manager';
+import { applicationResources } from './profile-application-resources';
 import { IPObj } from '../ipobj/IPObj';
 import { IPObjGroup } from '../ipobj/IPObjGroup';
 import { IPObjToIPObjGroup } from '../ipobj/IPObjToIPObjGroup';
@@ -142,6 +143,12 @@ export async function placeObjectInTreeFolder(
   }
 }
 
+function recordReusedSnapshot(id: number, type: number): void {
+  applicationResources
+    .getStore()
+    ?.record(isProfileReferenceGroupType(type) ? 'ipobj_g' : 'ipobj', id, 'reused', type);
+}
+
 /**
  * Single entry point that turns the declarative object references of a profile
  * into ipobj ids, with resolve-or-create semantics: an equivalent object in the
@@ -253,6 +260,7 @@ export class ObjectBindingResolver {
     // Application-local bindings carry the actual destination IDs back to the caller. Saved
     // template JSON is never changed; dry runs do not bind stand-in IDs as real objects.
     if (this.allowCreate && id > 0) {
+      recordReusedSnapshot(id, binding.type);
       binding.id = id;
     }
 
@@ -287,22 +295,25 @@ export class ObjectBindingResolver {
     const key = profileObjectSnapshotKey(data);
     const selected = this.selectedSnapshotObjects.get(key);
     if (selected?.id !== undefined) {
+      recordReusedSnapshot(selected.id, selected.type);
       return { id: selected.id, created: false, name: selected.data.name as string };
     }
-    let result = this.snapshotObjects.get(key);
+    const cached = this.snapshotObjects.get(key);
+    if (cached) return cached;
 
-    if (!result) {
-      result = (async () => {
-        const existing = await findExistingProfileSnapshot(data, Number(data.type), this.fwCloudId);
-
-        return existing
-          ? { id: existing.id, created: false, name: data.name as string }
-          : this.createSnapshot(data);
-      })();
-      this.snapshotObjects.set(key, result);
-    }
-
+    // Cache the promise before awaiting it so concurrent uses share one creation.
+    const result = this.findOrCreateSnapshot(data);
+    this.snapshotObjects.set(key, result);
     return result;
+  }
+
+  private async findOrCreateSnapshot(data: ReplicationProfileRecord): Promise<ObjectBindingResult> {
+    const type = Number(data.type);
+    const existing = await findExistingProfileSnapshot(data, type, this.fwCloudId);
+    if (!existing) return this.createSnapshot(data);
+
+    recordReusedSnapshot(existing.id, type);
+    return { id: existing.id, created: false, name: data.name as string };
   }
 
   /** Recreates a validated snapshot through the same model APIs used by the object forms. */
@@ -334,6 +345,7 @@ export class ObjectBindingResolver {
         );
       });
 
+      applicationResources.getStore()?.record('ipobj_g', id, 'created', type);
       for (const member of members) {
         await IPObjToIPObjGroup.insertIpobj__ipobjg({
           dbCon: db.getQuery(),
@@ -352,6 +364,7 @@ export class ObjectBindingResolver {
     const id = Number(
       await IPObj.insertIpobj(db.getQuery(), { ...columns, fwcloud: this.fwCloudId }),
     );
+    applicationResources.getStore()?.record('ipobj', id, 'created', type);
     await placeObjectInTreeFolder(this.fwCloudId, id, type, name, this.treeFolderCache);
 
     if (type === REPLICATION_PROFILE_IPOBJ_TYPE_HOST) {
@@ -365,6 +378,9 @@ export class ObjectBindingResolver {
           ipobj: id,
           interface_order: hostInterface.interface_order ?? 1,
         });
+        applicationResources
+          .getStore()
+          ?.record('interface__ipobj', { interface: interfaceId, ipobj: id }, 'created');
 
         if (hostNodeId !== null) {
           await Tree.newNode(
@@ -388,6 +404,9 @@ export class ObjectBindingResolver {
               interface: interfaceId,
             }),
           );
+          applicationResources
+            .getStore()
+            ?.record('ipobj', addressId, 'created', Number(address.type));
           if (interfaceNodeId === undefined) {
             interfaceNodeId = await findTreeNodeId(this.fwCloudId, 'IFH', 'id_obj', interfaceId);
           }
@@ -499,12 +518,14 @@ export class ObjectBindingResolver {
     condition: string,
     params: unknown[],
   ): Promise<ObjectBindingResult | null> {
-    const [row] = await dbQuery<{ id: number; name: string }>(
-      `SELECT id, name FROM ipobj WHERE fwcloud = ? AND ${condition} ORDER BY id LIMIT 1`,
+    const [row] = await dbQuery<{ id: number; name: string; type: number }>(
+      `SELECT id, name, type FROM ipobj WHERE fwcloud = ? AND ${condition} ORDER BY id LIMIT 1`,
       [this.fwCloudId, ...params],
     );
 
-    return row ? { id: row.id, created: false, name: row.name } : null;
+    if (!row) return null;
+    applicationResources.getStore()?.record('ipobj', row.id, 'reused', row.type);
+    return { id: row.id, created: false, name: row.name };
   }
 
   private async create(request: ObjectBindingRequest): Promise<ObjectBindingResult> {
@@ -574,6 +595,7 @@ export class ObjectBindingResolver {
       .getSource()
       .manager.getRepository(IPObj)
       .save({ ...columns, name, ipObjTypeId, fwCloudId: this.fwCloudId });
+    applicationResources.getStore()?.record('ipobj', id, 'created', ipObjTypeId);
 
     if (inTree) {
       await placeObjectInTreeFolder(this.fwCloudId, id, ipObjTypeId, name, this.treeFolderCache);

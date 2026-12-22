@@ -42,7 +42,15 @@ describe(describeName('Application Unit Test'), () => {
       );
       const _app: Application = await Application.run(playgroundPath);
 
-      expect(_app.version.tag).to.be.deep.eq('100.0.0');
+      try {
+        expect(_app.version.tag).to.be.deep.eq('100.0.0');
+      } finally {
+        // Running an application rebinds the shared connection and the entities
+        // to its data source. Reload the suite's application so later suites use
+        // one data source again, as runCLICommandIsolated does.
+        await _app.close();
+        await testSuite.runApplication();
+      }
     });
 
     it('schema version should be the migration version directory', async () => {

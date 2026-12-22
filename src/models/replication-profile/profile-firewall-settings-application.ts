@@ -1,5 +1,5 @@
 import type { EntityManager } from 'typeorm';
-import { format, type SqlValue } from 'mysql2';
+import Query from '../../database/Query';
 import db from '../../database/database-manager';
 import {
   Firewall,
@@ -36,7 +36,6 @@ interface FirewallSettingsPlan {
   errors: string[];
   warnings: string[];
   changes: FirewallOptionsChange[];
-  rollback?: (errors: string[]) => Promise<void>;
 }
 
 interface FirewallOptionsChange {
@@ -265,7 +264,7 @@ function hex(mask: number): string {
   return `0x${(mask >>> 0).toString(16)}`;
 }
 
-/** Apply global options before replicating policy, with compensation if policy application fails. */
+/** Apply global options before replicating policy, within the application transaction. */
 export async function applyFirewallSettings(
   model: ReplicationProfileModel,
   request: PolicyReplicationRequest,
@@ -281,17 +280,6 @@ export async function applyFirewallSettings(
 
     // The row locks keep the destination settings stable through the option and special-rule writes.
     await writeFirewallOptions(manager, fwCloudId, clusterId, changes);
-    plan.rollback = async (errors) => {
-      try {
-        await source.transaction((manager) =>
-          writeFirewallOptions(manager, fwCloudId, clusterId, changes, errors),
-        );
-      } catch (error) {
-        errors.push(
-          `Firewall settings rollback failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-    };
     return plan;
   });
 }
@@ -301,31 +289,15 @@ async function writeFirewallOptions(
   fwCloudId: number,
   clusterId: number | null,
   changes: FirewallOptionsChange[],
-  rollbackErrors?: string[],
 ): Promise<void> {
-  type QueryCallback = (error: unknown, result?: unknown) => void;
-  const connection = {
-    query(sql: string, values: SqlValue | QueryCallback, callback?: QueryCallback) {
-      const done = typeof values === 'function' ? values : callback;
-      // The native method uses INSERT ... SET ?. TypeORM stringifies object parameters.
-      manager.query(typeof values === 'function' ? sql : format(sql, [values], false)).then(
-        (result) => done(null, result),
-        (error) => done(error),
-      );
-    },
-  };
+  const connection = new Query(manager.queryRunner);
   for (const { id, previous, options, ownsPolicy } of changes) {
-    const [from, to] = rollbackErrors ? [options, previous] : [previous, options];
     const result = await manager.query(
       'UPDATE firewall SET options = ?, status = status | 3 WHERE id = ? AND fwcloud = ? AND cluster <=> ? AND options = ?',
-      [to, id, fwCloudId, clusterId, from],
+      [options, id, fwCloudId, clusterId, previous],
     );
-    if (!result.affectedRows) {
-      if (!rollbackErrors)
-        throw new Error(`Firewall ${id} changed before its options could be applied.`);
-      rollbackErrors.push(`Firewall ${id} changed before its options could be restored.`);
-      continue;
-    }
-    if (ownsPolicy) await PolicyRule.checkFirewallOptionRules(connection, id, to);
+    if (!result.affectedRows)
+      throw new Error(`Firewall ${id} changed before its options could be applied.`);
+    if (ownsPolicy) await PolicyRule.checkFirewallOptionRules(connection, id, options);
   }
 }

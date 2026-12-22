@@ -136,7 +136,7 @@ export class CaPrefix extends Model {
         // Generate all the CRT tree nodes under the CA node.
         const crt_list: any = await Crt.getCRTlist(req.dbCon, ca);
         for (const crt of crt_list)
-          Tree.newNode(
+          await Tree.newNode(
             req.dbCon,
             req.body.fwcloud,
             crt.cn,

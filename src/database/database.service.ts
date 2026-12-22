@@ -29,6 +29,7 @@ import ObjectHelpers from '../utils/object-helpers';
 import { FSHelper } from '../utils/fs-helper';
 import * as semver from 'semver';
 import { DatabaseLogger } from './logger';
+import { ScopedDataSource, ScopedQuerySubscriber } from './scoped-data-source';
 import { Cluster } from '../models/firewall/Cluster';
 import { Firewall } from '../models/firewall/Firewall';
 import { FwCloud } from '../models/fwcloud/FwCloud';
@@ -159,7 +160,7 @@ export class DatabaseService extends Service {
       ObjectHelpers.merge(this.getDefaultDataSourceConfiguration(), options)
     );
 
-    const dataSource: DataSource = new DataSource(dataSourceOptions);
+    const dataSource: DataSource = new ScopedDataSource(dataSourceOptions);
 
     if (!dataSource.isInitialized) {
       await dataSource.initialize();
@@ -306,7 +307,7 @@ export class DatabaseService extends Service {
       database: this._config.name,
       username: this._config.user,
       password: this._config.pass,
-      subscribers: [],
+      subscribers: [ScopedQuerySubscriber],
       synchronize: false,
       migrationsRun: false,
       dropSchema: false,

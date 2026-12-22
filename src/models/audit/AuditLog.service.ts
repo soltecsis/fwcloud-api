@@ -161,6 +161,8 @@ export type AuditLogMutationInput = {
   startedAt?: Date | string | null;
 };
 
+// In-progress operations and incomplete cleanup must survive audit retention.
+export const PENDING_APPLICATION_CALL = 'profiles.apply.pending';
 const MAX_CALL_LENGTH = 255;
 const MAX_DURATION_MS = 2147483647;
 const STARTED_AT_COLUMN = '`auditLog`.`ts`';
@@ -554,6 +556,9 @@ export class AuditLogService extends Service {
               repository
                 .createQueryBuilder('auditLog')
                 .where(`${STARTED_AT_COLUMN} <= ${quoteAuditLogDateForSql(expirationDate)}`)
+                .andWhere('auditLog.call <> :pendingApplication', {
+                  pendingApplication: PENDING_APPLICATION_CALL,
+                })
                 .orderBy('auditLog.id', 'ASC');
 
             const totalExpiredLogs = await getExpiredAuditLogsQuery().getCount();
