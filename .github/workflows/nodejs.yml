@@ -24,7 +24,7 @@ jobs:
         ports:
           - ${{ matrix.port }}:3306
         env:
-          MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+          MYSQL_ROOT_PASSWORD: "fwcdbroot"
           MYSQL_USER: "fwcdbusr"
           MYSQL_PASSWORD: "fwcdbusr"
           MYSQL_DATABASE: "fwcloud"
@@ -74,6 +74,11 @@ jobs:
       run: npm run format:check
     - name: Build FWCloud
       run: npm run build --if-present
+    - name: Allow the test user to create triggers
+      # MySQL 8 enables binary logging, which restricts CREATE TRIGGER to SUPER.
+      # The replication profile recovery tests inject database faults with triggers.
+      if: matrix.database == 'mysql8'
+      run: docker exec ${{ job.services.database.id }} mysql -uroot -pfwcdbroot -e 'SET GLOBAL log_bin_trust_function_creators = 1'
     - name: Run tests
       run: TYPEORM_PORT=${{ matrix.port }} npm run test -- --forbid-only
       env:

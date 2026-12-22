@@ -65,7 +65,7 @@ Cleanup never reruns a template. After successful recovery a user can explicitly
 
 ## Regression tests
 
-Use only a disposable test database. The test harness rebuilds the schema and these tests install temporary failure triggers. With the test environment configured and TypeScript compiled, run the focused cases with
+Use only a disposable test database. The test harness rebuilds the schema and these tests install temporary failure triggers. With binary logging enabled, the default in MySQL 8, creating a trigger requires `SUPER` unless an administrator sets `log_bin_trust_function_creators = 1`. The CI MySQL 8 job sets it. With the test environment configured and TypeScript compiled, run the focused cases with
 
 ```sh
 node_modules/.bin/mocha --timeout 99999 --exit \
