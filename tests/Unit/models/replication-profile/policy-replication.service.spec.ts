@@ -573,17 +573,19 @@ describe(describeName('PolicyReplicationService Unit Tests'), () => {
       const rulesBefore = await countTargetRules(target.firewall.id);
 
       const dataSource = db.getSource();
-      const originalCreateQueryRunner = dataSource.createQueryRunner.bind(dataSource);
-      const stub = sinon.stub(dataSource, 'createQueryRunner').callsFake(() => {
+      const originalCreateQueryRunner = dataSource.driver.createQueryRunner.bind(dataSource.driver);
+      const stub = sinon.stub(dataSource.driver, 'createQueryRunner').callsFake(() => {
         const queryRunner = originalCreateQueryRunner();
         const originalQuery = queryRunner.query.bind(queryRunner);
         let ruleInserts = 0;
-        sinon.stub(queryRunner, 'query').callsFake(async (sql: string, params?: any[]) => {
-          if (/^\s*INSERT INTO policy_r\s/.test(sql) && ++ruleInserts === 2) {
-            throw new Error('Forced write failure');
-          }
-          return originalQuery(sql, params);
-        });
+        sinon
+          .stub(queryRunner, 'query')
+          .callsFake(async (sql: string, params?: any[], useStructuredResult?: boolean) => {
+            if (/^\s*INSERT INTO policy_r\s/.test(sql) && ++ruleInserts === 2) {
+              throw new Error('Forced write failure');
+            }
+            return originalQuery(sql, params, useStructuredResult);
+          });
         return queryRunner;
       });
 

@@ -1,4 +1,5 @@
 import db from '../../database/database-manager';
+import { applicationResources } from './profile-application-resources';
 import { Mark } from '../ipobj/Mark';
 import { placeObjectInTreeFolder } from './object-binding.resolver';
 import type { ProfileRuleMark } from './replication-profile-rule-mark-scripts';
@@ -82,6 +83,7 @@ export class ProfileMarkResolver {
       .getSource()
       .manager.getRepository(Mark)
       .findOneBy({ fwCloudId: this.fwCloudId, code: mark.code });
+    if (existing) applicationResources.getStore()?.record('mark', existing.id, 'reused');
 
     return {
       id: existing?.id ?? (this.allowCreate ? await this.create(mark) : null),

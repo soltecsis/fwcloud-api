@@ -86,7 +86,14 @@ import {
   resolveProfileObjectReferences,
 } from './replication-profile-object-reference.service';
 
-export const PROFILE_APPLICATION_AUDIT_CALL = 'profiles.apply';
+import {
+  PROFILE_APPLICATION_AUDIT_CALL,
+  ProfileApplicationOperation,
+  runProfileApplication,
+} from './profile-application-operation';
+import type { ProfileApplicationStatus } from './profile-application-resources';
+
+export { PROFILE_APPLICATION_AUDIT_CALL };
 
 /** Scope/compatibility violations detected before any database write. */
 export class ProfileApplicationScopeException extends HttpException {
@@ -169,6 +176,7 @@ function previewFingerprint({ templateId, profile, model }: UsableReplicationPro
 }
 
 export interface ProfileVpnProvisionResult {
+  application?: ProfileApplicationStatus;
   /** Template connection id -> the real config id just created for it. */
   connectionIds: Record<string, number>;
   errors: string[];
@@ -223,7 +231,14 @@ export class ProfileApplicationService extends Service {
       locks.set(request.fwCloudId, lock);
     }
     try {
-      return await lock.runExclusive(() => this.applyProfile(actor, request));
+      return await lock.runExclusive(() =>
+        this.execute(
+          actor,
+          request,
+          request.replication.mode === 'dry_run',
+          (usable, target, rollback) => this.applyProfile(request, usable, target, rollback),
+        ),
+      );
     } finally {
       if (!lock.isLocked()) {
         locks.delete(request.fwCloudId);
@@ -231,177 +246,227 @@ export class ProfileApplicationService extends Service {
     }
   }
 
-  private async applyProfile(
+  private async execute<T extends PolicyReplicationResult | ProfileVpnProvisionResult>(
     actor: ProfileApplicationActor,
     request: ProfileApplicationRequest,
-  ): Promise<PolicyReplicationResult> {
+    preview: boolean,
+    apply: (
+      usable: UsableReplicationProfile,
+      target: TargetInfo,
+      rollback: ProfileVpnRollback,
+    ) => Promise<T>,
+  ): Promise<T> {
     const startedAt = new Date();
     let profile: ReplicationProfile | null = null;
     let target: TargetInfo | null = null;
-    const vpnRollback = new ProfileVpnRollback();
-    let rollbackSettings: ((errors: string[]) => Promise<void>) | undefined;
-
+    let audited = false;
+    const audit = async (
+      result: T | null,
+      error?: unknown,
+      operation?: ProfileApplicationOperation,
+    ) => {
+      audited = true;
+      const summary =
+        result && 'connectionIds' in result
+          ? this.emptyPolicyReplicationResult(result.errors)
+          : (result as PolicyReplicationResult | null);
+      await this.auditAttempt(
+        actor,
+        request,
+        profile,
+        target,
+        startedAt,
+        summary,
+        error,
+        operation,
+      );
+    };
     try {
       await this.authorizeApplication(actor, request.fwCloudId);
-
       const usable = await this.loadUsableProfile(request, actor.user.id);
       profile = usable.profile;
       target = await this.validateTarget(request);
-
-      const { replication, fwCloudId } = request;
-      const { mode } = replication;
-      const previewHash = previewFingerprint(usable);
-      const staleError = this.stalePreviewError(request, profile, previewHash);
-      if (staleError) {
-        // Without the new fingerprint: only a new preview may show what would be applied now.
-        const result = this.emptyPolicyReplicationResult([staleError], mode);
-        await this.auditAttempt(actor, request, profile, target, startedAt, result);
+      const work = async (operation?: ProfileApplicationOperation) => {
+        // A pending operation already owns its audit row, even on a lost connection.
+        if (operation) audited = true;
+        const rollback = new ProfileVpnRollback(operation?.stageCa);
+        try {
+          const result = await apply(usable, target, rollback);
+          if (result.errors.length || ('applied' in result && !result.applied && !preview)) {
+            await rollback.rollback(result.errors);
+            if ('applied' in result) result.applied = false;
+            else result.connectionIds = {};
+          }
+          return result;
+        } catch (error) {
+          throw await this.rollbackApplicationFailure(rollback, error);
+        }
+      };
+      if (preview) {
+        const result = await work();
+        await audit(result);
         return result;
       }
+      return await runProfileApplication(
+        actor,
+        request,
+        startedAt,
+        this._auditLogService,
+        work,
+        audit,
+      );
+    } catch (error) {
+      if (!audited) await audit(null, error);
+      throw error;
+    }
+  }
 
-      const model = normalizeProfileVpnRuleParameters(usable.model);
-      const dryRun = mode === 'dry_run';
-      let settingsPlan = await planFirewallSettings(model, replication, fwCloudId);
-      const finish = async (result: PolicyReplicationResult): Promise<PolicyReplicationResult> => {
-        if (settingsPlan) {
-          result.firewallSettings = settingsPlan.settings;
-          result.warnings.push(...settingsPlan.warnings);
-        }
-        result.templateId = usable.templateId;
-        result.origin = getReplicationProfileOrigin(profile);
-        result.previewHash = previewHash;
-        await this.auditAttempt(actor, request, profile, target, startedAt, result);
-        return result;
-      };
+  private async applyProfile(
+    request: ProfileApplicationRequest,
+    usable: UsableReplicationProfile,
+    target: TargetInfo,
+    vpnRollback: ProfileVpnRollback,
+  ): Promise<PolicyReplicationResult> {
+    const { profile } = usable;
+    const { replication, fwCloudId } = request;
+    const { mode } = replication;
+    const previewHash = previewFingerprint(usable);
+    const staleError = this.stalePreviewError(request, profile, previewHash);
+    if (staleError) {
+      // Without the new fingerprint: only a new preview may show what would be applied now.
+      const result = this.emptyPolicyReplicationResult([staleError], mode);
+      return result;
+    }
+
+    const model = normalizeProfileVpnRuleParameters(usable.model);
+    const dryRun = mode === 'dry_run';
+    let settingsPlan = await planFirewallSettings(model, replication, fwCloudId);
+    const finish = (result: PolicyReplicationResult): PolicyReplicationResult => {
+      if (settingsPlan) {
+        result.firewallSettings = settingsPlan.settings;
+        result.warnings.push(...settingsPlan.warnings);
+      }
+      result.templateId = usable.templateId;
+      result.origin = getReplicationProfileOrigin(profile);
+      result.previewHash = previewHash;
+      return result;
+    };
+    if (settingsPlan?.errors.length) {
+      return finish(this.emptyPolicyReplicationResult(settingsPlan.errors, mode));
+    }
+
+    const topology = convertProfileProvisionTarget(
+      getProfileProvisioning(model),
+      replication.target.kind,
+    );
+    let provision = topology.provision;
+    const parameters = getProfileParameters(model);
+    const addressErrors = await applyInterfaceAddressOverrides(
+      provision,
+      request.interfaceAddressOverrides,
+      parameters,
+      request.parameters,
+      fwCloudId,
+    );
+
+    if (addressErrors.length > 0) {
+      return finish(this.emptyPolicyReplicationResult(addressErrors, mode));
+    }
+
+    const conversion = request.convertVpnReferencesToIp
+      ? convertProfileVpnReferencesToIp(model, provision, request.parameters)
+      : undefined;
+    if (conversion) {
+      provision = conversion.provision;
+      if (request.vpnConnectionIds)
+        conversion.errors.push('VPN-to-IP conversion cannot use existing VPN configuration ids.');
+      if (conversion.errors.length) {
+        return finish({
+          ...this.emptyPolicyReplicationResult(conversion.errors, mode),
+          vpnConversions: conversion.vpnConversions,
+        });
+      }
+    }
+
+    const objects = await this.resolveObjectReferences(model, provision, request);
+    if (objects.errors.length > 0) {
+      return finish({
+        ...this.emptyPolicyReplicationResult(objects.errors, mode),
+        objectReferences: objects.objectReferences,
+        missingObjects: objects.missingObjects,
+        ...(conversion ? { vpnConversions: conversion.vpnConversions } : {}),
+      });
+    }
+
+    if (!provision) await this.validateSourceFirewall(request);
+    if (settingsPlan && !dryRun) {
+      settingsPlan = await applyFirewallSettings(model, replication, fwCloudId);
       if (settingsPlan?.errors.length) {
         return finish(this.emptyPolicyReplicationResult(settingsPlan.errors, mode));
       }
-
-      const topology = convertProfileProvisionTarget(
-        getProfileProvisioning(model),
-        replication.target.kind,
-      );
-      let provision = topology.provision;
-      const parameters = getProfileParameters(model);
-      const addressErrors = await applyInterfaceAddressOverrides(
-        provision,
-        request.interfaceAddressOverrides,
-        parameters,
-        request.parameters,
-        fwCloudId,
-      );
-
-      if (addressErrors.length > 0) {
-        return finish(this.emptyPolicyReplicationResult(addressErrors, mode));
-      }
-
-      const conversion = request.convertVpnReferencesToIp
-        ? convertProfileVpnReferencesToIp(model, provision, request.parameters)
-        : undefined;
-      if (conversion) {
-        provision = conversion.provision;
-        if (request.vpnConnectionIds)
-          conversion.errors.push('VPN-to-IP conversion cannot use existing VPN configuration ids.');
-        if (conversion.errors.length) {
-          return finish({
-            ...this.emptyPolicyReplicationResult(conversion.errors, mode),
-            vpnConversions: conversion.vpnConversions,
-          });
-        }
-      }
-
-      const objects = await this.resolveObjectReferences(model, provision, request);
-      if (objects.errors.length > 0) {
-        return finish({
-          ...this.emptyPolicyReplicationResult(objects.errors, mode),
-          objectReferences: objects.objectReferences,
-          missingObjects: objects.missingObjects,
-          ...(conversion ? { vpnConversions: conversion.vpnConversions } : {}),
-        });
-      }
-
-      if (!provision) await this.validateSourceFirewall(request);
-      if (settingsPlan && !dryRun) {
-        settingsPlan = await applyFirewallSettings(model, replication, fwCloudId);
-        rollbackSettings = settingsPlan?.rollback;
-        if (settingsPlan?.errors.length) {
-          return finish(this.emptyPolicyReplicationResult(settingsPlan.errors, mode));
-        }
-      }
-
-      let result: PolicyReplicationResult;
-      if (provision) {
-        // The template's CAs/certificates have no keys of their own; a real firewall generates its
-        // own when the profile is applied. A dry run must not create them (or anything else) for
-        // real: it only stands in for the VPN clients rules may reference.
-        const resourced = conversion
-          ? { vpnConfigIds: undefined, errors: [] }
-          : await this.provisionVpnResources(request, model, target, vpnRollback, provision);
-
-        if (resourced.errors.length > 0 && !dryRun) {
-          // No VPN, no policy: rules that depend on it must not be written without it.
-          result = this.emptyPolicyReplicationResult(resourced.errors, mode);
-        } else {
-          // Declarative profile: create interfaces/policy on the target; no source firewall needed.
-          result = await this._policyReplicationService.provisionPolicyFromProfile(
-            replication.target,
-            provision,
-            fwCloudId,
-            mode,
-            {
-              parameters,
-              parameterValues: request.parameters,
-              templateId: usable.templateId,
-              profileCode: profile.code,
-              profileVersion: profile.version,
-              previewFirewallOptions: settingsPlan?.settings.options,
-              interfaceNameMapping: request.interfaceNameMapping,
-              nodeRoleMapping: replication.nodeRoleMapping,
-              vpnConfigIds: resourced.vpnConfigIds,
-              externalObjects: objects.bindings,
-            },
-          );
-          result.errors.push(...resourced.errors);
-        }
-      } else {
-        result = await this._policyReplicationService.replicatePolicyFromProfile({
-          ...replication,
-          sourceProfile: { ...replication.sourceProfile!, profile },
-        });
-      }
-
-      result.warnings.push(...topology.warnings);
-      if (conversion) result.vpnConversions = conversion.vpnConversions;
-
-      if (objects.objectReferences.length > 0) {
-        result.objectReferences = objects.objectReferences.map((reference) => {
-          const binding = objects.bindings.get(reference.referenceId);
-          return binding?.id === undefined
-            ? reference
-            : {
-                ...reference,
-                resolved: true,
-                currentObject: { ...binding.data, id: binding.id },
-              };
-        });
-        result.missingObjects = result.objectReferences.filter(
-          (reference) => !reference.resolved && reference.locations.length > 0,
-        );
-      }
-
-      if (result.errors.length || (!dryRun && !result.applied)) {
-        await vpnRollback.rollback(result.errors);
-        await rollbackSettings?.(result.errors);
-        result.applied = false;
-      }
-
-      return finish(result);
-    } catch (error) {
-      const failure = await this.rollbackApplicationFailure(vpnRollback, error, rollbackSettings);
-      await this.auditAttempt(actor, request, profile, target, startedAt, null, failure);
-
-      throw failure;
     }
+
+    let result: PolicyReplicationResult;
+    if (provision) {
+      // The template's CAs/certificates have no keys of their own; a real firewall generates its
+      // own when the profile is applied. A dry run must not create them (or anything else) for
+      // real: it only stands in for the VPN clients rules may reference.
+      const resourced = conversion
+        ? { vpnConfigIds: undefined, errors: [] }
+        : await this.provisionVpnResources(request, model, target, vpnRollback, provision);
+
+      if (resourced.errors.length > 0 && !dryRun) {
+        // No VPN, no policy: rules that depend on it must not be written without it.
+        result = this.emptyPolicyReplicationResult(resourced.errors, mode);
+      } else {
+        // Declarative profile: create interfaces/policy on the target; no source firewall needed.
+        result = await this._policyReplicationService.provisionPolicyFromProfile(
+          replication.target,
+          provision,
+          fwCloudId,
+          mode,
+          {
+            parameters,
+            parameterValues: request.parameters,
+            templateId: usable.templateId,
+            profileCode: profile.code,
+            profileVersion: profile.version,
+            previewFirewallOptions: settingsPlan?.settings.options,
+            interfaceNameMapping: request.interfaceNameMapping,
+            nodeRoleMapping: replication.nodeRoleMapping,
+            vpnConfigIds: resourced.vpnConfigIds,
+            externalObjects: objects.bindings,
+          },
+        );
+        result.errors.push(...resourced.errors);
+      }
+    } else {
+      result = await this._policyReplicationService.replicatePolicyFromProfile({
+        ...replication,
+        sourceProfile: { ...replication.sourceProfile!, profile },
+      });
+    }
+
+    result.warnings.push(...topology.warnings);
+    if (conversion) result.vpnConversions = conversion.vpnConversions;
+
+    if (objects.objectReferences.length > 0) {
+      result.objectReferences = objects.objectReferences.map((reference) => {
+        const binding = objects.bindings.get(reference.referenceId);
+        return !result.applied || binding?.id === undefined
+          ? reference
+          : {
+              ...reference,
+              resolved: true,
+              currentObject: { ...binding.data, id: binding.id },
+            };
+      });
+      result.missingObjects = result.objectReferences.filter(
+        (reference) => !reference.resolved && reference.locations.length > 0,
+      );
+    }
+
+    return finish(result);
   }
 
   /**
@@ -417,82 +482,55 @@ export class ProfileApplicationService extends Service {
     actor: ProfileApplicationActor,
     request: ProfileApplicationRequest,
   ): Promise<ProfileVpnProvisionResult> {
-    const startedAt = new Date();
-    let profile: ReplicationProfile | null = null;
-    let target: TargetInfo | null = null;
-    const vpnRollback = new ProfileVpnRollback();
-
-    try {
-      await this.authorizeApplication(actor, request.fwCloudId);
-
-      const usable = await this.loadUsableProfile(request, actor.user.id);
-      profile = usable.profile;
-      target = await this.validateTarget(request);
-
-      const finish = async (
-        result: ProfileVpnProvisionResult,
-      ): Promise<ProfileVpnProvisionResult> => {
-        await this.auditAttempt(
-          actor,
-          request,
-          profile,
-          target,
-          startedAt,
-          this.emptyPolicyReplicationResult(result.errors),
+    return this.execute<ProfileVpnProvisionResult>(
+      actor,
+      request,
+      false,
+      async (usable, target, vpnRollback) => {
+        const { profile } = usable;
+        // VPN provisioning only needs a hash when confirming a preview.
+        const staleError =
+          request.previewHash !== undefined &&
+          this.stalePreviewError(request, profile, previewFingerprint(usable));
+        if (staleError) {
+          return { connectionIds: {}, errors: [staleError] };
+        }
+        const model = normalizeProfileVpnRuleParameters(usable.model);
+        const settingsPlan = await planFirewallSettings(
+          model,
+          request.replication,
+          request.fwCloudId,
         );
-        return result;
-      };
-      // VPN provisioning only needs a hash when confirming a preview.
-      const staleError =
-        request.previewHash !== undefined &&
-        this.stalePreviewError(request, profile, previewFingerprint(usable));
-      if (staleError) {
-        return await finish({ connectionIds: {}, errors: [staleError] });
-      }
-      const model = normalizeProfileVpnRuleParameters(usable.model);
-      const settingsPlan = await planFirewallSettings(
-        model,
-        request.replication,
-        request.fwCloudId,
-      );
-      if (settingsPlan?.errors.length) {
-        return await finish({ connectionIds: {}, errors: settingsPlan.errors });
-      }
-      // The VPN is created for an application of the profile, which could not use it without them.
-      const provision = getProfileProvisioning(model);
-      const objects = await this.resolveObjectReferences(model, provision, request);
+        if (settingsPlan?.errors.length) {
+          return { connectionIds: {}, errors: settingsPlan.errors };
+        }
+        // The VPN is created for an application of the profile, which could not use it without them.
+        const provision = getProfileProvisioning(model);
+        const objects = await this.resolveObjectReferences(model, provision, request);
 
-      if (objects.errors.length > 0) {
-        return await finish({
-          connectionIds: {},
-          errors: objects.errors,
-          missingObjects: objects.missingObjects,
+        if (objects.errors.length > 0) {
+          return {
+            connectionIds: {},
+            errors: objects.errors,
+            missingObjects: objects.missingObjects,
+          };
+        }
+
+        const { vpnConfigIds, errors } = await this.provisionVpnResources(
+          request,
+          model,
+          target,
+          vpnRollback,
+        );
+
+        const connectionIds: Record<string, number> = {};
+        vpnConfigIds?.forEach((config, connectionId) => {
+          connectionIds[connectionId] = config.id;
         });
-      }
 
-      const { vpnConfigIds, errors } = await this.provisionVpnResources(
-        request,
-        model,
-        target,
-        vpnRollback,
-      );
-
-      if (errors.length) {
-        await vpnRollback.rollback(errors);
-      }
-
-      const connectionIds: Record<string, number> = {};
-      vpnConfigIds?.forEach((config, connectionId) => {
-        connectionIds[connectionId] = config.id;
-      });
-
-      return await finish({ connectionIds, errors });
-    } catch (error) {
-      const failure = await this.rollbackApplicationFailure(vpnRollback, error);
-      await this.auditAttempt(actor, request, profile, target, startedAt, null, failure);
-
-      throw failure;
-    }
+        return { connectionIds, errors };
+      },
+    );
   }
 
   /**
@@ -547,11 +585,9 @@ export class ProfileApplicationService extends Service {
   private async rollbackApplicationFailure(
     rollback: ProfileVpnRollback,
     error: unknown,
-    rollbackSettings?: (errors: string[]) => Promise<void>,
   ): Promise<unknown> {
     const cleanupErrors: string[] = [];
     await rollback.rollback(cleanupErrors);
-    await rollbackSettings?.(cleanupErrors);
     return cleanupErrors.length
       ? new HttpException(
           `${this.errorMessageOf(error)} | ${cleanupErrors.join(' | ')}`,
@@ -848,6 +884,7 @@ export class ProfileApplicationService extends Service {
     startedAt: Date,
     result: PolicyReplicationResult | null,
     thrown?: unknown,
+    operation?: ProfileApplicationOperation,
   ): Promise<void> {
     const error =
       thrown !== undefined
@@ -863,7 +900,7 @@ export class ProfileApplicationService extends Service {
         : error === null
           ? 200
           : 422;
-    const status = error === null ? 'success' : 'failed';
+    const status = error === null && (!operation || result?.applied) ? 'success' : 'failed';
     const profileLabel = profile
       ? `"${profile.name}" (${profile.code} ${profile.versionSlot})`
       : `"${request.profileCode}" (${request.profileVersion})`;
@@ -871,12 +908,12 @@ export class ProfileApplicationService extends Service {
       ? `${target.kind} "${target.name}"`
       : `${request.replication.target.kind} ${request.replication.target.id}`;
 
-    await this._auditLogService.logMutation({
+    const input = {
       call: PROFILE_APPLICATION_AUDIT_CALL,
       description:
         status === 'success'
           ? `Apply replication profile ${profileLabel} to ${targetLabel} in ${request.replication.mode} mode.`
-          : `Apply replication profile ${profileLabel} to ${targetLabel} in ${request.replication.mode} mode failed: ${error}`,
+          : `Apply replication profile ${profileLabel} to ${targetLabel} in ${request.replication.mode} mode failed: ${error ?? 'changes were rolled back'}`,
       status: httpStatus,
       startedAt,
       userId: actor.user?.id ?? null,
@@ -915,7 +952,9 @@ export class ProfileApplicationService extends Service {
             }
           : null,
       },
-    });
+    };
+    if (operation) await operation.finalize(input);
+    else await this._auditLogService.logMutation(input);
   }
 
   private errorMessageOf(thrown: unknown): string {

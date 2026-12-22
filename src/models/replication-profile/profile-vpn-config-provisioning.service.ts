@@ -21,6 +21,7 @@
 */
 
 import { ProfileVpnRollback } from './profile-vpn-rollback';
+import { applicationResources } from './profile-application-resources';
 import { OpenVPN } from '../vpn/openvpn/OpenVPN';
 import { WireGuard } from '../vpn/wireguard/WireGuard';
 import { IPSec } from '../vpn/ipsec/IPSec';
@@ -248,6 +249,9 @@ export async function resolveSuppliedVpnConfigs(
     if ('error' in result) {
       errors.push(result.error);
     } else {
+      applicationResources
+        .getStore()
+        ?.record(VPN_CONFIG_TABLE_BY_PROTOCOL[result.protocol], result.configId, 'reused');
       vpnConfigIds.set(result.connectionId, { id: result.configId, protocol: result.protocol });
     }
   }
@@ -1188,14 +1192,14 @@ async function insertVpnIpobj(
     options: null,
   })) as number;
 
-  // As the interactive panel does when it creates the object: without its node the tree hides it.
-  await placeObjectInTreeFolder(fwCloudId, id, type, name);
-
+  applicationResources.getStore()?.record('ipobj', id, 'created', type);
   rollback.add(`VPN object ${id}`, async () => {
     await IPObj.deleteIpobj(dbCon, fwCloudId, id);
     await Tree.deleteObjFromTree(fwCloudId, id, type);
   });
 
+  // As the interactive panel does when it creates the object: without its node the tree hides it.
+  await placeObjectInTreeFolder(fwCloudId, id, type, name);
   return id;
 }
 
