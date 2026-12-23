@@ -423,6 +423,109 @@ describe(describeName('PolicyReplicationService Unit Tests'), () => {
       expect(second.conflicts.some((conflict) => conflict.type === 'duplicated_group')).to.be.true;
       expect(await countTargetRules(target.firewall.id)).to.be.eq(rulesBefore);
     });
+
+    describe('equivalent rules', () => {
+      const merge = () => service.replicatePolicyFromProfile(makeRequest(target, 'merge'));
+
+      async function expectDuplicate(): Promise<void> {
+        const result = await merge();
+        expect(result.applied).to.be.false;
+        expect(
+          result.conflicts.filter((conflict) => conflict.type === 'duplicated_rule'),
+        ).to.have.length(1);
+      }
+
+      /** The rule is new to the target, and recognized once it is there. */
+      async function expectMergedOnce(): Promise<void> {
+        const result = await merge();
+        expect(result.conflicts).to.be.empty;
+        expect(result.applied).to.be.true;
+        await expectDuplicate();
+      }
+
+      /** Swaps the source (1) and destination (2) objects of the custom rule. */
+      const reverseCustomRule = () =>
+        db
+          .getSource()
+          .query('UPDATE policy_r__ipobj SET position = 3 - position WHERE rule = ?', [
+            customRuleId,
+          ]);
+
+      let target: ReplicationTargetSide;
+
+      beforeEach(async () => {
+        await db
+          .getSource()
+          .query('DELETE FROM policy_r WHERE id IN (?, ?)', [statefulRuleId, catchAllRuleId]);
+        // Without its group, only the rule itself can collide.
+        await db
+          .getSource()
+          .query('UPDATE policy_r SET idgroup = NULL WHERE id = ?', [customRuleId]);
+        target = await makeTargetFirewall();
+        expect((await merge()).applied).to.be.true;
+      });
+
+      it('should merge a rule with the source and destination of an existing one reversed', async () => {
+        await reverseCustomRule();
+
+        await expectMergedOnce();
+      });
+
+      for (const [column, value] of [
+        ['options', 4],
+        ['active', 0],
+        ['negate', '1'],
+        ['action', 2],
+        ['time_start', '2027-01-01 08:00:00'],
+        ['time_end', '2027-12-31 20:00:00'],
+        ['run_before', 'logger before'],
+        ['run_after', 'logger after'],
+      ] as const) {
+        it(`should merge a rule that only differs in ${column}`, async () => {
+          await db
+            .getSource()
+            .query(`UPDATE policy_r SET ${column} = ? WHERE id = ?`, [value, customRuleId]);
+
+          await expectMergedOnce();
+        });
+      }
+
+      it('should recognize the same negated positions in another order', async () => {
+        const negate = (value: string, firewallId: number) =>
+          db
+            .getSource()
+            .query('UPDATE policy_r SET negate = ? WHERE firewall = ? AND comment = ?', [
+              value,
+              firewallId,
+              'Allow management traffic.',
+            ]);
+        await negate('1 2', fwc.firewall.id);
+        await negate('2 1', target.firewall.id);
+
+        await expectDuplicate();
+      });
+
+      it('should not add a second Fail2Ban rule because its settings differ', async () => {
+        for (const [firewall, active] of [
+          [fwc.firewall.id, 1],
+          [target.firewall.id, 0],
+        ]) {
+          await PolicyRule.insertPolicy_r({
+            firewall,
+            type: 1,
+            rule_order: 2,
+            action: 1,
+            active,
+            options: 0,
+            special: 5,
+            comment: 'Fail2Ban compatibility rules.',
+          });
+        }
+        await reverseCustomRule();
+
+        await expectDuplicate();
+      });
+    });
   });
 
   describe('dry_run mode', () => {

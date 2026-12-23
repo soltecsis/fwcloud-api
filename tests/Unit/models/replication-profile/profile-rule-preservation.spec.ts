@@ -148,7 +148,8 @@ describe('Template rules sharing default-rule comments survive application', () 
         .filter((row) => row.firewall === params[0] && params.slice(1).includes(row.type))
         .map((row) => ({ id: row.id, special: row.special, comment: row.comment }));
     }
-    if (sql.startsWith('SELECT R.id')) return [];
+    // The rules already on the target, and their references, that new rules are compared with.
+    if (sql.startsWith('SELECT R.*')) return [];
     if (sql.startsWith('SELECT id, name, type, NULL AS ip_version FROM ipobj_g')) {
       return [{ id: 5, name: 'Useful ICMP', type: 21, ip_version: null }];
     }
