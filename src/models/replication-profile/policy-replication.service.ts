@@ -151,6 +151,7 @@ const DEFAULT_RULE_COMMENTS: string[] = Object.values(DefaultPolicyRuleComments)
 // Plain-number views of the special rule codes, comparable against DB rows.
 const SPECIAL_STATEFUL: number = SpecialPolicyRules.STATEFUL;
 const SPECIAL_CATCHALL: number = SpecialPolicyRules.CATCHALL;
+const SPECIAL_HOOKSCRIPT: number = SpecialPolicyRules.HOOKSCRIPT;
 const RULE_ACTION_ACCEPT = 1;
 const RULE_ACTION_DENY = 2;
 
@@ -3902,13 +3903,20 @@ export class PolicyReplicationService extends Service {
   }
 
   /** Canonical rule signature used to detect duplicates between source and target. */
-  private buildRuleSignature(rule: PolicyRuleRow, relationKeys: string[]): string {
-    return ruleSignature(
-      rule.type,
-      rule.action,
-      relationKeys,
-      `${rule.special}|${rule.negate ?? ''}`,
-    );
+  private buildRuleSignature(
+    rule: PolicyRuleRow,
+    fwApplyTo: number | null,
+    relationKeys: string[],
+  ): string {
+    // FWCloud keeps one stateful, catch-all, Docker, CrowdSec and Fail2Ban rule per policy, so
+    // other settings never make a second one. Both rules belong to the same FWCloud, so the id
+    // of the mark identifies it as well as its code.
+    const settings =
+      !rule.special || rule.special === SPECIAL_HOOKSCRIPT
+        ? this.ruleSettingsSignature(rule, fwApplyTo, rule.mark || null)
+        : (normalizeRuleNegation(rule.negate) ?? '');
+
+    return ruleSignature(rule.type, rule.action, relationKeys, `${rule.special}|${settings}`);
   }
 
   private async buildTargetSignatures(
@@ -3921,6 +3929,7 @@ export class PolicyReplicationService extends Service {
     for (const rule of targetRules) {
       const signature = this.buildRuleSignature(
         rule,
+        rule.fw_apply_to,
         storedRuleReferenceKeys(relations.get(rule.id)),
       );
 
@@ -3970,6 +3979,7 @@ export class PolicyReplicationService extends Service {
       const duplicatedRuleId = targetSignatures.get(
         this.buildRuleSignature(
           rule.sourceRule,
+          rule.fwApplyTo,
           rule.relations.map((relation) => relation.signatureKey),
         ),
       );
