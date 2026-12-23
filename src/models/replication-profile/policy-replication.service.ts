@@ -479,6 +479,94 @@ type PolicyRelationTable = (typeof RELATION_TABLES)[number]['table'];
 
 type RuleRelations = Record<(typeof RELATION_TABLES)[number]['key'], any[]>;
 
+/**
+ * Identifies one reference of a rule by the position it occupies, its kind and its id. The position
+ * is what tells a source from a destination, so rules of opposite directions never compare equal.
+ */
+function ruleReferenceKey(position: number, kind: string, id: number): string {
+  return `${position}:${kind}:${id}`;
+}
+
+/** Key of a policy_r__ipobj row, which holds an interface, an IP object or an object group. */
+function ipobjReferenceKey(
+  position: number,
+  row: { interface?: number | null; ipobj?: number | null; ipobj_g?: number | null },
+): string {
+  if (row.interface > 0) return ruleReferenceKey(position, 'IF', row.interface);
+  if (row.ipobj > 0) return ruleReferenceKey(position, 'O', row.ipobj);
+  return ruleReferenceKey(position, 'G', row.ipobj_g ?? -1);
+}
+
+/** Key a resolved template reference will have once insertRuleSide() stores it. */
+function provisionReferenceKey(ref: ProvisionSideRef, position: number): string {
+  if (ref.vpnConfigId !== undefined && ref.vpnRelation) {
+    const { sigPrefix } = VPN_RELATION_TABLES.find(({ table }) => table === ref.vpnRelation.table)!;
+    return ruleReferenceKey(position, sigPrefix, ref.vpnConfigId);
+  }
+
+  return ipobjReferenceKey(position, {
+    interface: ref.interfaceId,
+    ipobj: ref.ipobjId,
+    ipobj_g: ref.ipobjGroupId,
+  });
+}
+
+/** Keys of every reference a stored rule has. */
+function storedRuleReferenceKeys(relations: RuleRelations | undefined): string[] {
+  if (!relations) return [];
+
+  return [
+    ...relations.ipobjs.map((row) => ipobjReferenceKey(row.position, row)),
+    ...relations.interfaces.map((row) => ruleReferenceKey(row.position, 'I', row.interface)),
+    ...VPN_RELATION_TABLES.flatMap(({ key, column, sigPrefix }) =>
+      relations[key].map((row) => ruleReferenceKey(row.position, sigPrefix, row[column])),
+    ),
+  ];
+}
+
+/**
+ * Signature two equivalent rules share. The order of the references within a position does not
+ * change what a rule matches.
+ */
+function ruleSignature(
+  type: number,
+  action: number,
+  referenceKeys: string[],
+  settings: string,
+): string {
+  return [type, action, Array.from(new Set(referenceKeys)).sort().join(','), settings].join('|');
+}
+
+/** The position each side of a template rule is stored in. */
+function provisionRuleSidePositions(
+  sides: ProvisionRuleSides,
+  positions: ProvisionRulePositions,
+): [ProvisionSideRef[], number | undefined][] {
+  return [
+    [sides.source, positions.source],
+    [sides.destination, positions.destination],
+    [sides.services, positions.service],
+    [sides.translatedSource, positions.translatedSource],
+    [sides.translatedDestination, positions.translatedDestination],
+    [sides.translatedServices, positions.translatedService],
+  ];
+}
+
+/** Keys storedRuleReferenceKeys() will read back once insertProvisionRuleReferences() runs. */
+function provisionRuleReferenceKeys(
+  positions: ProvisionRulePositions,
+  interfaces: ProvisionRuleInterfaces,
+  sides: ProvisionRuleSides,
+): string[] {
+  return [
+    ...interfaces.inIds.map((id) => ruleReferenceKey(positions.in!, 'I', id)),
+    ...interfaces.outIds.map((id) => ruleReferenceKey(positions.out!, 'I', id)),
+    ...provisionRuleSidePositions(sides, positions).flatMap(([refs, position]) =>
+      position === undefined ? [] : refs.map((ref) => provisionReferenceKey(ref, position)),
+    ),
+  ];
+}
+
 interface FirewallRow {
   id: number;
   name: string;
@@ -542,7 +630,6 @@ interface PlannedRule {
   relations: PlannedRelation[];
   fwApplyTo: number | null;
   sourceGroupId: number | null;
-  signature: string;
   preview: PolicyReplicationRulePreview;
 }
 
@@ -579,7 +666,6 @@ interface ReplicationPlan {
   groups: PlannedGroup[];
   defaultRuleIdsToRemove: number[];
   targetRules: PolicyRuleRow[];
-  targetSignatures: Map<string, number>;
 }
 
 /**
@@ -1251,18 +1337,19 @@ export class PolicyReplicationService extends Service {
 
       const fwApplyTo = ruleNodeIds.get(index) ?? null;
       const enabled = rule.active !== false;
-      const exists = (candidate: PolicyReplicationProvisionRule) =>
+      const referenceKeys = provisionRuleReferenceKeys(positions, resolvedInterfaces, sides);
+      // The signature the rule will have in the database, as loadProvisionRuleSignatures() reads it.
+      const exists = (active: boolean) =>
         existingSignatures.has(
-          this.buildProvisionRuleSignature(
-            candidate,
+          ruleSignature(
             policyTypeId,
-            resolvedInterfaces,
-            sides,
-            fwApplyTo,
+            rule.action === 'deny' ? RULE_ACTION_DENY : RULE_ACTION_ACCEPT,
+            referenceKeys,
+            this.ruleSettingsSignature({ ...rule, active }, fwApplyTo, rule.mark?.code),
           ),
         );
 
-      if (exists(rule)) {
+      if (exists(enabled)) {
         if (mode === 'merge') {
           result.conflicts.push({
             type: 'duplicated_rule',
@@ -1272,7 +1359,7 @@ export class PolicyReplicationService extends Service {
         }
 
         result.warnings.push(`${label}: an equivalent rule already exists on the target.`);
-      } else if (exists({ ...rule, active: !enabled })) {
+      } else if (exists(!enabled)) {
         // A different state is a different rule, but never add one silently next to its opposite.
         const [existing, created] = enabled ? ['disabled', 'enabled'] : ['enabled', 'disabled'];
         result.warnings.push(
@@ -2014,48 +2101,10 @@ export class PolicyReplicationService extends Service {
   }
 
   /**
-   * Signature of a rule as it will exist in the database, so it can be compared
-   * against the rules already on the target. It mirrors exactly what
-   * loadProvisionRuleSignatures() reads back.
-   */
-  private buildProvisionRuleSignature(
-    rule: PolicyReplicationProvisionRule,
-    policyTypeId: number,
-    interfaces: ProvisionRuleInterfaces,
-    sides: ProvisionRuleSides,
-    fwApplyTo: number | null,
-  ): string {
-    const interfaceIds = [...interfaces.inIds, ...interfaces.outIds];
-    // Include the VPN protocol and config ID so merge-mode signatures distinguish VPN clients.
-    const ipobjIds = [
-      ...sides.source,
-      ...sides.destination,
-      ...sides.services,
-      ...sides.translatedSource,
-      ...sides.translatedDestination,
-      ...sides.translatedServices,
-    ].map((ref) =>
-      ref.ipobjGroupId
-        ? `g${ref.ipobjGroupId}`
-        : ref.vpnConfigId !== undefined
-          ? `v${ref.vpnRelation?.column}${ref.vpnConfigId}`
-          : String(ref.ipobjId ?? -1),
-    );
-
-    return [
-      policyTypeId,
-      rule.action === 'deny' ? RULE_ACTION_DENY : RULE_ACTION_ACCEPT,
-      this.concatKey('i', interfaceIds),
-      this.concatKey('o', ipobjIds),
-      this.provisionRuleSettingsSignature(rule, fwApplyTo, rule.mark?.code),
-    ].join('|');
-  }
-
-  /**
    * Template rules and database rows must use identical defaults and date normalization. A rule
    * with another mark or other scripts is a different rule, so merge mode never skips it.
    */
-  private provisionRuleSettingsSignature(
+  private ruleSettingsSignature(
     rule: {
       active?: boolean | number;
       negate?: string | null;
@@ -2079,51 +2128,24 @@ export class PolicyReplicationService extends Service {
     ].join('|');
   }
 
-  /** Mirrors MySQL's GROUP_CONCAT(DISTINCT ... ORDER BY ...) output. */
-  private concatKey(prefix: string, ids: (number | string)[]): string {
-    return Array.from(new Set(ids.map((id) => `${prefix}${id}`)))
-      .sort()
-      .join(',');
-  }
-
-  /** Signatures of the rules already on the target, in the same shape. */
+  /** Signatures of the rules already on the target. */
   private async loadProvisionRuleSignatures(firewallId: number): Promise<Set<string>> {
-    const rows = await dbQuery<{
-      id: number;
-      type: number;
-      action: number;
-      interfaces: string | null;
-      ipobjs: string | null;
-      active: number;
-      negate: string | null;
-      options: number;
-      time_start: Date | null;
-      time_end: Date | null;
-      fw_apply_to: number | null;
-      mark_code: number | null;
-      run_before: string | null;
-      run_after: string | null;
-    }>(
-      `SELECT R.id, R.type, R.action, R.active, R.negate, R.options, R.time_start, R.time_end, R.fw_apply_to,
-              R.run_before, R.run_after, M.code AS mark_code,
-              GROUP_CONCAT(DISTINCT CONCAT('i', RI.interface) ORDER BY CONCAT('i', RI.interface)) AS interfaces,
-              GROUP_CONCAT(DISTINCT CONCAT('o', IF(RO.ipobj_g > 0, CONCAT('g', RO.ipobj_g), RO.ipobj)) ORDER BY CONCAT('o', IF(RO.ipobj_g > 0, CONCAT('g', RO.ipobj_g), RO.ipobj))) AS ipobjs
-       FROM policy_r R
-       LEFT JOIN mark M ON M.id = R.mark
-       LEFT JOIN policy_r__interface RI ON RI.rule = R.id
-       LEFT JOIN policy_r__ipobj RO ON RO.rule = R.id
-       WHERE R.firewall = ? AND R.special = 0
-       GROUP BY R.id, R.type, R.action, R.active, R.negate, R.options, R.time_start, R.time_end, R.fw_apply_to,
-                R.run_before, R.run_after, M.code`,
+    const rows = await dbQuery<PolicyRuleRow & { mark_code: number | null }>(
+      `SELECT R.*, M.code AS mark_code
+       FROM policy_r R LEFT JOIN mark M ON M.id = R.mark
+       WHERE R.firewall = ? AND R.special = 0`,
       [firewallId],
     );
+    const relations = await this.loadRuleRelations(firewallId);
 
-    // Coarse signature: enough to spot an already-provisioned equivalent rule
-    // without re-deriving the full positional layout.
     return new Set(
-      rows.map(
-        (row) =>
-          `${row.type}|${row.action}|${row.interfaces ?? ''}|${row.ipobjs ?? ''}|${this.provisionRuleSettingsSignature(row, row.fw_apply_to, row.mark_code)}`,
+      rows.map((row) =>
+        ruleSignature(
+          row.type,
+          row.action,
+          storedRuleReferenceKeys(relations.get(row.id)),
+          this.ruleSettingsSignature(row, row.fw_apply_to, row.mark_code),
+        ),
       ),
     );
   }
@@ -2169,12 +2191,9 @@ export class PolicyReplicationService extends Service {
       await this.insertRuleInterface(ruleId, interfaceId, positions.out!, order + 1);
     }
 
-    await this.insertRuleSide(ruleId, sides.source, positions.source);
-    await this.insertRuleSide(ruleId, sides.destination, positions.destination);
-    await this.insertRuleSide(ruleId, sides.services, positions.service);
-    await this.insertRuleSide(ruleId, sides.translatedSource, positions.translatedSource);
-    await this.insertRuleSide(ruleId, sides.translatedDestination, positions.translatedDestination);
-    await this.insertRuleSide(ruleId, sides.translatedServices, positions.translatedService);
+    for (const [refs, position] of provisionRuleSidePositions(sides, positions)) {
+      await this.insertRuleSide(ruleId, refs, position);
+    }
   }
 
   private async insertRuleInterface(
@@ -3380,8 +3399,6 @@ export class PolicyReplicationService extends Service {
       )
       .map((rule) => rule.id);
 
-    const targetSignatures = await this.buildTargetSignatures(context, targetRules);
-
     if (request.mode === 'merge' || request.mode === 'dry_run') {
       const targetGroups = await dbQuery<PolicyGroupRow>(
         'SELECT id, name, comment, idgroup, groupstyle FROM policy_g WHERE firewall = ?',
@@ -3393,7 +3410,7 @@ export class PolicyReplicationService extends Service {
         groups,
         targetGroups,
         targetRules,
-        targetSignatures,
+        await this.buildTargetSignatures(context, targetRules),
       );
     }
 
@@ -3409,7 +3426,6 @@ export class PolicyReplicationService extends Service {
       groups,
       defaultRuleIdsToRemove,
       targetRules,
-      targetSignatures,
     };
   }
 
@@ -3540,7 +3556,6 @@ export class PolicyReplicationService extends Service {
           position: row.position,
           position_order: row.position_order,
         };
-        let signatureKey: string;
 
         if (row.interface > 0) {
           const resolved = this.resolveInterface(context, row.interface, rule.id);
@@ -3548,21 +3563,21 @@ export class PolicyReplicationService extends Service {
             continue; // missing role mapping already reported through errors
           }
           values.interface = resolved;
-          signatureKey = `${row.position}:IF:${resolved}`;
         } else if (row.ipobj > 0) {
           const resolved = this.resolveIpObj(context, row.ipobj, rule.id, ruleConflicts);
           if (resolved === null) {
             continue;
           }
           values.ipobj = resolved;
-          signatureKey = `${row.position}:O:${resolved}`;
-        } else {
-          if (row.ipobj_g > 0)
-            applicationResources.getStore()?.record('ipobj_g', row.ipobj_g, 'reused');
-          signatureKey = `${row.position}:G:${row.ipobj_g}`;
+        } else if (row.ipobj_g > 0) {
+          applicationResources.getStore()?.record('ipobj_g', row.ipobj_g, 'reused');
         }
 
-        planned.push({ table: 'policy_r__ipobj', values, signatureKey });
+        planned.push({
+          table: 'policy_r__ipobj',
+          values,
+          signatureKey: ipobjReferenceKey(row.position, values),
+        });
       }
 
       for (const row of relations.interfaces) {
@@ -3577,7 +3592,7 @@ export class PolicyReplicationService extends Service {
             position: row.position,
             position_order: row.position_order,
           },
-          signatureKey: `${row.position}:I:${resolved}`,
+          signatureKey: ruleReferenceKey(row.position, 'I', resolved),
         });
       }
 
@@ -3606,7 +3621,7 @@ export class PolicyReplicationService extends Service {
               position: row.position,
               position_order: row.position_order,
             },
-            signatureKey: `${row.position}:${sigPrefix}:${refId}`,
+            signatureKey: ruleReferenceKey(row.position, sigPrefix, refId),
           });
         }
       }
@@ -3649,17 +3664,11 @@ export class PolicyReplicationService extends Service {
       return null;
     }
 
-    const signature = this.buildRuleSignature(
-      rule,
-      deduped.map((relation) => relation.signatureKey),
-    );
-
     return {
       sourceRule: rule,
       relations: deduped,
       fwApplyTo,
       sourceGroupId: rule.idgroup > 0 ? rule.idgroup : null,
-      signature,
       preview: {
         sourceRuleId: rule.id,
         targetRuleId: null,
@@ -3893,17 +3902,13 @@ export class PolicyReplicationService extends Service {
   }
 
   /** Canonical rule signature used to detect duplicates between source and target. */
-  private buildRuleSignature(
-    rule: Pick<PolicyRuleRow, 'type' | 'action' | 'special' | 'negate'>,
-    relationKeys: string[],
-  ): string {
-    return [
+  private buildRuleSignature(rule: PolicyRuleRow, relationKeys: string[]): string {
+    return ruleSignature(
       rule.type,
       rule.action,
-      rule.special,
-      rule.negate ?? '',
-      relationKeys.sort().join(','),
-    ].join('|');
+      relationKeys,
+      `${rule.special}|${rule.negate ?? ''}`,
+    );
   }
 
   private async buildTargetSignatures(
@@ -3914,24 +3919,10 @@ export class PolicyReplicationService extends Service {
     const signatures = new Map<string, number>();
 
     for (const rule of targetRules) {
-      const ruleRelations = relations.get(rule.id);
-      const keys: string[] = [];
-
-      if (ruleRelations) {
-        for (const row of ruleRelations.ipobjs) {
-          if (row.interface > 0) keys.push(`${row.position}:IF:${row.interface}`);
-          else if (row.ipobj > 0) keys.push(`${row.position}:O:${row.ipobj}`);
-          else keys.push(`${row.position}:G:${row.ipobj_g}`);
-        }
-        for (const row of ruleRelations.interfaces) keys.push(`${row.position}:I:${row.interface}`);
-        for (const { key, column, sigPrefix } of VPN_RELATION_TABLES) {
-          for (const row of ruleRelations[key]) {
-            keys.push(`${row.position}:${sigPrefix}:${row[column]}`);
-          }
-        }
-      }
-
-      const signature = this.buildRuleSignature(rule, keys);
+      const signature = this.buildRuleSignature(
+        rule,
+        storedRuleReferenceKeys(relations.get(rule.id)),
+      );
 
       if (!signatures.has(signature)) {
         signatures.set(signature, rule.id);
@@ -3976,7 +3967,12 @@ export class PolicyReplicationService extends Service {
     }
 
     for (const rule of plannedRules) {
-      const duplicatedRuleId = targetSignatures.get(rule.signature);
+      const duplicatedRuleId = targetSignatures.get(
+        this.buildRuleSignature(
+          rule.sourceRule,
+          rule.relations.map((relation) => relation.signatureKey),
+        ),
+      );
       if (duplicatedRuleId !== undefined) {
         result.conflicts.push({
           type: 'duplicated_rule',
