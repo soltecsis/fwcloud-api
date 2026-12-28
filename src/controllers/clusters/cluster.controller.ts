@@ -230,7 +230,7 @@ export class ClusterController extends Controller {
             db.getSource().manager,
           ).findByFirewallId(firewall.id);
           const crowdSecBackend = crowdSecInstallation?.localRemediation
-            ? ((await Firewall.getCrowdSecFirewallBouncerBackend(fwcloud, firewall.id)) ??
+            ? ((await Firewall.getCrowdSecFirewallBouncerBackend(cloudId, firewall.id)) ??
               'iptables')
             : undefined;
           nodes.push({
