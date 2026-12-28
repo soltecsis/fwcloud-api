@@ -450,6 +450,61 @@ describe(describeName(CrowdSecClusterController.name + ' Unit Tests'), () => {
     ]);
   });
 
+  for (const reachableOnRetry of [true, false]) {
+    it(`should ${reachableOnRetry ? 'resume installation' : 'remain pending'} when retrying slave connectivity`, async () => {
+      firstNode.fwmaster = 1;
+      const lapiUrl = 'http://192.0.2.11:8080';
+      let masterInstallation: CrowdSecInstallation | null = null;
+      findByFirewallIdStub.withArgs(firstNode.id).callsFake(async () => masterInstallation);
+      const installMaster = sinon.stub(firstCommunication, 'installCrowdSec').resolves({});
+      sinon.stub(firstCommunication, 'configureCrowdSecCentralLapi').resolves({});
+      const saveMaster = sinon
+        .stub(CrowdSecInstallationRepository.prototype, 'saveLapiInstallation')
+        .callsFake(async () => {
+          masterInstallation = lapiInstallation(firstNode.id);
+          return masterInstallation;
+        });
+      const checkConnectivity = sinon.stub(secondCommunication, 'checkCrowdSecLapiConnectivity');
+      checkConnectivity.onFirstCall().resolves({
+        lapi_url: lapiUrl,
+        reachable: false,
+        message: 'CrowdSec Local API connection was refused',
+      });
+      checkConnectivity.onSecondCall().resolves({
+        lapi_url: lapiUrl,
+        reachable: reachableOnRetry,
+        message: reachableOnRetry
+          ? 'CrowdSec Local API is reachable'
+          : 'CrowdSec Local API connection was refused',
+      });
+      const installSlave = sinon.stub(secondCommunication, 'installCrowdSecMachine').resolves({
+        installation_state: 'pending_validation',
+      });
+      const activateSlave = sinon.stub(secondCommunication, 'activateCrowdSecMachine').resolves({});
+
+      const initial = await controller.installLapiMaster(request({ lapiUrl }));
+      expect(initial.toJSON().data).to.include({ completed: false, connectivity_verified: false });
+      expect(installSlave.notCalled).to.be.true;
+
+      const retry = await controller.installLapiMaster(request({ lapiUrl }));
+
+      expect(installMaster.calledOnce).to.be.true;
+      expect(saveMaster.calledOnce).to.be.true;
+      expect(checkConnectivity.calledTwice).to.be.true;
+      expect(retry.toJSON().data).to.include({ completed: reachableOnRetry });
+      if (reachableOnRetry) {
+        expect(installSlave.calledOnce).to.be.true;
+        expect(activateSlave.calledOnce).to.be.true;
+        expect(saveMachineInstallationStub.calledOnce).to.be.true;
+      } else {
+        expect(installSlave.notCalled).to.be.true;
+        expect(activateSlave.notCalled).to.be.true;
+        expect(saveMachineInstallationStub.notCalled).to.be.true;
+        expect(retry.toJSON().data).to.include({ connectivity_verified: false });
+      }
+    });
+  }
+
   it('should reject a topology LAPI URL outside the current Cluster', async () => {
     firstNode.fwmaster = 1;
     const installMaster = sinon.stub(firstCommunication, 'installCrowdSec');

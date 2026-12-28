@@ -2984,6 +2984,12 @@ export class CrowdSecClusterController extends Controller {
     }
     if (
       nodes[0].installation?.mode === CrowdSecInstallationMode.Lapi &&
+      nodes.slice(1).every(({ installation }) => installation === null)
+    ) {
+      return 'topology';
+    }
+    if (
+      nodes[0].installation?.mode === CrowdSecInstallationMode.Lapi &&
       nodes
         .slice(1)
         .every(
