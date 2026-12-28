@@ -20,7 +20,16 @@
     along with FWCloud.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { IsOptional, IsString, Length, Matches } from 'class-validator';
+import {
+  ArrayUnique,
+  IsArray,
+  IsInt,
+  IsOptional,
+  IsString,
+  Length,
+  Matches,
+  Min,
+} from 'class-validator';
 import { CROWDSEC_LAPI_URL } from './machine-install.dto';
 
 export class CrowdSecClusterLapiTopologyInstallDto {
@@ -33,4 +42,16 @@ export class CrowdSecClusterLapiTopologyInstallDto {
   @IsString()
   @Length(1, 8192)
   enrollmentKey?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  retryNodeIds?: number[];
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  retryFailedNodeId?: number;
 }
