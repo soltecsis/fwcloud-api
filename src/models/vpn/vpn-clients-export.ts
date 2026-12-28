@@ -57,6 +57,19 @@ const addressOptions: Record<VPNProtocol, string> = {
   ipsec: 'leftsourceip',
 };
 
+interface VPNClientQueryRow {
+  serverId: number;
+  serverName: string;
+  id: number | null;
+  cn: string | null;
+  address: string | null;
+  twoFactorEnabled: number | null;
+  enabled: number | string;
+  createdAt: Date | null;
+  modifiedAt: Date | null;
+  lastAccess: number | string | null;
+}
+
 /** Export configured addresses, never runtime leases or VPN credentials. */
 export async function exportVPNClients(
   source: DataSource,
@@ -69,40 +82,47 @@ export async function exportVPNClients(
   if (!Object.prototype.hasOwnProperty.call(addressOptions, protocol)) {
     throw new NotFoundException();
   }
-  const servers = await source.query(
-    `SELECT VPN.id, COALESCE(CRT.cn, VPN.install_name) AS name
-     FROM ${protocol} VPN
-     INNER JOIN firewall FW ON FW.id = VPN.firewall
-     INNER JOIN crt CRT ON CRT.id = VPN.crt AND CRT.type = 2
-     WHERE VPN.id = ? AND VPN.${protocol} IS NULL AND FW.id = ? AND FW.fwcloud = ?`,
-    [serverId, firewall, fwcloud],
-  );
-  if (!servers.length) throw new NotFoundException();
+  const rows = await queryVPNClientRows(source, protocol, fwcloud, firewall, serverId);
+  const firstRow = rows[0];
+  if (!firstRow) throw new NotFoundException();
 
+  return {
+    protocol,
+    server: { id: firstRow.serverId, name: firstRow.serverName },
+    clients: collectVPNClients(rows, protocol),
+  };
+}
+
+function queryVPNClientRows(
+  source: DataSource,
+  protocol: VPNProtocol,
+  fwcloud: number,
+  firewall: number,
+  serverId: number,
+): Promise<VPNClientQueryRow[]> {
   const isOpenVPN = protocol === 'openvpn';
   const disableOption = isOpenVPN ? 'disable' : '<<disable>>';
   const historyJoin = isOpenVPN
     ? `LEFT JOIN (
-         SELECT CAST(name AS BINARY) AS clientName,
-                MAX(NULLIF(connected_at_timestamp, 0)) AS lastAccess
-         FROM openvpn_status_history
-         WHERE openvpn_server_id = ?
-         GROUP BY clientName
-       ) HISTORY ON HISTORY.clientName = CAST(CRT.cn AS BINARY)`
+         SELECT HISTORY.openvpn_server_id, HISTORY.name,
+                MAX(HISTORY.connected_at_timestamp) AS lastAccess
+         FROM openvpn_status_history HISTORY
+         WHERE HISTORY.openvpn_server_id = ?
+           AND HISTORY.name IN (
+             SELECT CLIENT_CRT.cn
+             FROM openvpn CLIENT_VPN
+             INNER JOIN crt CLIENT_CRT ON CLIENT_CRT.id = CLIENT_VPN.crt AND CLIENT_CRT.type = 1
+             WHERE CLIENT_VPN.openvpn = ? AND CLIENT_VPN.firewall = ?
+           )
+         GROUP BY HISTORY.openvpn_server_id, HISTORY.name
+       ) LAST_ACCESS ON LAST_ACCESS.openvpn_server_id = VPN.openvpn AND LAST_ACCESS.name = CRT.cn`
     : '';
-  const historyParameters = isOpenVPN ? [serverId] : [];
+  const historyParameters = isOpenVPN ? [serverId, serverId, firewall] : [];
 
-  const rows: {
-    id: number;
-    cn: string;
-    address: string | null;
-    twoFactorEnabled: number | null;
-    enabled: number | string;
-    createdAt: Date;
-    modifiedAt: Date;
-    lastAccess: number | string | null;
-  }[] = await source.query(
-    `SELECT VPN.id, CRT.cn,
+  return source.query(
+    `SELECT VPN_SERVER.id AS serverId,
+            COALESCE(SERVER_CRT.cn, VPN_SERVER.install_name) AS serverName,
+            VPN.id, CRT.cn,
             COALESCE(IP.address, NULLIF(OPT.arg, '')) AS address,
             ${isOpenVPN ? 'VPN.tfa_enabled' : 'NULL'} AS twoFactorEnabled,
             NOT EXISTS (
@@ -110,20 +130,28 @@ export async function exportVPNClients(
               WHERE BLOCK_OPT.${protocol} = VPN.id AND BLOCK_OPT.name = ?
             ) AS enabled,
             VPN.created_at AS createdAt, VPN.updated_at AS modifiedAt,
-            ${isOpenVPN ? 'HISTORY.lastAccess' : 'NULL'} AS lastAccess
-     FROM ${protocol} VPN
-     INNER JOIN crt CRT ON CRT.id = VPN.crt AND CRT.type = 1
+            ${isOpenVPN ? 'NULLIF(LAST_ACCESS.lastAccess, 0)' : 'NULL'} AS lastAccess
+     FROM ${protocol} VPN_SERVER
+     INNER JOIN firewall FW ON FW.id = VPN_SERVER.firewall
+     INNER JOIN crt SERVER_CRT ON SERVER_CRT.id = VPN_SERVER.crt AND SERVER_CRT.type = 2
+     LEFT JOIN (
+       ${protocol} VPN
+       INNER JOIN crt CRT ON CRT.id = VPN.crt AND CRT.type = 1
+     ) ON VPN.${protocol} = VPN_SERVER.id AND VPN.firewall = FW.id
      LEFT JOIN ${protocol}_opt OPT ON OPT.${protocol} = VPN.id AND OPT.name = ?
-     LEFT JOIN ipobj IP ON IP.id = OPT.ipobj AND IP.fwcloud = ?
+     LEFT JOIN ipobj IP ON IP.id = OPT.ipobj AND IP.fwcloud = FW.fwcloud
      ${historyJoin}
-     WHERE VPN.${protocol} = ? AND VPN.firewall = ?
+     WHERE VPN_SERVER.id = ? AND VPN_SERVER.${protocol} IS NULL AND FW.id = ? AND FW.fwcloud = ?
      ORDER BY VPN.id, OPT.id`,
-    [disableOption, addressOptions[protocol], fwcloud, ...historyParameters, serverId, firewall],
+    [disableOption, addressOptions[protocol], ...historyParameters, serverId, firewall, fwcloud],
   );
+}
 
-  // Prefixes only change how the tree displays clients, not their server or certificate.
+function collectVPNClients(rows: VPNClientQueryRow[], protocol: VPNProtocol): VPNClient[] {
   const clients = new Map<number, VPNClient>();
   for (const row of rows) {
+    // The server row is still returned when there are no configured clients.
+    if (row.id === null) continue;
     let client = clients.get(row.id);
     if (!client) {
       client = {
@@ -149,5 +177,5 @@ export async function exportVPNClients(
       if (!client.addresses.includes(address)) client.addresses.push(address);
     }
   }
-  return { protocol, server: servers[0], clients: [...clients.values()] };
+  return [...clients.values()];
 }
