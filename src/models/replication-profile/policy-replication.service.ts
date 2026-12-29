@@ -43,7 +43,7 @@ import {
   profileCatchAllLabel,
   type ProfileCatchAllRule,
 } from './replication-profile-catch-all';
-import { dbQuery, findTreeNodeId, sqlPlaceholders } from './replication-sql.helpers';
+import { addToList, dbQuery, findTreeNodeId, sqlPlaceholders } from './replication-sql.helpers';
 import { DefaultPolicyRuleComments, PolicyRule, SpecialPolicyRules } from '../policy/PolicyRule';
 import {
   getPolicyRuleValidityErrors,
@@ -1233,6 +1233,9 @@ export class PolicyReplicationService extends Service {
     vpnConfigIds: ReadonlyMap<string, ResolvedVpnConfig> | undefined,
     ruleNodeIds: Map<number, number>,
   ): Promise<void> {
+    // Catch-all rules have their own plan and never need regular rule signatures or defaults.
+    if (!provision.rules.length) return;
+
     // In merge mode an equivalent rule already on the target is left alone;
     // replace_defaults appends the profile rules above the catch-all.
     const existingSignatures =
@@ -2084,6 +2087,8 @@ export class PolicyReplicationService extends Service {
        WHERE R.firewall = ? AND R.special = 0`,
       [firewallId],
     );
+    if (!rows.length) return new Set();
+
     const relations = await this.loadRuleRelations(firewallId);
 
     return new Set(
@@ -2297,14 +2302,18 @@ export class PolicyReplicationService extends Service {
       [firewallId, SPECIAL_CATCHALL, ...types],
     );
 
+    const byType = new Map<number, CatchAllRuleRow[]>();
+    for (const row of rows) addToList(byType, row.type, row);
+
     return rules.map((rule, index) => {
-      const existing = rows.filter((row) => row.type === types[index]);
+      const policyTypeId = types[index];
+      const existing = byType.get(policyTypeId) ?? [];
       if (existing.length > 1) {
         result.errors.push(
           `Catch-all rule of ${profileCatchAllLabel(rule)}: the destination has ${existing.length} catch-all rules (IDs ${existing.map((row) => row.id).join(', ')}) and FWCloud keeps one per policy.`,
         );
       }
-      return { rule, policyTypeId: types[index], existing: existing[0] };
+      return { rule, policyTypeId, existing: existing[0] };
     });
   }
 
@@ -2334,39 +2343,8 @@ export class PolicyReplicationService extends Service {
     for (const entry of plan) {
       const { rule, policyTypeId, existing } = entry;
       const label = `Catch-all rule of ${profileCatchAllLabel(rule)}`;
-      const previous: PolicyReplicationCatchAllSettings | null = existing
-        ? {
-            action: getProfileCatchAllAction(existing.action) ?? Number(existing.action),
-            active: !!existing.active,
-            options: Number(existing.options),
-            comment: existing.comment,
-            ...captureProfileRuleMarkScripts(existing),
-          }
-        : null;
-      // A new catch-all rule starts as PolicyRule.checkCatchAllRules() creates one.
-      const base: Omit<PolicyReplicationCatchAllSettings, 'action'> = previous ?? {
-        active: true,
-        options: 0,
-        comment: 'Catch-all rule.',
-      };
-      const next: PolicyReplicationCatchAllSettings = {
-        action: rule.action,
-        active: rule.active ?? base.active,
-        options: rule.options ?? base.options,
-        comment: rule.comment ?? base.comment,
-        ...this.catchAllMarkScripts(rule, base),
-      };
-      const differences = previous
-        ? [
-            ...(['action', 'active', 'options', 'comment'] as const)
-              .filter((field) => previous[field] !== next[field])
-              .map(
-                (field) =>
-                  `${field} ${this.catchAllValue(previous, field)} -> ${this.catchAllValue(next, field)}`,
-              ),
-            ...this.catchAllMarkScriptDifferences(previous, next),
-          ]
-        : [`added with action ${this.catchAllValue(next, 'action')}`];
+      const { previous, next } = this.catchAllSettings(entry);
+      const differences = this.catchAllDifferences(previous, next);
       const changed = differences.length > 0;
       let targetRuleId = existing?.id ?? null;
 
@@ -2401,38 +2379,8 @@ export class PolicyReplicationService extends Service {
           : null;
       if (markId === undefined) break;
       if (!isDryRun && changed) {
-        const values = {
-          action: getProfileCatchAllActionCode(rule.action),
-          active: next.active ? 1 : 0,
-          options: next.options,
-          comment: next.comment,
-          mark: markId,
-          run_before: next.run_before ?? null,
-          run_after: next.run_after ?? null,
-        };
         try {
-          if (existing) {
-            const columns = Object.keys(values).map((column) => `${column} = ?`);
-            const update = await db
-              .getSource()
-              .query(`UPDATE policy_r SET ${columns.join(', ')} WHERE id = ?`, [
-                ...Object.values(values),
-                existing.id,
-              ]);
-            if (!update.affectedRows) throw new Error('The catch-all rule no longer exists.');
-          } else {
-            const [last] = await dbQuery<{ ruleOrder: number | null }>(
-              'SELECT MAX(rule_order) AS ruleOrder FROM policy_r WHERE firewall = ? AND type = ?',
-              [firewallId, policyTypeId],
-            );
-            targetRuleId = await PolicyRule.insertPolicy_r({
-              firewall: firewallId,
-              type: policyTypeId,
-              rule_order: Number(last?.ruleOrder ?? 0) + 1,
-              special: SPECIAL_CATCHALL,
-              ...values,
-            });
-          }
+          targetRuleId = await this.saveCatchAllRule(firewallId, entry, next, markId);
         } catch {
           result.errors.push(ruleWriteError(label, rule));
           break;
@@ -2454,6 +2402,35 @@ export class PolicyReplicationService extends Service {
     }
   }
 
+  /** Compare against the same proposed settings in both modes, even when merge keeps the original. */
+  private catchAllSettings({ rule, existing }: ProvisionCatchAllPlan) {
+    const inherited = existing ? captureProfileRuleMarkScripts(existing) : {};
+    const previous: PolicyReplicationCatchAllSettings | null = existing
+      ? {
+          action: getProfileCatchAllAction(existing.action) ?? Number(existing.action),
+          active: !!existing.active,
+          options: Number(existing.options),
+          comment: existing.comment,
+          ...inherited,
+        }
+      : null;
+    // A new catch-all rule starts as PolicyRule.checkCatchAllRules() creates one.
+    const base = previous ?? { active: true, options: 0, comment: 'Catch-all rule.' };
+    // Omitted fields keep their values. Null marks and empty or null scripts clear them.
+    const markScripts = {
+      ...inherited,
+      ...pickProfileFields(rule, PROFILE_RULE_MARK_SCRIPT_FIELDS),
+    };
+    const next: PolicyReplicationCatchAllSettings = {
+      action: rule.action,
+      active: rule.active ?? base.active,
+      options: rule.options ?? base.options,
+      comment: rule.comment ?? base.comment,
+      ...Object.fromEntries(Object.entries(markScripts).filter(([, value]) => value)),
+    };
+    return { previous, next };
+  }
+
   private catchAllValue(
     settings: PolicyReplicationCatchAllSettings,
     field: 'action' | 'active' | 'options' | 'comment',
@@ -2463,41 +2440,74 @@ export class PolicyReplicationService extends Service {
     return typeof value === 'number' ? `code ${value}` : String(value).toUpperCase();
   }
 
-  /**
-   * The mark and scripts a catch-all rule ends with: each field the template has, even null,
-   * replaces the destination's, and none is kept empty.
-   */
-  private catchAllMarkScripts(
-    rule: ProfileCatchAllRule,
-    base: ProfileRuleMarkScripts,
-  ): ProfileRuleMarkScripts {
-    const settings = {
-      ...pickProfileFields(base, PROFILE_RULE_MARK_SCRIPT_FIELDS),
-      ...pickProfileFields(rule, PROFILE_RULE_MARK_SCRIPT_FIELDS),
-    };
-    return Object.fromEntries(Object.entries(settings).filter(([, value]) => value));
-  }
-
-  /**
-   * How the mark and scripts of a catch-all rule change: the mark by its code, a script by whether
-   * it is added, removed or changed, never by its text, which can be 64 KiB long.
-   */
-  private catchAllMarkScriptDifferences(
-    previous: ProfileRuleMarkScripts,
-    next: ProfileRuleMarkScripts,
+  /** Describe differences in display order, comparing marks by code and never printing scripts. */
+  private catchAllDifferences(
+    previous: PolicyReplicationCatchAllSettings | null,
+    next: PolicyReplicationCatchAllSettings,
   ): string[] {
+    if (!previous) return [`added with action ${this.catchAllValue(next, 'action')}`];
+
     const differences: string[] = [];
-    const [before, after] = [previous.mark?.code, next.mark?.code];
+    for (const field of ['action', 'active', 'options', 'comment'] as const) {
+      if (previous[field] !== next[field]) {
+        differences.push(
+          `${field} ${this.catchAllValue(previous, field)} -> ${this.catchAllValue(next, field)}`,
+        );
+      }
+    }
+    const before = previous.mark?.code;
+    const after = next.mark?.code;
     if (before !== after) {
       differences.push(`mark ${before ?? 'none'} -> ${after ?? 'none'}`);
     }
     for (const field of PROFILE_RULE_SCRIPT_FIELDS) {
-      if ((previous[field] || null) !== (next[field] || null)) {
+      if (previous[field] !== next[field]) {
         const change = !previous[field] ? 'added' : !next[field] ? 'removed' : 'changed';
         differences.push(`${field} ${change}`);
       }
     }
     return differences;
+  }
+
+  /** Update in place or append a new final rule after all regular rules have been provisioned. */
+  private async saveCatchAllRule(
+    firewallId: number,
+    { rule, policyTypeId, existing }: ProvisionCatchAllPlan,
+    next: PolicyReplicationCatchAllSettings,
+    markId: number | null,
+  ): Promise<number> {
+    const values = {
+      action: getProfileCatchAllActionCode(rule.action),
+      active: next.active ? 1 : 0,
+      options: next.options,
+      comment: next.comment,
+      mark: markId,
+      run_before: next.run_before ?? null,
+      run_after: next.run_after ?? null,
+    };
+    if (existing) {
+      const columns = Object.keys(values).map((column) => `${column} = ?`);
+      const update = await db
+        .getSource()
+        .query(`UPDATE policy_r SET ${columns.join(', ')} WHERE id = ?`, [
+          ...Object.values(values),
+          existing.id,
+        ]);
+      if (!update.affectedRows) throw new Error('The catch-all rule no longer exists.');
+      return existing.id;
+    }
+
+    const [last] = await dbQuery<{ ruleOrder: number | null }>(
+      'SELECT MAX(rule_order) AS ruleOrder FROM policy_r WHERE firewall = ? AND type = ?',
+      [firewallId, policyTypeId],
+    );
+    return PolicyRule.insertPolicy_r({
+      firewall: firewallId,
+      type: policyTypeId,
+      rule_order: Number(last?.ruleOrder ?? 0) + 1,
+      special: SPECIAL_CATCHALL,
+      ...values,
+    });
   }
 
   /**

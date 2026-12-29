@@ -572,6 +572,32 @@ describe(describeName('Replication profile rule marks and scripts provisioning U
       ]);
     });
 
+    it('should match a catch-all-only template by mark code and keep the destination settings', async () => {
+      const mark = { code: fwc.mark.code, name: 'Template mark' };
+      const template = {
+        provision: {
+          catchAllRules: [{ chain: 'output', ipVersion: 4, action: 'accept', mark, run_after: '' }],
+        },
+      };
+      const before = await catchAll(OUTPUT4);
+      const preview = await apply('dry_run', template, 'merge');
+      const result = await apply('merge', template);
+
+      expect(preview.effectiveCatchAllRules).to.deep.eq(result.effectiveCatchAllRules);
+      for (const response of [preview, result]) {
+        expect(response.errors).to.be.empty;
+        expect(response.conflicts).to.be.empty;
+        expect(response.createdRules).to.be.empty;
+      }
+      const [output] = result.effectiveCatchAllRules;
+      expect(output.differs).to.be.false;
+      expect(output.requested.mark).to.deep.eq(mark);
+      expect(output.effective.mark.name).to.eq(fwc.mark.name);
+      expect(output.effective.run_before).to.eq(BEFORE);
+      expect(output.effective).not.to.have.property('run_after');
+      expect(await catchAll(OUTPUT4)).to.deep.eq(before);
+    });
+
     it('should report the different mark and scripts in merge mode and change nothing', async () => {
       const before = await Promise.all([INPUT4, OUTPUT4, FORWARD4].map(catchAll));
 
