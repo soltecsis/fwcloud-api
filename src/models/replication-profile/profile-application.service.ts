@@ -46,7 +46,7 @@ import {
   resolveParameterValues,
   ReplicationProfileParameterValues,
 } from './replication-profile-parameters';
-import { ReplicationProfile } from './replication-profile.model';
+import type { ReplicationProfile } from './replication-profile.model';
 import { ReplicationProfileService } from './replication-profile.service';
 import {
   getReplicationProfileModelHash,
@@ -120,8 +120,6 @@ export interface ProfileApplicationRequest {
   templateId?: number;
   profileCode: string;
   profileVersion: number | ReplicationProfileVersionSlot;
-  /** Expected catalog scope; when set, the profile scope must match it. */
-  expectedScope?: string;
   replication: PolicyReplicationRequest;
   /** Values for the profile's declared parameters, keyed by parameter name. */
   parameters?: ReplicationProfileParameterValues;
@@ -190,7 +188,7 @@ export interface ProfileVpnProvisionResult {
  * validation and audit trail required to expose it to users:
  *
  * - the authenticated user must be allowed to use the FWCloud,
- * - the profile must exist, be active and not deprecated,
+ * - the profile must exist among the built-in ones and those of the user,
  * - the profile must be compatible with the requested target kind,
  * - the target firewall/cluster and the source firewall must belong to the
  *   FWCloud of the request,
@@ -428,9 +426,6 @@ export class ProfileApplicationService extends Service {
           {
             parameters,
             parameterValues: request.parameters,
-            templateId: usable.templateId,
-            profileCode: profile.code,
-            profileVersion: profile.version,
             previewFirewallOptions: settingsPlan?.settings.options,
             interfaceNameMapping: request.interfaceNameMapping,
             nodeRoleMapping: replication.nodeRoleMapping,
@@ -759,9 +754,9 @@ export class ProfileApplicationService extends Service {
 
   /**
    * Loads the requested profile, among the built-in ones and the custom ones
-   * of the user applying it, rejecting unusable ones (missing, disabled,
-   * deprecated, wrong scope or incompatible with the target kind) before any
-   * change is written.
+   * of the user applying it, rejecting unusable ones (missing, with a broken
+   * template or incompatible with the target kind) before any change is
+   * written.
    */
   protected async loadUsableProfile(
     request: ProfileApplicationRequest,
@@ -780,24 +775,6 @@ export class ProfileApplicationService extends Service {
       );
     }
     const { profile, template, templateId } = selected;
-
-    if (!profile.isActive) {
-      throw new ProfileApplicationScopeException(
-        `Replication profile "${profile.name}" is disabled and cannot be applied`,
-      );
-    }
-
-    if (profile.isDeprecated) {
-      throw new ProfileApplicationScopeException(
-        `Replication profile "${profile.name}" is deprecated and cannot be applied`,
-      );
-    }
-
-    if (request.expectedScope !== undefined && profile.scope !== request.expectedScope) {
-      throw new ProfileApplicationScopeException(
-        `Replication profile "${profile.name}" belongs to scope "${profile.scope}", not to the expected scope "${request.expectedScope}"`,
-      );
-    }
 
     // Loaded once here: the compatibility check and the application share the same model.
     if (template.error) throw template.error;
@@ -928,7 +905,6 @@ export class ProfileApplicationService extends Service {
         profileCode: request.profileCode,
         profileVersion: request.profileVersion,
         profileName: profile?.name ?? null,
-        profileScope: profile?.scope ?? null,
         targetKind: request.replication.target.kind,
         targetId: request.replication.target.id,
         targetName: target?.name ?? null,

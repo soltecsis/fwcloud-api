@@ -8,7 +8,7 @@ FWCloud's source code is published under the free software license <a href="http
 
 ## Selecting a replication profile
 
-`GET /fwclouds/:fwcloud/profiles` returns a numeric `templateId` and an `origin` of `built-in` or `custom` for each entry. The catalog accepts both `origin=built-in` and the older `origin=builtin` spelling. The same code can appear in both origins. Use `templateId` to track the selection across catalog refreshes, edits and rollbacks. Both `latest` and `previous` share this ID. The existing `id` identifies an individual version row.
+`GET /fwclouds/:fwcloud/profiles` returns a numeric `templateId` and an `origin` of `built-in` or `custom` for each entry. The catalog accepts both `origin=built-in` and the older `origin=builtin` spelling. The same code can appear in both origins. Use `templateId` to track the selection across catalog refreshes, edits and rollbacks. Both `latest` and `previous` share this ID, and `id` repeats it.
 
 Pass the catalog entry's `code` in the path and its `templateId` in the query on every request for that template, including clone, version creation, rollback, deletion, export, preview, VPN provisioning and application. For example, a client selecting template 42 would use these requests.
 
@@ -18,11 +18,44 @@ POST /fwclouds/7/profiles/default/latest/apply?templateId=42
 GET /fwclouds/7/profiles/default/export?templateId=42
 ```
 
-The API derives ownership from the authenticated session. An unknown or inaccessible ID, a code that does not match that ID, or a nonexistent slot returns HTTP `404`. Built-in modifications return `403`. Requests omitting `templateId` still work if the code and requested slot match exactly one built-in or caller-owned template. Multiple matches return `409` even if one template is inactive or deprecated. A malformed or repeated `templateId` returns `400`.
+The API derives ownership from the authenticated session. An unknown or inaccessible ID, a code that does not match that ID, or a nonexistent slot returns HTTP `404`. Built-in modifications return `403`. Requests omitting `templateId` still work if the code and requested slot match exactly one built-in or caller-owned template. Multiple matches return `409`. A malformed or repeated `templateId` returns `400`.
 
-Run `npm run fwcloud -- migration:run` with the API stopped. The single migration `1797851427969-replication_profiles.ts` installs or upgrades profiles, version slots and application bindings. Earlier bindings lack ownership and origin information and remain separate. On the first application after upgrade, reselect any interface mappings that relied on those bindings.
+Templates are never inactive or deprecated. The catalog rejects the former `includeDeprecated` filter with `400`, and responses no longer carry `scope`, `isActive`, `isDeprecated`, `fwcloudId`, `createdBy` or `updatedBy`, nor their snake-case forms. Request bodies that still send `scope` are rejected with `422`, except imported documents.
 
-On a fresh installation, rolling back this migration removes both tables and keeps the JSON files. On installations with the former migrations recorded, rollback preserves the existing tables. Restoring the old binding schema fails if bindings would collide under the old key or a stored code exceeds the old 128-character limit.
+## Where replication profile templates are stored
+
+Templates are JSON files; no database table lists them. Each file holds one template, with its `latest` version and, once it has been edited, its `previous` one:
+
+```json
+{
+  "format": "fwcloud-replication-profile-template",
+  "formatVersion": 1,
+  "templateId": 1000,
+  "code": "office-template",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "versions": {
+    "latest": {
+      "revision": 2,
+      "name": "Office Template",
+      "description": null,
+      "category": "Custom",
+      "targetKind": "firewall",
+      "updatedAt": "2026-01-02T00:00:00.000Z",
+      "model": { "compatibility": { "target_kinds": ["firewall"] } }
+    }
+  }
+}
+```
+
+- Built-in templates ship in `config/templates` (config key `replication_profiles.builtin_dir`, `REPLICATION_PROFILES_BUILTIN_DIR`) and have ids below 1000.
+- Custom templates belong to the user who creates them and are stored as `<user id>/<code>.json` in `replication_profiles.data_dir` (`REPLICATION_PROFILES_DATA_DIR`, default `DATA/templates`). Their owner creates, sees, edits, deletes, applies and captures them from every FWCloud they can access; nobody else sees them. Removing the user removes their directory. Backups include it.
+- A template file holds no database reference, so the same file serves every FWCloud. An object reference keeps the name and a snapshot of its object, never its id, and `sourceRef` names the captured firewall or cluster without its id. The CAs, certificates and VPN connections of a capture, and the references it creates, are numbered within the template. Clients may still send the `sourceObjectId` of an object of their FWCloud when they save a template: the API takes that object's name and snapshot and drops the id. A file written with database ids is read without them.
+- Applying a template uses, for each reference, the object of the destination FWCloud with the same name and an equivalent configuration. One with the same name and another configuration is a conflict to resolve. A missing object is reported by the preview and created from its snapshot only once the application is confirmed. As a template keeps no id, an object renamed or changed since it was saved no longer matches, and the editor shows it as missing.
+- Codes are unique per owner, whatever their case. A code with a dot, longer than 230 characters or starting with `legacy-` is stored as `legacy-<SHA-256 of the code>.json`. Other files in these directories are ignored, and so are links: a template is a regular file in the directory of its owner. A file that is not a valid template is left out of the catalog and logged.
+- Custom ids start at 1000. A new template takes an id above the id of every custom template file, even one left out of the catalog. An id is only reused after its template is deleted. The id of a file that cannot be read or parsed is unknown; such a file is logged.
+- Every change is written to a temporary file and moved into place under a lock per owner, so a failed write leaves the former file intact. On a file system without hard links, a new file is renamed into place instead, which the owner's lock keeps from replacing one.
+
+Templates need no migration: no table stores them or records their applications. Each interface of a template goes to the destination interface chosen for its role or, failing that, to the one with its name, whatever its case; without one, it is created.
 
 ## Recovering a failed replication profile application
 
@@ -42,7 +75,6 @@ The version 1 document format is:
     "code": "office-template",
     "name": "Office Template",
     "description": "Office firewall configuration",
-    "scope": "generic",
     "category": "Custom",
     "targetKind": "firewall"
   },
@@ -60,11 +92,11 @@ The version 1 document format is:
 }
 ```
 
-`profile.code`, `profile.name`, `profile.targetKind` and `versions.latest.model` are required. `targetKind` supports `firewall` and `cluster`. Omitted scope defaults to `generic`; description and category default to `null`. `versions.previous` may be absent or `null`, or contain another complete `model`. Export includes `previous.metadata` with the same portable fields as `profile` to preserve that revision's deployment settings; when omitted on import, the previous version inherits `profile`. Its code must match the profile code. Only `latest` and `previous` are supported. Models retain their full configuration and extension fields and pass the existing profile validator. Unknown document, version and metadata fields are rejected.
+`profile.code`, `profile.name`, `profile.targetKind` and `versions.latest.model` are required. `targetKind` supports `firewall` and `cluster`. Description and category default to `null`. A `scope`, which documents exported before scopes were removed carry, is accepted and ignored. `versions.previous` may be absent or `null`, or contain another complete `model`. Export includes `previous.metadata` with the same portable fields as `profile` to preserve that revision's deployment settings; when omitted on import, the previous version inherits `profile`. Its code must match the profile code. Only `latest` and `previous` are supported. Models retain their full configuration and extension fields and pass the existing profile validator. Unknown document, version and metadata fields are rejected.
 
 Export includes stored external object snapshots and stable `referenceId` relationships. Source database IDs and response-only object resolution data are removed. Import validates snapshots through the existing object validators without querying or creating destination objects. Missing objects are resolved or recreated through the normal confirmed apply operation. Credentials and secret fields are rejected by the profile validator.
 
-Imported templates are always custom templates owned by the authenticated user, including copies of built-in templates. They are available from every FWCloud their owner can access and are private to that owner. Paths are generated under `config/templates/custom/users/<user>/` by default, using the existing configurable custom template directory. Both versions are persisted in one transaction with filesystem compensation on failure. Existing records and files are never overwritten by import.
+Imported templates are always custom templates owned by the authenticated user, including copies of built-in templates. They are available from every FWCloud their owner can access and are private to that owner. Both versions go to one new file of the owner, `DATA/templates/<user>/<code>.json` by default, written in a single step: a failure leaves no file behind. Import never overwrites an existing file, even one that is not a valid template.
 
 Names must be nonempty, at most 255 characters, and cannot contain dots, path separators, control characters or unsafe filesystem characters. A duplicate code or name in the owner's namespace returns HTTP `409` with portable conflicting metadata in `errors.conflicts`; edit `profile.code` or `profile.name` before retrying. Unsupported formats, unsupported versions and invalid definitions return `422`; malformed JSON returns `400`. Imports exceeding `REPLICATION_PROFILES_IMPORT_MAX_SIZE` (default `2097152` uncompressed bytes, config key `replication_profiles.import_max_size`) return `413`. The size limit applies while reading the request body, including compressed requests.
 

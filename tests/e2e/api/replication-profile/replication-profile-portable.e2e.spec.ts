@@ -11,14 +11,11 @@ import { Interface } from '../../../../src/models/interface/Interface';
 import { PolicyRule } from '../../../../src/models/policy/PolicyRule';
 import { IPObj } from '../../../../src/models/ipobj/IPObj';
 import { IPObjGroup } from '../../../../src/models/ipobj/IPObjGroup';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
 import { ReplicationProfileService } from '../../../../src/models/replication-profile/replication-profile.service';
 import {
-  buildReplicationProfileTemplatePath,
+  findReplicationProfileTemplate,
   getUserReplicationProfileTemplatesDirectory,
-  loadReplicationProfileModel,
-  removeReplicationProfileModel,
-  resolveReplicationProfileTemplatePath,
+  withoutDatabaseReferences,
 } from '../../../../src/models/replication-profile/replication-profile-template';
 import {
   REPLICATION_PROFILE_FORMAT,
@@ -27,7 +24,15 @@ import {
 import { User } from '../../../../src/models/user/User';
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
 import { attachSession, createUser, generateSession } from '../../../utils/utils';
-import { makeReplicationProfileFixture } from '../../../utils/replication-profile-fixtures';
+import {
+  holdReplicationProfileIdLock,
+  loadStoredReplicationProfileModel,
+  makeReplicationProfileFixture,
+  replicationProfileTemplateFile,
+  storedReplicationProfile,
+  storedReplicationProfileVersion,
+  writeRawReplicationProfileTemplate,
+} from '../../../utils/replication-profile-fixtures';
 
 describe(describeName('Replication profile import/export E2E Tests'), () => {
   let app: Application;
@@ -38,7 +43,6 @@ describe(describeName('Replication profile import/export E2E Tests'), () => {
   let fwCloud: FwCloud;
   let code: string;
   const sandbox = sinon.createSandbox();
-  const repository = () => db.getSource().getRepository(ReplicationProfile);
   const base = () => `/fwclouds/${fwCloud.id}/assistant/profiles`;
   const model = (kind = 'firewall', marker = 'latest') => ({
     compatibility: { target_kinds: [kind] },
@@ -55,13 +59,13 @@ describe(describeName('Replication profile import/export E2E Tests'), () => {
       code,
       name: 'Imported template',
       targetKind: 'firewall',
-      scope: 'generic',
       description: 'Portable',
       category: 'Custom',
     },
     versions: { latest: { model: model() }, previous: { model: model('firewall', 'previous') } },
   });
-  const imported = () => repository().find({ where: { code, userId: importer.id } });
+  /** The template the importer holds with this code, or null. */
+  const imported = () => findReplicationProfileTemplate(importer.id, code);
   const importerFiles = () => {
     const directory = getUserReplicationProfileTemplatesDirectory(importer.id);
     return fs.existsSync(directory)
@@ -84,42 +88,37 @@ describe(describeName('Replication profile import/export E2E Tests'), () => {
     fwCloud = await db.getSource().getRepository(FwCloud).save({ name: code, locked: false });
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     sandbox.restore();
-    const profiles = await repository().find({ where: [{ code }, { userId: importer.id }] });
-    for (const profile of profiles) {
-      removeReplicationProfileModel(profile);
-      await repository().delete(profile.id);
+    for (const user of [owner, importer]) {
+      fs.rmSync(getUserReplicationProfileTemplatesDirectory(user.id), {
+        recursive: true,
+        force: true,
+      });
     }
   });
 
   for (const kind of ['firewall', 'cluster'] as const) {
     for (const withPrevious of [false, true]) {
       it(`round-trips complete ${kind} models with ${withPrevious ? 'latest and previous' : 'latest only'}`, async () => {
-        const latest = await repository().save(
-          makeReplicationProfileFixture({
-            code,
-            userId: owner.id,
-            name: 'Portable template',
-            targetKind: kind,
-            version: withPrevious ? 2 : 1,
-            model: model(kind),
-          }),
-        );
-        if (withPrevious)
-          await repository().save(
-            makeReplicationProfileFixture({
-              code,
-              userId: owner.id,
-              name: 'Previous template name',
-              description: 'Previous description',
-              category: 'Previous category',
-              targetKind: kind,
-              version: 1,
-              versionSlot: 'previous',
-              model: model(kind, 'previous'),
-            }),
-          );
+        const latest = await makeReplicationProfileFixture({
+          code,
+          userId: owner.id,
+          name: 'Portable template',
+          targetKind: kind,
+          version: withPrevious ? 2 : 1,
+          model: model(kind),
+          previous: withPrevious
+            ? {
+                name: 'Previous template name',
+                description: 'Previous description',
+                category: 'Previous category',
+                targetKind: kind,
+                version: 1,
+                model: model(kind, 'previous'),
+              }
+            : undefined,
+        });
         const response = await request(app.express)
           .get(`${base()}/${code}/export`)
           .set('Cookie', [ownerCookie])
@@ -132,12 +131,16 @@ describe(describeName('Replication profile import/export E2E Tests'), () => {
         const exported = response.body;
         expect(exported.profile).not.to.have.any.keys(
           'id',
+          'templateId',
           'path',
           'userId',
           'fwCloudId',
           'isBuiltin',
+          'scope',
         );
-        expect(exported.versions.latest.model).to.deep.eq(loadReplicationProfileModel(latest));
+        expect(exported.versions.latest.model).to.deep.eq(
+          loadStoredReplicationProfileModel(latest),
+        );
         expect(Boolean(exported.versions.previous)).to.eq(withPrevious);
         const resources = () =>
           Promise.all(
@@ -156,14 +159,14 @@ describe(describeName('Replication profile import/export E2E Tests'), () => {
           hasPrevious: withPrevious,
         });
         expect(await resources()).to.deep.eq(counts);
-        const profiles = await imported();
-        expect(profiles).to.have.length(withPrevious ? 2 : 1);
-        for (const profile of profiles) {
-          expect(profile.path).to.eq(
-            `custom/users/${importer.id}/${code}.${profile.versionSlot}.json`,
-          );
-          expect(loadReplicationProfileModel(profile)).to.deep.eq(
-            exported.versions[profile.versionSlot].model,
+        const stored = imported();
+        expect(stored.path).to.eq(`${importer.id}/${code}.json`);
+        expect(stored.document.templateId).to.eq(result.body.data.templateId);
+        const slots = withPrevious ? (['latest', 'previous'] as const) : (['latest'] as const);
+        expect(stored.document.versions).to.have.all.keys(...slots);
+        for (const slot of slots) {
+          expect(loadStoredReplicationProfileModel({ userId: importer.id, code }, slot)).to.deep.eq(
+            exported.versions[slot].model,
           );
         }
         const again = await request(app.express)
@@ -180,12 +183,11 @@ describe(describeName('Replication profile import/export E2E Tests'), () => {
       .get(`${base()}/default/export`)
       .set('Cookie', [ownerCookie])
       .expect(200);
-    const builtin = await repository().findOneOrFail({
-      where: { code: 'default', isBuiltin: true },
-    });
+    const builtin = storedReplicationProfile({ userId: null, code: 'default' });
     const result = await importDocument(response.body).expect(201);
     expect(result.body.data).to.include({ code: 'default', isBuiltin: false, userId: importer.id });
-    expect(await repository().findOneByOrFail({ id: builtin.id })).to.deep.eq(builtin);
+    expect(result.body.data.templateId).to.be.at.least(1000);
+    expect(storedReplicationProfile({ userId: null, code: 'default' })).to.deep.eq(builtin);
   });
 
   it('keeps templates accessible across authorized FWClouds and private from other users', async () => {
@@ -240,7 +242,7 @@ describe(describeName('Replication profile import/export E2E Tests'), () => {
       },
     ])
       await importDocument(value).expect(422);
-    expect(await imported()).to.have.length(0);
+    expect(imported()).to.be.null;
     expect(importerFiles()).to.deep.eq([]);
   });
 
@@ -251,7 +253,7 @@ describe(describeName('Replication profile import/export E2E Tests'), () => {
     try {
       app.config.set('replication_profiles.import_max_size', 1024);
       await importDocument(input).expect(413);
-      expect(await imported()).to.have.length(0);
+      expect(imported()).to.be.null;
       app.config.set('replication_profiles.import_max_size', 3 * 1024 * 1024);
       await importDocument(input).expect(201);
     } finally {
@@ -259,12 +261,10 @@ describe(describeName('Replication profile import/export E2E Tests'), () => {
     }
   });
 
-  it('returns conflict metadata for duplicate codes or names, including inactive templates', async () => {
+  it('returns conflict metadata for duplicate codes or names without changing the stored template', async () => {
     await importDocument().expect(201);
-    const before = await imported();
-    const bytes = before.map((profile) =>
-      fs.readFileSync(resolveReplicationProfileTemplatePath(profile), 'utf8'),
-    );
+    const file = replicationProfileTemplateFile({ userId: importer.id, code });
+    const bytes = fs.readFileSync(file, 'utf8');
     for (const profile of [document().profile, { ...document().profile, code: `${code}-new` }]) {
       const response = await importDocument({
         ...document(),
@@ -273,13 +273,24 @@ describe(describeName('Replication profile import/export E2E Tests'), () => {
       }).expect(409);
       expect(response.body.errors.conflicts[0]).to.include({ code, name: 'Imported template' });
     }
-    await repository().update({ code, userId: importer.id }, { isActive: false });
-    await importDocument().expect(409);
-    expect(
-      before.map((profile) =>
-        fs.readFileSync(resolveReplicationProfileTemplatePath(profile), 'utf8'),
-      ),
-    ).to.deep.eq(bytes);
+    expect(fs.readFileSync(file, 'utf8')).to.eq(bytes);
+    expect(importerFiles()).to.deep.eq([`${code}.json`]);
+  });
+
+  it('imports a document exported before scopes were dropped, without keeping its scope', async () => {
+    const legacy = { ...document(), profile: { ...document().profile, scope: 'generic' } };
+
+    const result = await importDocument(legacy).expect(201);
+
+    expect(result.body.data).not.to.have.property('scope');
+    const { versions } = imported().document;
+    expect(versions.latest).not.to.have.property('scope');
+    expect(versions.latest.model).to.deep.eq(document().versions.latest.model);
+    const exported = await request(app.express)
+      .get(`${base()}/${code}/export`)
+      .set('Cookie', [importerCookie])
+      .expect(200);
+    expect(exported.body.profile).not.to.have.property('scope');
   });
 
   it('preserves reference snapshots, ignores foreign ids and recreates missing objects only during apply', async () => {
@@ -324,8 +335,9 @@ describe(describeName('Replication profile import/export E2E Tests'), () => {
     const count = await db.getSource().getRepository(IPObj).count();
     const response = await importDocument(input).expect(201);
     expect(await db.getSource().getRepository(IPObj).count()).to.eq(count);
-    const saved = await repository().findOneByOrFail({ id: response.body.data.id });
-    const references = loadReplicationProfileModel(saved).objectReferences as any[];
+    const saved = storedReplicationProfileVersion({ userId: importer.id, code });
+    expect(saved.id).to.eq(response.body.data.id);
+    const references = loadStoredReplicationProfileModel(saved).objectReferences as any[];
     expect(references[0]).not.to.have.property('sourceObjectId');
     expect(references[0].snapshot).to.deep.eq(
       (input.versions.latest.model.objectReferences as any[])[0].snapshot,
@@ -358,7 +370,7 @@ describe(describeName('Replication profile import/export E2E Tests'), () => {
       },
     ];
     await importDocument(input).expect(422);
-    expect(await imported()).to.have.length(0);
+    expect(imported()).to.be.null;
     expect(importerFiles()).to.deep.eq([]);
   });
 
@@ -416,32 +428,33 @@ describe(describeName('Replication profile import/export E2E Tests'), () => {
       snapshot,
       locations: [],
     }));
-    const source = await repository().save(
-      makeReplicationProfileFixture({ code, userId: owner.id, model: original }),
-    );
+    const source = await makeReplicationProfileFixture({ code, userId: owner.id, model: original });
     const exported = await request(app.express)
       .get(`${base()}/${code}/export`)
       .set('Cookie', [ownerCookie])
       .expect(200);
     const result = await importDocument(exported.body).expect(201);
-    const saved = await repository().findOneByOrFail({ id: result.body.data.id });
-    expect(loadReplicationProfileModel(saved)).to.deep.eq(exported.body.versions.latest.model);
-    const references = loadReplicationProfileModel(saved).objectReferences as any[];
+    const saved = storedReplicationProfileVersion({ userId: importer.id, code });
+    expect(saved.id).to.eq(result.body.data.id);
+    expect(loadStoredReplicationProfileModel(saved)).to.deep.eq(
+      exported.body.versions.latest.model,
+    );
+    const references = loadStoredReplicationProfileModel(saved).objectReferences as any[];
     expect(references[4].snapshot.members[0]).to.deep.eq(references[0].snapshot);
     expect(references[5].snapshot.members[0]).to.deep.eq(references[3].snapshot);
     expect(JSON.stringify(references)).not.to.include('sourceObjectId');
-    expect(loadReplicationProfileModel(source)).to.deep.eq(original);
+    // The fixture is saved as any template: without the database ids of its objects.
+    expect(loadStoredReplicationProfileModel(source)).to.deep.eq(
+      withoutDatabaseReferences(original),
+    );
   });
 
-  it('refuses to export stored credentials even if a legacy file bypassed normal persistence', async () => {
-    const profile = await repository().save(
-      makeReplicationProfileFixture({ code, userId: owner.id }),
-    );
-    for (const content of [
-      JSON.stringify({ options: { password: 'private' } }),
-      'private malformed JSON',
-    ]) {
-      fs.writeFileSync(resolveReplicationProfileTemplatePath(profile), content);
+  it('refuses to export stored credentials even if a file bypassed normal persistence', async () => {
+    const profile = await makeReplicationProfileFixture({ code, userId: owner.id });
+    const withCredentials = storedReplicationProfile(profile).document;
+    withCredentials.versions.latest.model = { options: { password: 'private' } };
+    for (const content of [JSON.stringify(withCredentials), 'private malformed JSON']) {
+      writeRawReplicationProfileTemplate(profile, content);
       const response = await request(app.express)
         .get(`${base()}/${code}/export`)
         .set('Cookie', [ownerCookie])
@@ -452,67 +465,40 @@ describe(describeName('Replication profile import/export E2E Tests'), () => {
     }
   });
 
-  for (const failure of ['commit', 'second record', 'second file']) {
-    it(`compensates both versions after a ${failure} failure`, async () => {
-      const source = await repository().save(
-        makeReplicationProfileFixture({ code, userId: owner.id, model: model() }),
-      );
-      const original = fs.readFileSync(resolveReplicationProfileTemplatePath(source), 'utf8');
+  for (const failure of ['file', 'template id'] as const) {
+    it(`leaves no file behind when the ${failure} cannot be written, and imports on the next try`, async () => {
       const service = await app.getService<ReplicationProfileService>(
         ReplicationProfileService.name,
       );
-      if (failure === 'second file') {
+      if (failure === 'file') {
         const link = fs.linkSync;
         sandbox.stub(fs, 'linkSync').callsFake((source, target) => {
-          if (String(target).endsWith('.previous.json'))
+          if (String(target).endsWith(`${code}.json`))
             throw Object.assign(new Error('injected failure'), { code: 'EIO' });
           link(source, target);
         });
       } else {
-        const createRunner = db.getSource().createQueryRunner.bind(db.getSource());
-        sandbox.stub(db.getSource(), 'createQueryRunner').callsFake(() => {
-          const runner = createRunner();
-          if (failure === 'commit')
-            sandbox.stub(runner, 'commitTransaction').rejects(new Error('injected failure'));
-          else {
-            const repo = runner.manager.getRepository(ReplicationProfile);
-            const save = repo.save.bind(repo);
-            sandbox.stub(repo, 'save').callsFake(async (profile: any) => {
-              if (profile.versionSlot === 'previous') throw new Error('injected failure');
-              return save(profile);
-            });
-          }
-          return runner;
-        });
+        holdReplicationProfileIdLock(sandbox);
       }
       await expect(
         service.importProfile(document(), { userId: importer.id, fwCloudId: fwCloud.id }),
       ).to.be.rejected;
       sandbox.restore();
-      expect(await imported()).to.have.length(0);
       expect(importerFiles()).to.deep.eq([]);
-      expect(fs.readFileSync(resolveReplicationProfileTemplatePath(source), 'utf8')).to.eq(
-        original,
-      );
+
+      await service.importProfile(document(), { userId: importer.id, fwCloudId: fwCloud.id });
+      expect(importerFiles()).to.deep.eq([`${code}.json`]);
     });
   }
 
-  it('never overwrites an existing file even if it has no database record', async () => {
-    const profile = {
-      code,
-      version: 1,
-      targetKind: 'firewall',
-      path: buildReplicationProfileTemplatePath({ code, userId: importer.id }),
-    };
-    const file = resolveReplicationProfileTemplatePath(profile);
+  it('never overwrites an existing file, even one that is not a readable template', async () => {
+    const file = replicationProfileTemplateFile({ userId: importer.id, code });
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, 'existing content');
-    try {
-      await importDocument().expect(409);
-      expect(await imported()).to.have.length(0);
-      expect(fs.readFileSync(file, 'utf8')).to.eq('existing content');
-    } finally {
-      fs.rmSync(file);
-    }
+
+    await importDocument().expect(409);
+
+    expect(fs.readFileSync(file, 'utf8')).to.eq('existing content');
+    expect(importerFiles()).to.deep.eq([`${code}.json`]);
   });
 });

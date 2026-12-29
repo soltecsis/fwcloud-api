@@ -12,12 +12,15 @@ import { PolicyRule } from '../../../../src/models/policy/PolicyRule';
 import { ProfileApplicationFiles } from '../../../../src/models/replication-profile/profile-application-files';
 import { ProfileApplicationOperation } from '../../../../src/models/replication-profile/profile-application-operation';
 import type { ProfileApplicationStatus } from '../../../../src/models/replication-profile/profile-application-resources';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
+import type { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
 import { Tree } from '../../../../src/models/tree/Tree';
 import { User } from '../../../../src/models/user/User';
 import { Ca } from '../../../../src/models/vpn/pki/Ca';
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
-import { makeReplicationProfileFixture } from '../../../utils/replication-profile-fixtures';
+import {
+  makeReplicationProfileFixture,
+  removeReplicationProfileFixtures,
+} from '../../../utils/replication-profile-fixtures';
 import { attachSession, createUser, generateSession } from '../../../utils/utils';
 
 describe(describeName('Replication profile application recovery'), () => {
@@ -85,18 +88,15 @@ describe(describeName('Replication profile application recovery'), () => {
   afterEach(async () => {
     sandbox.restore();
     await manager().query('DROP TRIGGER IF EXISTS fail_replication');
-    if (profile) await manager().delete(ReplicationProfile, profile.id);
+    if (profile) removeReplicationProfileFixtures(user.id);
   });
 
   async function save(model: Record<string, unknown> = { provision }) {
-    profile = await manager().save(
-      ReplicationProfile,
-      makeReplicationProfileFixture({
-        code: `recovery-${cloud.id}`,
-        userId: user.id,
-        model,
-      }),
-    );
+    profile = await makeReplicationProfileFixture({
+      code: `recovery-${cloud.id}`,
+      userId: user.id,
+      model,
+    });
   }
 
   async function inject(table: string, condition = 'TRUE', event = 'INSERT') {
@@ -131,7 +131,6 @@ describe(describeName('Replication profile application recovery'), () => {
       rules: await rows('policy_r WHERE firewall = ?'),
       marks: await rows('mark WHERE fwcloud = ?', cloud.id),
       nodes: await rows('fwc_tree WHERE fwcloud = ?', cloud.id),
-      bindings: await rows('profile_object_binding WHERE fwcloud = ?', cloud.id),
       routing: await rows('routing_table WHERE firewall = ?'),
       dhcp: await rows('dhcp_r WHERE firewall = ?'),
       keepalived: await rows('keepalived_r WHERE firewall = ?'),
@@ -250,7 +249,8 @@ describe(describeName('Replication profile application recovery'), () => {
       },
     });
     const before = await snapshot();
-    await inject('profile_object_binding');
+    // Fail the final write, once every resource is provisioned.
+    await inject('audit_logs', "NEW.status = 200 AND NEW.`call` = 'profiles.apply'", 'UPDATE');
     const status = failed(await apply());
     expect(status.resources).to.deep.include({
       type: 'interface',

@@ -1,12 +1,11 @@
 import { describeName, expect } from '../../../mocha/global-setup';
-import defaultReplicationProfile from '../../../../src/models/replication-profile/presets/default-replication-profile.v1.json';
 import {
   assertReplicationProfilePayloadIsValid,
   ReplicationProfileValidationError,
   ReplicationProfileValidationException,
   validateReplicationProfilePayload,
 } from '../../../../src/models/replication-profile/replication-profile-validation.service';
-import { readVersionedReplicationProfileTemplate } from '../../../utils/replication-profile-fixtures';
+import { readShippedReplicationProfileTemplate } from '../../../utils/replication-profile-fixtures';
 import { POLICY_STRUCTURE_FIELDS } from '../../../../src/models/replication-profile/policy-replication.types';
 import { REPLICATION_PROFILE_POLICY_MISMATCH } from '../../../../src/models/replication-profile/replication-profile-policy-copies';
 
@@ -271,12 +270,8 @@ describe('Native replication profile rule state validation', () => {
 
 describe(describeName('Replication Profile Validation Service Unit Tests'), () => {
   it('should accept valid built-in, firewall and cluster profiles', () => {
-    expect(
-      errorsFor({
-        target_kind: defaultReplicationProfile.target_kind,
-        model: readVersionedReplicationProfileTemplate(defaultReplicationProfile.path),
-      }),
-    ).to.be.empty;
+    const shipped = readShippedReplicationProfileTemplate().versions.latest;
+    expect(errorsFor({ target_kind: shipped.targetKind, model: shipped.model })).to.be.empty;
     expect(errorsFor(firewallProfile())).to.be.empty;
     expect(errorsFor(clusterProfile())).to.be.empty;
   });

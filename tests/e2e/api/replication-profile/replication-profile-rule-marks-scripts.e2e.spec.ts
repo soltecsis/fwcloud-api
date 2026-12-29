@@ -14,17 +14,17 @@ import { PolicyRule } from '../../../../src/models/policy/PolicyRule';
 import { PolicyTypesMap } from '../../../../src/models/policy/PolicyType';
 import { PolicyRuleService } from '../../../../src/policy-rule/policy-rule.service';
 import { getProvisionRulePositions } from '../../../../src/models/replication-profile/policy-replication.service';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
-import {
-  loadReplicationProfileModel,
-  removeReplicationProfileModel,
-  resolveReplicationProfileTemplatePath,
-} from '../../../../src/models/replication-profile/replication-profile-template';
 import { User } from '../../../../src/models/user/User';
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
 import {
+  loadStoredReplicationProfileModel,
   makeReplicationSide,
+  removeReplicationProfileFixtures,
+  replicationProfileTemplateFile,
   type ReplicationSide,
+  storedReplicationProfileCodes,
+  storedReplicationProfileModel,
+  templateExists,
 } from '../../../utils/replication-profile-fixtures';
 import { attachSession, createUser, generateSession } from '../../../utils/utils';
 
@@ -50,10 +50,12 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
   let marker: string;
 
   const manager = () => db.getSource().manager;
-  const profiles = () => manager().getRepository(ReplicationProfile);
   const catalog = (cloud: FwCloud) => `/fwclouds/${cloud.id}/profiles`;
-  const slot = (userId: number, versionSlot: 'latest' | 'previous') =>
-    profiles().findOneByOrFail({ code, userId, versionSlot });
+  const slot = (userId: number, versionSlot: 'latest' | 'previous') => ({
+    userId,
+    code,
+    versionSlot,
+  });
   const markAndScripts = (rule: object) =>
     Object.fromEntries(Object.entries(rule).filter(([field]) => FIELDS.includes(field)));
   const byComment = (rules: { comment?: string }[]) =>
@@ -88,12 +90,8 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
   });
 
   afterEach(async () => {
-    for (const profile of await profiles().find({
-      where: [{ userId: owner.id }, { userId: importer.id }],
-    })) {
-      removeReplicationProfileModel(profile);
-      await profiles().delete(profile.id);
-    }
+    removeReplicationProfileFixtures(owner.id);
+    removeReplicationProfileFixtures(importer.id);
   });
 
   const makeSide = (cloud: FwCloud, kind: 'firewall' | 'cluster', label: string) =>
@@ -265,7 +263,7 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
       .and.include('run_before')
       .and.include('run_after');
     expect(response.text).not.to.include('private-value');
-    expect(await profiles().countBy({ code })).to.eq(0);
+    expect(templateExists({ userId: owner.id, code })).to.eq(false);
     expect(fs.existsSync(marker)).to.eq(false);
   });
 
@@ -293,7 +291,7 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
     await request(app.express)
       .post(`${catalog(sourceCloud)}/${code}/versions`)
       .set('Cookie', [ownerCookie])
-      .send({ name: 'Compiler settings', targetKind: 'firewall', scope: 'generic', model })
+      .send({ name: 'Compiler settings', targetKind: 'firewall', model })
       .expect(201);
     const exported = await request(app.express)
       .get(`${catalog(sourceCloud)}/${code}/export`)
@@ -316,7 +314,7 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
         .send(invalid)
         .expect(422);
       expect(response.text).to.include('rules[0].run_after');
-      expect(await profiles().countBy({ userId: importer.id })).to.eq(0);
+      expect(storedReplicationProfileCodes(importer.id)).to.deep.eq([]);
     }
     await request(app.express)
       .post(`${catalog(destinationCloud)}/import`)
@@ -369,16 +367,10 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
             source: { kind: sourceKind, id: source.id },
             name: 'Marks and scripts',
             code,
-            scope: 'generic',
           })
           .expect(201);
         expect(captured.body.data.warnings).to.deep.eq([]);
-        const stored = JSON.parse(
-          fs.readFileSync(
-            resolveReplicationProfileTemplatePath(await slot(owner.id, 'latest')),
-            'utf8',
-          ),
-        );
+        const stored = storedReplicationProfileModel(slot(owner.id, 'latest'));
         expect(byComment(stored.provision.rules)).to.deep.eq(expected);
         expect(stored).not.to.have.property('policyStructure');
         expect(JSON.stringify(stored)).not.to.include(`"mark":${sourceMark.id}`);
@@ -395,13 +387,12 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
           .send({
             name: 'Marks and scripts',
             targetKind: sourceKind,
-            scope: 'generic',
             category: 'Custom',
             model: { ...detail.body.data.model, options: { description: 'Edited' } },
           })
           .expect(201);
         for (const version of ['latest', 'previous'] as const) {
-          const model = loadReplicationProfileModel(await slot(owner.id, version));
+          const model = loadStoredReplicationProfileModel(slot(owner.id, version));
           expect(model.provision, version).to.deep.eq(stored.provision);
           expect(model, version).not.to.have.property('policyStructure');
         }
@@ -421,10 +412,7 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
           .set('Cookie', [importerCookie])
           .send(exported.body)
           .expect(201);
-        const importedFile = resolveReplicationProfileTemplatePath(
-          await slot(importer.id, 'latest'),
-        );
-        expect(JSON.parse(fs.readFileSync(importedFile, 'utf8')).provision).to.deep.eq(
+        expect(storedReplicationProfileModel(slot(importer.id, 'latest')).provision).to.deep.eq(
           stored.provision,
         );
 

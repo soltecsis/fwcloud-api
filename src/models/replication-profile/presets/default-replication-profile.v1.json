@@ -1,9 +1,0 @@
-{
-  "code": "default",
-  "version": 1,
-  "name": "Default replication profile",
-  "description": "Default predefined replication profile for standard firewall provisioning.",
-  "scope": "generic",
-  "target_kind": "firewall",
-  "path": "default.latest.json"
-}

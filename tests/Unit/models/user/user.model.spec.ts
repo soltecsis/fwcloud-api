@@ -1,37 +1,34 @@
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
 import db from '../../../../src/database/database-manager';
-import defaultReplicationProfile from '../../../../src/models/replication-profile/presets/default-replication-profile.v1.json';
 import { FwCloud } from '../../../../src/models/fwcloud/FwCloud';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
+import type { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
 import { getUserReplicationProfileTemplatesDirectory } from '../../../../src/models/replication-profile/replication-profile-template';
 import { Tfa } from '../../../../src/models/user/Tfa';
 import { User } from '../../../../src/models/user/User';
 import StringHelper from '../../../../src/utils/string.helper';
 import {
   makeReplicationProfileFixture,
+  storedReplicationProfileVersion,
   templateExists,
 } from '../../../utils/replication-profile-fixtures';
 import { createUser } from '../../../utils/utils';
 import * as fs from 'fs';
 import { QueryFailedError, Repository } from 'typeorm';
+import { isBuiltinReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
 
 describe(describeName('User Unit Tests'), () => {
   const CUSTOMER_ID = 1;
 
   let userRepository: Repository<User>;
-  let profileRepository: Repository<ReplicationProfile>;
   let fwCloud: FwCloud;
   let user: User;
   let otherUser: User;
 
   const makeProfile = (owner: User): Promise<ReplicationProfile> =>
-    profileRepository.save(
-      makeReplicationProfileFixture({
-        code: `user-delete-${StringHelper.randomize(10).toLowerCase()}`,
-        userId: owner.id,
-        fwCloudId: fwCloud.id,
-      }),
-    );
+    makeReplicationProfileFixture({
+      code: `user-delete-${StringHelper.randomize(10).toLowerCase()}`,
+      userId: owner.id,
+    });
 
   const deleteUser = (target: User, customerId: number = CUSTOMER_ID): Promise<void> =>
     User._delete({ body: { user: target.id, customer: customerId } });
@@ -50,7 +47,6 @@ describe(describeName('User Unit Tests'), () => {
 
   beforeEach(async () => {
     userRepository = db.getSource().manager.getRepository(User);
-    profileRepository = db.getSource().manager.getRepository(ReplicationProfile);
 
     fwCloud = await db
       .getSource()
@@ -83,7 +79,6 @@ describe(describeName('User Unit Tests'), () => {
       await deleteUser(user);
 
       expect(await userRepository.findOne({ where: { id: user.id } })).to.be.null;
-      expect(await profileRepository.count({ where: { userId: user.id } })).to.be.eq(0);
       expect(owned.some((profile) => templateExists(profile))).to.be.false;
       expect(fs.existsSync(templatesDirectory)).to.be.false;
     });
@@ -94,17 +89,9 @@ describe(describeName('User Unit Tests'), () => {
 
       await deleteUser(user);
 
-      expect(await profileRepository.findOne({ where: { id: foreign.id } })).not.to.be.null;
       expect(templateExists(foreign)).to.be.true;
-      expect(
-        await profileRepository.findOne({
-          where: {
-            code: defaultReplicationProfile.code,
-            version: defaultReplicationProfile.version,
-            isBuiltin: true,
-          },
-        }),
-      ).not.to.be.null;
+      const shipped = storedReplicationProfileVersion({ userId: null, code: 'default' });
+      expect(isBuiltinReplicationProfile(shipped)).to.be.true;
     });
 
     it('should not remove anything of a user that belongs to another customer', async () => {
@@ -114,7 +101,6 @@ describe(describeName('User Unit Tests'), () => {
 
       expect(await userRepository.findOne({ where: { id: user.id } })).not.to.be.null;
       expect(await countFwCloudAccesses(user)).to.be.eq(1);
-      expect(await profileRepository.findOne({ where: { id: owned.id } })).not.to.be.null;
       expect(templateExists(owned)).to.be.true;
     });
 
@@ -133,7 +119,6 @@ describe(describeName('User Unit Tests'), () => {
 
       expect(await userRepository.findOne({ where: { id: user.id } })).not.to.be.null;
       expect(await countFwCloudAccesses(user)).to.be.eq(1);
-      expect(await profileRepository.findOne({ where: { id: owned.id } })).not.to.be.null;
       expect(templateExists(owned)).to.be.true;
     });
   });

@@ -13,14 +13,13 @@ export interface ReplicationProfileResponseDto {
   /** Stable across both slots. Pass as the templateId query parameter on profile routes. */
   templateId: number;
   origin: ReplicationProfileOrigin;
-  /** Database row of this particular slot. */
+  /** The template id again: both versions share it. */
   id: number;
   code: string;
   version: ReplicationProfileVersionSlot;
   hasPrevious: boolean;
   name: string;
   description: string | null;
-  scope: string;
   category: string | null;
   targetKind: string;
   /** Loaded from the profile template; null when that template could not be read. */
@@ -29,19 +28,12 @@ export interface ReplicationProfileResponseDto {
   templateError: ReplicationProfileTemplateErrorDto | null;
   isBuiltin: boolean;
   isCustom: boolean;
-  isActive: boolean;
-  isDeprecated: boolean;
   /** Owner of a custom profile, who can use it from any of their FWClouds; null for built-in ones. */
   userId: number | null;
-  /** FWCloud a custom profile was created from; null once that FWCloud is removed. */
-  fwcloudId: number | null;
-  createdBy: number | null;
-  updatedBy: number | null;
+  /** When the template was created. */
   createdAt: string;
+  /** When this version was saved. */
   updatedAt: string;
   is_built_in: boolean;
-  is_active: boolean;
-  is_deprecated: boolean;
-  fwcloud_id: number | null;
   user_id: number | null;
 }

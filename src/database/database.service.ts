@@ -110,8 +110,6 @@ import { CrowdSecInstallation } from '../models/system/crowdsec/crowdsec-install
 import { CrowdSecBlockingStatisticsSampling } from '../models/system/crowdsec/crowdsec-blocking-statistics-sampling.model';
 import { CrowdSecBlockingStatistics } from '../models/system/crowdsec/crowdsec-blocking-statistics.model';
 import { CrowdSecBlockingStatisticsAddress } from '../models/system/crowdsec/crowdsec-blocking-statistics-address.model';
-import { ReplicationProfile } from '../models/replication-profile/replication-profile.model';
-import { ProfileObjectBinding } from '../models/replication-profile/profile-object-binding.model';
 
 export interface DatabaseConfig {
   host: string;
@@ -338,8 +336,6 @@ export class DatabaseService extends Service {
         PolicyRuleToIPSec,
         PolicyRuleToIPSecPrefix,
         PolicyType,
-        ReplicationProfile,
-        ProfileObjectBinding,
         RouteToIPObjGroup,
         RouteToIPObj,
         RouteToOpenVPNPrefix,

@@ -5,7 +5,7 @@ export type ReplicationProfileTargetKind = (typeof REPLICATION_PROFILE_TARGET_KI
 export const REPLICATION_PROFILE_VERSION_SLOTS = ['latest', 'previous'] as const;
 export type ReplicationProfileVersionSlot = (typeof REPLICATION_PROFILE_VERSION_SLOTS)[number];
 
-/** Ids of database rows are positive, safely representable integers. */
+/** Ids of templates and database rows are positive, safely representable integers. */
 export function isReplicationProfilePositiveInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) > 0;
 }
@@ -31,10 +31,15 @@ export type ReplicationProfileCatalogOrigin = (typeof REPLICATION_PROFILE_CATALO
 /** Origin reported for a template; `builtin` is only accepted as a catalog filter. */
 export type ReplicationProfileOrigin = 'built-in' | 'custom';
 
+/** Built-in templates have no owner. */
+export function isBuiltinReplicationProfile(profile: { userId: number | null }): boolean {
+  return profile.userId === null;
+}
+
 export function getReplicationProfileOrigin(profile: {
-  isBuiltin: boolean;
+  userId: number | null;
 }): ReplicationProfileOrigin {
-  return profile.isBuiltin ? 'built-in' : 'custom';
+  return isBuiltinReplicationProfile(profile) ? 'built-in' : 'custom';
 }
 
 /** Interface roles supported by the MVP custom-profile DTO contract. */

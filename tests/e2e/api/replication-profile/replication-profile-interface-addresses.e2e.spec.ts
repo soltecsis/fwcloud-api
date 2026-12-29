@@ -7,14 +7,14 @@ import { Firewall } from '../../../../src/models/firewall/Firewall';
 import { FwCloud } from '../../../../src/models/fwcloud/FwCloud';
 import { Interface } from '../../../../src/models/interface/Interface';
 import { IPObj } from '../../../../src/models/ipobj/IPObj';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
-import {
-  loadReplicationProfileModel,
-  removeReplicationProfileModel,
-  resolveReplicationProfileTemplatePath,
-} from '../../../../src/models/replication-profile/replication-profile-template';
 import { User } from '../../../../src/models/user/User';
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
+import {
+  loadStoredReplicationProfileModel,
+  removeReplicationProfileFixtures,
+  storedReplicationProfileModel,
+  templateExists,
+} from '../../../utils/replication-profile-fixtures';
 import { attachSession, createUser, generateSession } from '../../../utils/utils';
 
 describe(describeName('Replication profile interface address preservation E2E Tests'), () => {
@@ -26,7 +26,6 @@ describe(describeName('Replication profile interface address preservation E2E Te
   let code: string;
 
   const manager = () => db.getSource().manager;
-  const profiles = () => manager().getRepository(ReplicationProfile);
   const catalogUrl = (cloud: FwCloud) => `/fwclouds/${cloud.id}/profiles`;
   const profileUrl = (cloud: FwCloud) => `${catalogUrl(cloud)}/${code}/latest`;
 
@@ -44,10 +43,7 @@ describe(describeName('Replication profile interface address preservation E2E Te
   });
 
   afterEach(async () => {
-    for (const profile of await profiles().find({ where: { code, userId: owner.id } })) {
-      removeReplicationProfileModel(profile);
-      await profiles().delete(profile.id);
-    }
+    removeReplicationProfileFixtures(owner.id);
   });
 
   async function makeTarget(kind: 'firewall' | 'cluster', cloud: FwCloud) {
@@ -192,7 +188,7 @@ describe(describeName('Replication profile interface address preservation E2E Te
       const captured = await request(app.express)
         .post(`${catalogUrl(sourceCloud)}/from-source`)
         .set('Cookie', [cookie])
-        .send({ source: source.ref, name: 'Captured interface addresses', code, scope: 'generic' })
+        .send({ source: source.ref, name: 'Captured interface addresses', code })
         .expect(201);
       expect(captured.body.data.warnings).to.deep.eq([]);
       const model = captured.body.data.model;
@@ -222,12 +218,10 @@ describe(describeName('Replication profile interface address preservation E2E Te
       }
       expect(model).not.to.have.property('policyStructure');
 
-      const persisted = await profiles().findOneByOrFail({ code, versionSlot: 'latest' });
-      const diskJson = JSON.parse(
-        fs.readFileSync(resolveReplicationProfileTemplatePath(persisted), 'utf8'),
-      );
+      const persisted = { userId: owner.id, code };
+      const diskJson = storedReplicationProfileModel(persisted);
       expect(diskJson).to.deep.eq(model);
-      expect(loadReplicationProfileModel(persisted)).to.deep.eq(model);
+      expect(loadStoredReplicationProfileModel(persisted)).to.deep.eq(model);
       const detail = await request(app.express)
         .get(profileUrl(targetCloud))
         .set('Cookie', [cookie])
@@ -244,7 +238,6 @@ describe(describeName('Replication profile interface address preservation E2E Te
           name: 'Edited interface template',
           description: 'Edited description',
           targetKind: kind,
-          scope: 'generic',
           category: 'Custom',
           model: editedModel,
         })
@@ -254,8 +247,8 @@ describe(describeName('Replication profile interface address preservation E2E Te
         .set('Cookie', [cookie])
         .expect(200);
       expect(saved.body.data.model).to.deep.eq(editedModel);
-      const latest = await profiles().findOneByOrFail({ code, versionSlot: 'latest' });
-      expect(loadReplicationProfileModel(latest)).to.deep.eq(editedModel);
+      const latest = { userId: owner.id, code };
+      expect(loadStoredReplicationProfileModel(latest)).to.deep.eq(editedModel);
 
       const applied = await request(app.express)
         .post(`${profileUrl(targetCloud)}/apply`)
@@ -358,7 +351,7 @@ describe(describeName('Replication profile interface address preservation E2E Te
       expect(response.body.message).to.include('uncapturable-ipv6');
       expect(response.body.message).to.include(configuration.address);
       expect(response.body.message).to.include(configuration.netmask);
-      expect(await profiles().find({ where: { code, userId: owner.id } })).to.deep.eq([]);
+      expect(templateExists({ userId: owner.id, code })).to.eq(false);
     });
   }
 });

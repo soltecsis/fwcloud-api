@@ -9,10 +9,7 @@ import { IPObj } from '../../../../src/models/ipobj/IPObj';
 import { PolicyRule } from '../../../../src/models/policy/PolicyRule';
 import { Tree, TreeNode } from '../../../../src/models/tree/Tree';
 import StringHelper from '../../../../src/utils/string.helper';
-import {
-  PolicyReplicationService,
-  type ProvisionOptions,
-} from '../../../../src/models/replication-profile/policy-replication.service';
+import { PolicyReplicationService } from '../../../../src/models/replication-profile/policy-replication.service';
 import {
   getProfileProvisioning,
   PolicyReplicationProvision,
@@ -512,73 +509,6 @@ describe(describeName('PolicyReplicationService provisioning Unit Tests'), () =>
       .getSource()
       .query('SELECT id FROM interface WHERE firewall = ?', [targetFirewall.id]);
     expect(interfaces).to.have.length(2);
-  });
-
-  it('should record the object bindings of the applied profile version', async () => {
-    await service.provisionPolicyFromProfile(
-      { kind: 'firewall', id: targetFirewall.id },
-      provision,
-      fwc.fwcloud.id,
-      'replace_defaults',
-      applyOptions(values),
-    );
-
-    const bindings = await db
-      .getSource()
-      .query(
-        'SELECT binding_kind, binding_key FROM profile_object_binding WHERE profile_code = ? AND target_firewall = ?',
-        ['edge-test', targetFirewall.id],
-      );
-
-    const keys = bindings.map((row) => `${row.binding_kind}:${row.binding_key}`);
-    expect(keys).to.include('interface:wan');
-    expect(keys).to.include('interface:lan');
-    expect(keys).to.include('ipobj:wan:address:0');
-  });
-
-  it('keeps interface bindings separate for templates with the same code, revision and target', async () => {
-    const target = { kind: 'firewall' as const, id: targetFirewall.id };
-    const model = getProfileProvisioning({
-      provision: { interfaces: [{ name: 'WAN', role: 'wan' }] },
-    });
-    const bindings: { options: ProvisionOptions; interfaceId: number }[] = [];
-    for (const templateId of [undefined, 11, 12]) {
-      const options = { templateId, profileCode: 'a'.repeat(150), profileVersion: 1 };
-      const iface = await db
-        .getSource()
-        .manager.getRepository(Interface)
-        .save({
-          name: `eth${bindings.length}`,
-          type: '10',
-          interface_type: '10',
-          firewallId: target.id,
-        });
-      const result = await service.provisionPolicyFromProfile(
-        target,
-        model,
-        fwc.fwcloud.id,
-        'merge',
-        {
-          ...options,
-          interfaceNameMapping: { wan: iface.name },
-        },
-      );
-      expect(result.errors).to.be.empty;
-      bindings.push({ options, interfaceId: iface.id });
-    }
-
-    // With no explicit mapping, only the saved binding can identify the correct interface.
-    for (const { options, interfaceId } of bindings) {
-      const preview = await service.provisionPolicyFromProfile(
-        target,
-        model,
-        fwc.fwcloud.id,
-        'dry_run',
-        options,
-      );
-      expect(preview.errors).to.be.empty;
-      expect(preview.resolvedReferences[0]).to.include({ role: 'wan', targetId: interfaceId });
-    }
   });
 
   it('should skip an equivalent rule in merge mode', async () => {

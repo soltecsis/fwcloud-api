@@ -432,10 +432,16 @@ const config = convict({
       default: 2097152,
       env: 'REPLICATION_PROFILES_IMPORT_MAX_SIZE'
     },
-    data_dir: {
-      doc: 'Directory for the JSON templates of the custom replication profiles of each user.',
+    builtin_dir: {
+      doc: 'Directory for the JSON templates of the built-in replication profiles.',
       format: String,
-      default: './config/templates/custom/',
+      default: './config/templates',
+      env: 'REPLICATION_PROFILES_BUILTIN_DIR',
+    },
+    data_dir: {
+      doc: 'Directory for the JSON templates of the custom replication profiles, one subdirectory per user.',
+      format: String,
+      default: './DATA/templates',
       env: 'REPLICATION_PROFILES_DATA_DIR'
     },
   },

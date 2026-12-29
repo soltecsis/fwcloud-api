@@ -6,8 +6,11 @@ import { FwCloudFactory, FwCloudProduct } from '../../../utils/fwcloud-factory';
 import {
   ReplicationProfileFixture,
   ReplicationTargetSide,
+  loadStoredReplicationProfileModel,
   makeReplicationProfileFixture,
   makeReplicationTargetFirewall,
+  replicationProfileTemplateFile,
+  writeStoredReplicationProfileModel,
 } from '../../../utils/replication-profile-fixtures';
 import { createUser } from '../../../utils/utils';
 import { Firewall } from '../../../../src/models/firewall/Firewall';
@@ -27,13 +30,8 @@ import {
   ProfileApplicationService,
 } from '../../../../src/models/replication-profile/profile-application.service';
 import { PolicyReplicationRequest } from '../../../../src/models/replication-profile/policy-replication.types';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
-import {
-  getReplicationProfileModelHash,
-  loadReplicationProfileModel,
-  resolveReplicationProfileTemplatePath,
-  writeReplicationProfileModel,
-} from '../../../../src/models/replication-profile/replication-profile-template';
+import type { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
+import { getReplicationProfileModelHash } from '../../../../src/models/replication-profile/replication-profile-template';
 import StringHelper from '../../../../src/utils/string.helper';
 import * as fs from 'fs';
 import * as vpnConfigs from '../../../../src/models/replication-profile/profile-vpn-config-provisioning.service';
@@ -125,21 +123,17 @@ describe(describeName('ProfileApplicationService Unit Tests'), () => {
   function makeProfile(
     overrides: Partial<ReplicationProfileFixture> = {},
   ): Promise<ReplicationProfile> {
-    const repository = db.getSource().manager.getRepository(ReplicationProfile);
-
-    return repository.save(
-      makeReplicationProfileFixture({
-        code: `profile-app-${Date.now()}-${++profileCounter}`,
-        name: 'Profile application test profile',
-        userId: authorizedUser.id,
-        model: {
-          compatibility: { targetKinds: ['firewall', 'cluster'] },
-          replicate: {},
-          options: {},
-        },
-        ...overrides,
-      }),
-    );
+    return makeReplicationProfileFixture({
+      code: `profile-app-${Date.now()}-${++profileCounter}`,
+      name: 'Profile application test profile',
+      userId: authorizedUser.id,
+      model: {
+        compatibility: { targetKinds: ['firewall', 'cluster'] },
+        replicate: {},
+        options: {},
+      },
+      ...overrides,
+    });
   }
 
   const makeTargetFirewall = (): Promise<ReplicationTargetSide> =>
@@ -296,8 +290,8 @@ describe(describeName('ProfileApplicationService Unit Tests'), () => {
     const staleMessage = () =>
       `Replication profile "${profile.name}" (latest) changed after it was previewed. Preview it again before applying it.`;
     const editTemplate = () =>
-      writeReplicationProfileModel(profile, {
-        ...loadReplicationProfileModel(profile),
+      writeStoredReplicationProfileModel(profile, {
+        ...loadStoredReplicationProfileModel(profile),
         options: { description: 'Edited after the preview' },
       });
 
@@ -310,7 +304,7 @@ describe(describeName('ProfileApplicationService Unit Tests'), () => {
       );
       expect(preview.previewHash).to.match(/^[0-9a-f]{64}$/);
       expect(preview.previewHash).not.to.eq(
-        getReplicationProfileModelHash(loadReplicationProfileModel(profile)),
+        getReplicationProfileModelHash(loadStoredReplicationProfileModel(profile)),
       );
 
       const result = await service.apply(
@@ -532,7 +526,7 @@ describe(describeName('ProfileApplicationService Unit Tests'), () => {
           },
         },
       });
-      const file = resolveReplicationProfileTemplatePath(profile);
+      const file = replicationProfileTemplateFile(profile);
       const original = fs.readFileSync(file, 'utf8');
       // The mapped interface has no MAC: Keepalived only needs its name.
       const target = await makeTargetFirewall();
@@ -601,7 +595,7 @@ describe(describeName('ProfileApplicationService Unit Tests'), () => {
           },
         },
       });
-      const file = resolveReplicationProfileTemplatePath(profile);
+      const file = replicationProfileTemplateFile(profile);
       const original = fs.readFileSync(file, 'utf8');
       const target = await makeTargetFirewall();
       const request = makeApplyRequest(
@@ -613,8 +607,8 @@ describe(describeName('ProfileApplicationService Unit Tests'), () => {
       try {
         for (const side of ['rules', 'keepalived']) {
           const invalid = JSON.parse(original);
-          const entries =
-            side === 'rules' ? invalid.provision.rules : invalid.provision.system.keepalived;
+          const { provision } = invalid.versions.latest.model;
+          const entries = side === 'rules' ? provision.rules : provision.system.keepalived;
           entries[0].nodeRole = 'unknown-node';
           fs.writeFileSync(file, JSON.stringify(invalid));
           await expect(service.apply(actor(authorizedUser), request)).to.be.rejected;
@@ -950,7 +944,7 @@ describe(describeName('ProfileApplicationService Unit Tests'), () => {
     });
   });
 
-  describe('scope validation', () => {
+  describe('profile and target validation', () => {
     it('should reject an unknown profile', async () => {
       const target = await makeTargetFirewall();
 
@@ -966,34 +960,13 @@ describe(describeName('ProfileApplicationService Unit Tests'), () => {
       expect(entries[0].status).to.be.eq(404);
     });
 
-    it('should apply a custom profile of the user that was created from another FWCloud', async () => {
-      const target = await makeTargetFirewall();
-      const otherFwCloud = await db
-        .getSource()
-        .manager.getRepository(FwCloud)
-        .save({ name: StringHelper.randomize(10) });
-      const reusedProfile = await makeProfile({ fwCloudId: otherFwCloud.id });
-
-      const result = await service.apply(
-        actor(authorizedUser),
-        makeApplyRequest(target, 'replace_defaults', { profileCode: reusedProfile.code }),
-      );
-
-      expect(result.applied).to.be.true;
-      expect(result.errors).to.be.empty;
-      expect(await countTargetRules(target.firewall.id)).to.be.eq(3);
-    });
-
     it('should reject custom profiles owned by another user with access to the same FWCloud', async () => {
       const target = await makeTargetFirewall();
       const rulesBefore = await countTargetRules(target.firewall.id);
       const otherUser = await createUser({ role: 0 });
       otherUser.fwClouds = [fwc.fwcloud];
       await db.getSource().manager.getRepository(User).save(otherUser);
-      const foreignProfile = await makeProfile({
-        fwCloudId: fwc.fwcloud.id,
-        userId: otherUser.id,
-      });
+      const foreignProfile = await makeProfile({ userId: otherUser.id });
 
       await expect(
         service.apply(
@@ -1012,50 +985,6 @@ describe(describeName('ProfileApplicationService Unit Tests'), () => {
       await expect(
         service.apply(actor(adminUser), makeApplyRequest(target, 'dry_run')),
       ).to.be.rejectedWith(NotFoundException);
-    });
-
-    it('should reject disabled profiles', async () => {
-      const target = await makeTargetFirewall();
-      const disabledProfile = await makeProfile({ isActive: false });
-
-      await expect(
-        service.apply(
-          actor(authorizedUser),
-          makeApplyRequest(target, 'replace_defaults', { profileCode: disabledProfile.code }),
-        ),
-      ).to.be.rejectedWith(ProfileApplicationScopeException, /disabled/);
-    });
-
-    it('should reject deprecated profiles', async () => {
-      const target = await makeTargetFirewall();
-      const deprecatedProfile = await makeProfile({ isDeprecated: true });
-
-      await expect(
-        service.apply(
-          actor(authorizedUser),
-          makeApplyRequest(target, 'replace_defaults', { profileCode: deprecatedProfile.code }),
-        ),
-      ).to.be.rejectedWith(ProfileApplicationScopeException, /deprecated/);
-    });
-
-    it('should reject cross-scope usage when an expected scope is given', async () => {
-      const target = await makeTargetFirewall();
-      const rulesBefore = await countTargetRules(target.firewall.id);
-
-      await expect(
-        service.apply(
-          actor(authorizedUser),
-          makeApplyRequest(target, 'replace_defaults', { expectedScope: 'datacenter' }),
-        ),
-      ).to.be.rejectedWith(ProfileApplicationScopeException, /scope/);
-
-      // Invalid scope fails before writing changes.
-      expect(await countTargetRules(target.firewall.id)).to.be.eq(rulesBefore);
-
-      const entries = await getAuditEntries();
-      expect(entries).to.have.length(1);
-      expect(entries[0].status).to.be.eq(422);
-      expect(JSON.parse(entries[0].data).status).to.be.eq('failed');
     });
 
     it('should reject profiles not compatible with the requested target kind', async () => {
@@ -1178,7 +1107,7 @@ describe(describeName('ProfileApplicationService Unit Tests'), () => {
         ]);
       expect(Number(auditRows[0].n)).to.be.eq(0);
 
-      const template = fs.readFileSync(resolveReplicationProfileTemplatePath(profile), 'utf8');
+      const template = fs.readFileSync(replicationProfileTemplateFile(profile), 'utf8');
       expect(template).not.to.contain(secretMarker);
     });
 
@@ -1210,7 +1139,6 @@ describe(describeName('ProfileApplicationService Unit Tests'), () => {
           'profileCode',
           'profileId',
           'profileName',
-          'profileScope',
           'profileVersion',
           'status',
           'summary',

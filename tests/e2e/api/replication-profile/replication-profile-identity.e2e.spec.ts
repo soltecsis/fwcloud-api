@@ -2,13 +2,14 @@ import request = require('supertest');
 import type { ReplicationProfileResponseDto } from '../../../../src/controllers/replication-profile/dtos/replication-profile-response.dto';
 import db from '../../../../src/database/database-manager';
 import { FwCloud } from '../../../../src/models/fwcloud/FwCloud';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
+import type { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
 import { REPLICATION_PROFILE_FORMAT } from '../../../../src/models/replication-profile/replication-profile-portable';
-import { removeReplicationProfileModel } from '../../../../src/models/replication-profile/replication-profile-template';
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
 import {
   makeReplicationProfileFixture,
   makeReplicationSide,
+  removeReplicationProfileFixture,
+  removeReplicationProfileFixtures,
 } from '../../../utils/replication-profile-fixtures';
 import { attachSession, createUser, generateSession } from '../../../utils/utils';
 
@@ -21,15 +22,15 @@ const model = (name: string, action: string) => ({
 });
 const builtinModel = model('eth0', 'accept');
 const customModel = model('eth1', 'deny');
-const metadata = { name: 'Private template', targetKind: 'firewall', scope: 'generic' };
+const metadata = { name: 'Private template', targetKind: 'firewall' };
 
 describe(describeName('Replication profile identity E2E Tests'), () => {
   let cookie: string;
+  let userId: number;
   let cloud: FwCloud;
   let code: string;
   let builtin: ReplicationProfile;
 
-  const profiles = () => db.getSource().getRepository(ReplicationProfile);
   const api = () => request(testSuite.app.express);
   const catalog = () => `/fwclouds/${cloud.id}/profiles`;
   const url = (suffix: string) => `${catalog()}/${code}/${suffix}`;
@@ -53,19 +54,17 @@ describe(describeName('Replication profile identity E2E Tests'), () => {
     db.getSource().query('SELECT name FROM interface WHERE firewall = ? ORDER BY name', [id]);
 
   beforeEach(async () => {
-    cookie = attachSession(generateSession(await createUser({ role: 1 })));
+    const user = await createUser({ role: 1 });
+    userId = user.id;
+    cookie = attachSession(generateSession(user));
     code = `identity-${Date.now()}-${Math.round(Math.random() * 100000)}`;
     cloud = await db.getSource().getRepository(FwCloud).save({ name: code, locked: false });
-    builtin = await profiles().save(
-      makeReplicationProfileFixture({ code, isBuiltin: true, model: builtinModel }),
-    );
+    builtin = await makeReplicationProfileFixture({ code, isBuiltin: true, model: builtinModel });
   });
 
   afterEach(async () => {
-    for (const profile of await profiles().findBy([{ code }, { code: `${code}-copy` }])) {
-      removeReplicationProfileModel(profile);
-      await profiles().delete(profile.id);
-    }
+    removeReplicationProfileFixture({ userId: null, code });
+    removeReplicationProfileFixtures(userId);
   });
 
   it('rejects malformed or repeated ids instead of treating them as legacy requests', async () => {
@@ -85,25 +84,23 @@ describe(describeName('Replication profile identity E2E Tests'), () => {
     }
   });
 
-  it('keeps both previous slots with their own latest row and export', async () => {
+  it('keeps the previous version of both templates, each with its own export', async () => {
     const oldPreset = model('eth2', 'deny');
     const oldCustom = model('eth3', 'accept');
-    await profiles().update(builtin.id, { version: 2 });
-    const previous = await profiles().save(
-      makeReplicationProfileFixture({
-        code,
-        isBuiltin: true,
-        versionSlot: 'previous',
-        model: oldPreset,
-      }),
-    );
+    await makeReplicationProfileFixture({
+      code,
+      isBuiltin: true,
+      templateId: builtin.id,
+      model: builtinModel,
+      previous: { model: oldPreset },
+    });
     const copy = await importProfile({
       ...document(),
       versions: { ...document().versions, previous: { model: oldCustom } },
     }).expect(201);
     const customId = copy.body.data.templateId;
     await get('previous').expect(409);
-    await get('previous', previous.id).expect(404);
+    await get('previous', customId + 1).expect(404);
     for (const [templateId, expected] of [
       [builtin.id, oldPreset],
       [customId, oldCustom],
@@ -171,7 +168,7 @@ describe(describeName('Replication profile identity E2E Tests'), () => {
       expect(result.body.data).to.include({ applied: true, templateId, origin, previewHash });
     }
 
-    // The same role in the second template must not reuse the first template's binding.
+    // Each template puts the same role on the interface with its own name.
     expect(await interfaces(target.id)).to.deep.eq([{ name: 'eth0' }, { name: 'eth1' }]);
     expect(
       await db

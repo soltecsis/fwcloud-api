@@ -47,6 +47,7 @@
         "data_dir": "tests/playground/DATA/ipsec"
     },
     "replication_profiles": {
+        "builtin_dir": "tests/.tmp/replication_profiles_builtin",
         "data_dir": "tests/.tmp/replication_profiles"
     },
     "api_server": {

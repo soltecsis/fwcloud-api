@@ -1,30 +1,69 @@
 import { describeName, expect } from '../../../mocha/global-setup';
-import Model from '../../../../src/models/Model';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
+import {
+  isBuiltinReplicationProfile,
+  replicationProfileFromTemplate,
+} from '../../../../src/models/replication-profile/replication-profile.model';
+import type { StoredReplicationProfileTemplate } from '../../../../src/models/replication-profile/replication-profile-template';
 
 describe(describeName('Replication Profile Model Unit Tests'), () => {
-  describe('_getTableName()', () => {
-    it('should return the migrated table name', () => {
-      expect(ReplicationProfile._getTableName()).to.be.deep.eq('replication_profiles');
-      expect(new ReplicationProfile().getTableName()).to.be.deep.eq('replication_profiles');
+  const version = (revision: number, name: string) => ({
+    revision,
+    name,
+    description: `${name} description`,
+    category: 'Custom',
+    targetKind: 'cluster' as const,
+    updatedAt: `2026-0${revision}-02T00:00:00.000Z`,
+    model: { replicate: {}, options: {} },
+  });
+  const stored = (previous = true): StoredReplicationProfileTemplate => ({
+    userId: 7,
+    path: '7/office.json',
+    document: {
+      format: 'fwcloud-replication-profile-template',
+      formatVersion: 1,
+      templateId: 1003,
+      code: 'office',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      versions: previous
+        ? { latest: version(3, 'Office'), previous: version(2, 'Old office') }
+        : { latest: version(3, 'Office') },
+    },
+  });
+
+  describe('replicationProfileFromTemplate()', () => {
+    it('should give both versions the identity of their template', () => {
+      expect(replicationProfileFromTemplate(stored(), 'latest')).to.deep.eq({
+        id: 1003,
+        code: 'office',
+        version: 3,
+        versionSlot: 'latest',
+        name: 'Office',
+        description: 'Office description',
+        category: 'Custom',
+        targetKind: 'cluster',
+        userId: 7,
+        path: '7/office.json',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-03-02T00:00:00.000Z',
+      });
+      expect(replicationProfileFromTemplate(stored(), 'previous')).to.include({
+        id: 1003,
+        version: 2,
+        versionSlot: 'previous',
+        name: 'Old office',
+        updatedAt: '2026-02-02T00:00:00.000Z',
+      });
+    });
+
+    it('should return null for a version the template does not keep', () => {
+      expect(replicationProfileFromTemplate(stored(false), 'previous')).to.be.null;
     });
   });
 
-  describe('getEntitiyDefinition()', () => {
-    it('should expose the entity definition by table name', () => {
-      expect(Model.getEntitiyDefinition('replication_profiles')).to.be.deep.eq(ReplicationProfile);
-    });
-  });
-
-  describe('getOriginalColumnName()', () => {
-    it('should map camelCase properties to their database columns', () => {
-      expect(ReplicationProfile.getOriginalColumnName('isBuiltin')).to.be.deep.eq('is_built_in');
-      expect(ReplicationProfile.getOriginalColumnName('isActive')).to.be.deep.eq('is_active');
-      expect(ReplicationProfile.getOriginalColumnName('isDeprecated')).to.be.deep.eq(
-        'is_deprecated',
-      );
-      expect(ReplicationProfile.getOriginalColumnName('userId')).to.be.eq('user_id');
-      expect(ReplicationProfile.getOriginalColumnName('targetKind')).to.be.deep.eq('target_kind');
+  describe('isBuiltinReplicationProfile()', () => {
+    it('should tell built-in templates by their missing owner', () => {
+      expect(isBuiltinReplicationProfile({ userId: null })).to.be.true;
+      expect(isBuiltinReplicationProfile({ userId: 7 })).to.be.false;
     });
   });
 });

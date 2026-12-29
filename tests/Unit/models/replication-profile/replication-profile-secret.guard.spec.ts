@@ -1,30 +1,25 @@
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
-import db from '../../../../src/database/database-manager';
-import defaultReplicationProfile from '../../../../src/models/replication-profile/presets/default-replication-profile.v1.json';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
+import type { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
 import {
   ProfileSecretPersistenceError,
   assertProfileDefinitionHasNoSecrets,
   findSecretLikePaths,
   isSecretLikeKey,
 } from '../../../../src/models/replication-profile/replication-profile-secret.guard';
-import {
-  getReplicationProfileTemplatesDirectory,
-  loadReplicationProfileModel,
-  ReplicationProfileTemplateException,
-  resolveReplicationProfileTemplatePath,
-  writeReplicationProfileModel,
-} from '../../../../src/models/replication-profile/replication-profile-template';
+import { ReplicationProfileTemplateException } from '../../../../src/models/replication-profile/replication-profile-template';
 import { expectThrownAs } from '../../../utils/assertions';
 import {
+  loadStoredReplicationProfileModel,
   makeReplicationProfileFixture,
-  readVersionedReplicationProfileTemplate,
-  replicationProfileFixtureTemplate,
+  removeReplicationProfileFixture,
+  replicationProfileTemplateFile,
+  SHIPPED_REPLICATION_PROFILE_TEMPLATES_DIRECTORY,
   templateExists,
-  writeRawReplicationProfileTemplate,
+  writeRawReplicationProfileModel,
+  writeStoredReplicationProfileModel,
 } from '../../../utils/replication-profile-fixtures';
 import * as fs from 'fs';
-import { Repository } from 'typeorm';
+import * as path from 'path';
 
 describe(describeName('Replication Profile Secret Guard Unit Tests'), () => {
   before(async () => {
@@ -82,85 +77,78 @@ describe(describeName('Replication Profile Secret Guard Unit Tests'), () => {
   });
 
   describe('shipped definitions', () => {
-    it('should not contain secret-like fields in the shipped presets and templates', () => {
+    it('should not contain secret-like fields in the shipped templates', () => {
       const templates = fs
-        .readdirSync(getReplicationProfileTemplatesDirectory())
+        .readdirSync(SHIPPED_REPLICATION_PROFILE_TEMPLATES_DIRECTORY)
         .filter((fileName) => fileName.endsWith('.json'));
 
-      expect(templates).to.include(defaultReplicationProfile.path);
-      expect(findSecretLikePaths(defaultReplicationProfile)).to.deep.eq([]);
+      expect(templates).to.include('default.json');
       for (const fileName of templates) {
-        expect(
-          findSecretLikePaths(readVersionedReplicationProfileTemplate(fileName)),
-          fileName,
-        ).to.deep.eq([]);
+        const file = path.join(SHIPPED_REPLICATION_PROFILE_TEMPLATES_DIRECTORY, fileName);
+        expect(findSecretLikePaths(JSON.parse(fs.readFileSync(file, 'utf8'))), fileName).to.deep.eq(
+          [],
+        );
       }
     });
   });
 
   describe('profile templates', () => {
-    let repository: Repository<ReplicationProfile>;
     let code: string;
 
-    const makeProfile = (model: Record<string, unknown>): ReplicationProfile =>
+    const makeProfile = (model: Record<string, unknown>): Promise<ReplicationProfile> =>
       makeReplicationProfileFixture({ code, name: 'Secret guard test profile', model });
 
     beforeEach(() => {
-      repository = db.getSource().manager.getRepository(ReplicationProfile);
       code = `secret-guard-${Date.now()}-${Math.round(Math.random() * 100000)}`;
     });
 
-    it('should reject writing a template whose definition contains secrets', () => {
-      expect(() => makeProfile({ options: { password: 'super-secret' } })).to.throw(
+    afterEach(() => {
+      removeReplicationProfileFixture({ userId: 1, code });
+    });
+
+    it('should reject writing a template whose definition contains secrets', async () => {
+      await expect(makeProfile({ options: { password: 'super-secret' } })).to.be.rejectedWith(
         ProfileSecretPersistenceError,
       );
-      expect(templateExists(replicationProfileFixtureTemplate({ code }))).to.be.false;
+      expect(templateExists({ userId: 1, code })).to.be.false;
     });
 
     it('should reject overwriting a template with secret-like fields', async () => {
-      const profile = await repository.save(makeProfile({ replicate: {}, options: {} }));
+      const profile = await makeProfile({ replicate: {}, options: {} });
 
       expect(() =>
-        writeReplicationProfileModel(profile, {
+        writeStoredReplicationProfileModel(profile, {
           options: { sshKey: '-----BEGIN OPENSSH PRIVATE KEY-----' },
         }),
       ).to.throw(ProfileSecretPersistenceError);
 
-      const template = fs.readFileSync(resolveReplicationProfileTemplatePath(profile), 'utf8');
+      const template = fs.readFileSync(replicationProfileTemplateFile(profile), 'utf8');
       expect(template).not.to.contain('OPENSSH PRIVATE KEY');
-      expect(loadReplicationProfileModel(profile)).to.deep.eq({ replicate: {}, options: {} });
-
-      await repository.delete(profile.id);
+      expect(loadStoredReplicationProfileModel(profile)).to.deep.eq({ replicate: {}, options: {} });
     });
 
     it('should keep accepting clean profile definitions', async () => {
-      const profile = await repository.save(
-        makeProfile({ replicate: { firewall: { policyRules: true } }, options: {} }),
-      );
-
-      expect(profile.id).to.be.a('number');
-      expect(loadReplicationProfileModel(profile)).to.deep.eq({
+      const profile = await makeProfile({
         replicate: { firewall: { policyRules: true } },
         options: {},
       });
 
-      await repository.delete(profile.id);
+      expect(profile.id).to.be.a('number');
+      expect(loadStoredReplicationProfileModel(profile)).to.deep.eq({
+        replicate: { firewall: { policyRules: true } },
+        options: {},
+      });
     });
 
     it('should reject loading a template edited to contain secrets', async () => {
-      const profile = await repository.save(makeProfile({ replicate: {}, options: {} }));
-      writeRawReplicationProfileTemplate(
-        profile,
-        JSON.stringify({ replicate: {}, options: { apiKey: 'leaked' } }),
-      );
+      const profile = await makeProfile({ replicate: {}, options: {} });
+      writeRawReplicationProfileModel(profile, { replicate: {}, options: { apiKey: 'leaked' } });
 
       const error = expectThrownAs(
-        () => loadReplicationProfileModel(profile),
+        () => loadStoredReplicationProfileModel(profile),
         ReplicationProfileTemplateException,
       );
       expect(error.reason).to.be.eq('invalid_model');
-
-      await repository.delete(profile.id);
     });
   });
 });

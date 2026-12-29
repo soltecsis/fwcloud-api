@@ -5,14 +5,13 @@ import db from '../../../../src/database/database-manager';
 import { Cluster } from '../../../../src/models/firewall/Cluster';
 import { Firewall } from '../../../../src/models/firewall/Firewall';
 import { FwCloud } from '../../../../src/models/fwcloud/FwCloud';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
-import {
-  loadReplicationProfileModel,
-  removeReplicationProfileModel,
-  resolveReplicationProfileTemplatePath,
-} from '../../../../src/models/replication-profile/replication-profile-template';
 import { User } from '../../../../src/models/user/User';
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
+import {
+  loadStoredReplicationProfileModel,
+  removeReplicationProfileFixtures,
+  replicationProfileTemplateFile,
+} from '../../../utils/replication-profile-fixtures';
 import { attachSession, createUser, generateSession } from '../../../utils/utils';
 
 describe(describeName('Replication profile topology conversion E2E Tests'), () => {
@@ -22,7 +21,6 @@ describe(describeName('Replication profile topology conversion E2E Tests'), () =
   let clouds: FwCloud[];
   let code: string;
   const manager = () => db.getSource().manager;
-  const profiles = () => manager().getRepository(ReplicationProfile);
   const base = (cloud: FwCloud) => `/fwclouds/${cloud.id}/profiles`;
 
   beforeEach(async () => {
@@ -39,10 +37,7 @@ describe(describeName('Replication profile topology conversion E2E Tests'), () =
   });
 
   afterEach(async () => {
-    for (const profile of await profiles().find({ where: { code, userId: owner.id } })) {
-      removeReplicationProfileModel(profile);
-      await profiles().delete(profile.id);
-    }
+    removeReplicationProfileFixtures(owner.id);
   });
 
   async function target(kind: 'firewall' | 'cluster') {
@@ -93,13 +88,13 @@ describe(describeName('Replication profile topology conversion E2E Tests'), () =
     await request(app.express)
       .post(base(clouds[0]))
       .set('Cookie', [cookie])
-      .send({ name: 'Topology conversion', code, scope: 'generic', targetKind: kind, model })
+      .send({ name: 'Topology conversion', code, targetKind: kind, model })
       .expect(201);
-    const profile = await profiles().findOneByOrFail({ code, userId: owner.id });
+    const profile = { userId: owner.id, code };
     return {
       profile,
-      model: loadReplicationProfileModel(profile),
-      content: fs.readFileSync(resolveReplicationProfileTemplatePath(profile), 'utf8'),
+      model: loadStoredReplicationProfileModel(profile),
+      content: fs.readFileSync(replicationProfileTemplateFile(profile), 'utf8'),
     };
   }
 
@@ -132,8 +127,8 @@ describe(describeName('Replication profile topology conversion E2E Tests'), () =
     const [created] = await rules(destination.firewall, 'Firewall policy on cluster');
     expect(created).to.include({ firewall: destination.firewall.id, fw_apply_to: null });
     expect(await rules(destination.backup, 'Firewall policy on cluster')).to.deep.eq([]);
-    expect(loadReplicationProfileModel(saved.profile)).to.deep.eq(saved.model);
-    expect(fs.readFileSync(resolveReplicationProfileTemplatePath(saved.profile), 'utf8')).to.eq(
+    expect(loadStoredReplicationProfileModel(saved.profile)).to.deep.eq(saved.model);
+    expect(fs.readFileSync(replicationProfileTemplateFile(saved.profile), 'utf8')).to.eq(
       saved.content,
     );
   });
@@ -192,8 +187,8 @@ describe(describeName('Replication profile topology conversion E2E Tests'), () =
       comment: 'Preserved VRRP',
       fw_apply_to: null,
     });
-    expect(loadReplicationProfileModel(saved.profile)).to.deep.eq(saved.model);
-    expect(fs.readFileSync(resolveReplicationProfileTemplatePath(saved.profile), 'utf8')).to.eq(
+    expect(loadStoredReplicationProfileModel(saved.profile)).to.deep.eq(saved.model);
+    expect(fs.readFileSync(replicationProfileTemplateFile(saved.profile), 'utf8')).to.eq(
       saved.content,
     );
   });

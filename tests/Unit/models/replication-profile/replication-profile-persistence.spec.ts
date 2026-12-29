@@ -1,41 +1,54 @@
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
 import db from '../../../../src/database/database-manager';
-import defaultReplicationProfile from '../../../../src/models/replication-profile/presets/default-replication-profile.v1.json';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
-import { ReplicationProfileValidationException } from '../../../../src/models/replication-profile/replication-profile-validation.service';
 import { FwCloud } from '../../../../src/models/fwcloud/FwCloud';
-import StringHelper from '../../../../src/utils/string.helper';
+import { isBuiltinReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
 import {
-  ReplicationProfileFixture,
+  createReplicationProfileTemplate,
+  findReplicationProfileTemplate,
+  getUserReplicationProfileTemplatesDirectory,
+  type ReplicationProfileTemplateDocument,
+} from '../../../../src/models/replication-profile/replication-profile-template';
+import StringHelper from '../../../../src/utils/string.helper';
+import { ReplicationProfileService } from '../../../../src/models/replication-profile/replication-profile.service';
+import {
+  loadStoredReplicationProfileModel,
+  makeCustomReplicationProfilePayload,
   makeReplicationProfileFixture,
-  replicationProfileFixtureTemplate,
+  readShippedReplicationProfileTemplate,
+  removeReplicationProfileFixtures,
+  replicationProfileTemplateFile,
+  storedReplicationProfile,
+  storedReplicationProfileVersion,
   templateExists,
 } from '../../../utils/replication-profile-fixtures';
 import { createUser } from '../../../utils/utils';
-import { loadReplicationProfileModel } from '../../../../src/models/replication-profile/replication-profile-template';
-import { Like, QueryFailedError, Repository } from 'typeorm';
+import * as fs from 'fs';
+import { Repository } from 'typeorm';
 
 describe(describeName('Replication Profile Persistence (user scope) Unit Tests'), () => {
-  let repository: Repository<ReplicationProfile>;
   let fwCloudRepository: Repository<FwCloud>;
-  let fwCloudA: FwCloud;
-  let fwCloudB: FwCloud;
   let codePrefix: string;
   let userId: number;
   let otherUserId: number;
 
-  const makeProfile = (overrides: Partial<ReplicationProfileFixture> = {}): ReplicationProfile =>
-    makeReplicationProfileFixture({
-      code: `${codePrefix}profile`,
-      name: 'Custom profile',
-      scope: 'custom',
-      userId: overrides.isBuiltin ? null : userId,
-      model: {
-        compatibility: { targetKinds: ['firewall'] },
-        roleAssignments: { interfaceRoles: ['wan', 'lan'] },
+  const document = (code: string, templateId = 1_000_000): ReplicationProfileTemplateDocument => ({
+    format: 'fwcloud-replication-profile-template',
+    formatVersion: 1,
+    templateId,
+    code,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    versions: {
+      latest: {
+        revision: 1,
+        name: 'Custom profile',
+        description: null,
+        category: 'office',
+        targetKind: 'firewall',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        model: { replicate: {}, options: {} },
       },
-      ...overrides,
-    });
+    },
+  });
 
   const newFwCloud = (): Promise<FwCloud> =>
     fwCloudRepository.save(
@@ -52,187 +65,107 @@ describe(describeName('Replication Profile Persistence (user scope) Unit Tests')
   });
 
   beforeEach(async () => {
-    repository = db.getSource().manager.getRepository(ReplicationProfile);
     fwCloudRepository = db.getSource().manager.getRepository(FwCloud);
     codePrefix = `rp-persist-${Date.now()}-${Math.round(Math.random() * 100000)}-`;
 
     userId = (await createUser({ role: 0 })).id;
     otherUserId = (await createUser({ role: 0 })).id;
-    fwCloudA = await newFwCloud();
-    fwCloudB = await newFwCloud();
   });
 
-  afterEach(async () => {
-    await repository.delete({ code: Like(`${codePrefix}%`) });
+  afterEach(() => {
+    removeReplicationProfileFixtures(userId);
+    removeReplicationProfileFixtures(otherUserId);
   });
 
-  it('should keep the built-in default preset global and unchanged', async () => {
-    const preset = await repository.findOne({
-      where: { code: defaultReplicationProfile.code, version: defaultReplicationProfile.version },
+  it('should ship the default template as a built-in one, without an owner', () => {
+    const preset = storedReplicationProfileVersion({ userId: null, code: 'default' });
+
+    expect(isBuiltinReplicationProfile(preset)).to.be.true;
+    expect(preset).to.include({
+      id: 1,
+      code: 'default',
+      version: 1,
+      userId: null,
+      path: 'default.json',
+      category: null,
     });
-
-    expect(preset).not.to.be.null;
-    expect(preset.isBuiltin).to.be.true;
-    expect(preset.fwCloudId).to.be.null;
-    expect(preset.userId).to.be.null;
-    expect(preset.path).to.be.eq(defaultReplicationProfile.path);
-    expect(preset.category).to.be.null;
-    expect(preset.created_by).to.be.null;
-    expect(preset.updated_by).to.be.null;
-  });
-
-  it('should store the template path instead of the model', async () => {
-    const columns: Array<{ Field: string; Type: string; Null: string }> = await db
-      .getSource()
-      .query('SHOW COLUMNS FROM replication_profiles');
-    const pathColumn = columns.find((column) => column.Field === 'path');
-
-    expect(columns.map((column) => column.Field)).not.to.include('model');
-    expect(pathColumn.Type).to.be.eq('varchar(512)');
-    expect(pathColumn.Null).to.be.eq('NO');
-  });
-
-  it('should persist a custom profile owned by a user, with the FWCloud it was created from', async () => {
-    const saved = await repository.save(
-      makeProfile({
-        code: `${codePrefix}scoped`,
-        fwCloudId: fwCloudA.id,
-        category: 'office',
-        created_by: 7,
-        updated_by: 7,
-      }),
+    expect(storedReplicationProfile({ userId: null, code: 'default' }).document).to.deep.eq(
+      readShippedReplicationProfileTemplate(),
     );
-
-    const reloaded = await repository.findOneOrFail({ where: { id: saved.id } });
-
-    expect(reloaded.isBuiltin).to.be.false;
-    expect(reloaded.fwCloudId).to.be.eq(fwCloudA.id);
-    expect(reloaded.userId).to.be.eq(userId);
-    expect(reloaded.category).to.be.eq('office');
-    expect(reloaded.created_by).to.be.eq(7);
-    expect(reloaded.updated_by).to.be.eq(7);
   });
 
-  it('should not save a custom profile without an owner', async () => {
-    for (const owner of [null, undefined, 0, -1]) {
-      const profile = makeProfile({ code: `${codePrefix}no-owner` });
-      profile.userId = owner;
-
-      await expect(repository.save(profile), String(owner)).to.be.rejectedWith(
-        'Custom replication profiles require an owner.',
-      );
+  it('should keep the templates in files, with no table in the database', async () => {
+    for (const table of ['replication_profiles', 'profile_object_binding']) {
+      expect(await db.getSource().query('SHOW TABLES LIKE ?', [table])).to.be.empty;
     }
-
-    expect(await repository.findOne({ where: { code: `${codePrefix}no-owner` } })).to.be.null;
   });
 
-  it('should not save a built-in profile with an owner', async () => {
-    const profile = makeProfile({ code: `${codePrefix}owned-builtin`, isBuiltin: true });
-    profile.userId = userId;
+  it('should store a custom template in the directory of its owner, whatever FWCloud it came from', async () => {
+    const code = `${codePrefix}scoped`;
+    const saved = await makeReplicationProfileFixture({ code, userId, category: 'office' });
 
-    await expect(repository.save(profile)).to.be.rejectedWith(
-      'Built-in replication profiles cannot have an owner.',
+    expect(saved).to.include({ userId, code, category: 'office', versionSlot: 'latest' });
+    expect(saved.path).to.eq(`${userId}/${code}.json`);
+    expect(replicationProfileTemplateFile(saved)).to.eq(
+      `${getUserReplicationProfileTemplatesDirectory(userId)}/${code}.json`,
     );
-    expect(await repository.findOne({ where: { code: profile.code } })).to.be.null;
+    expect(Object.keys(storedReplicationProfile(saved).document)).not.to.include.members([
+      'fwCloudId',
+      'scope',
+      'userId',
+    ]);
   });
 
-  it('should reject invalid profile definitions before writing their template', async () => {
-    const code = `${codePrefix}invalid-definition`;
-
-    expect(() =>
-      makeProfile({
-        code,
-        fwCloudId: fwCloudA.id,
-        targetKind: 'firewall',
-        model: {
-          compatibility: { target_kinds: ['cluster'] },
-          provision: {
-            interfaces: [
-              { name: 'eth0', role: 'wan' },
-              { name: 'eth1', role: 'wan' },
-            ],
-          },
-        },
-      }),
-    ).to.throw(ReplicationProfileValidationException);
-
-    expect(templateExists(replicationProfileFixtureTemplate({ code, userId }))).to.be.false;
+  it('should not write a custom template without an owner', () => {
+    const code = `${codePrefix}no-owner`;
+    for (const owner of [null, undefined, 0, -1, 1.5]) {
+      expect(() => createReplicationProfileTemplate(owner as number, document(code)), String(owner))
+        .to.throw('A user is required to manage custom replication profiles.')
+        .with.property('status', 403);
+    }
+    expect(fs.existsSync(getUserReplicationProfileTemplatesDirectory(0))).to.be.false;
   });
 
-  it('should allow the same code+version to two different users, even in one FWCloud', async () => {
-    const owned = await repository.save(
-      makeProfile({ code: `${codePrefix}shared`, version: 1, fwCloudId: fwCloudA.id }),
+  it('should allow the same code to two different users', async () => {
+    const code = `${codePrefix}shared`;
+    const owned = await makeReplicationProfileFixture({ code, userId });
+    const foreign = await makeReplicationProfileFixture({ code, userId: otherUserId });
+
+    expect(owned.id).not.to.eq(foreign.id);
+    expect(owned.path).not.to.eq(foreign.path);
+    expect(findReplicationProfileTemplate(userId, code).document.templateId).to.eq(owned.id);
+    expect(findReplicationProfileTemplate(otherUserId, code).document.templateId).to.eq(foreign.id);
+  });
+
+  it('should never replace a template when one with the same code is created for the same user', async () => {
+    const code = `${codePrefix}dup`;
+    createReplicationProfileTemplate(userId, document(code));
+    const content = fs.readFileSync(replicationProfileTemplateFile({ userId, code }), 'utf8');
+
+    expect(() => createReplicationProfileTemplate(userId, document(code, 1_000_001)))
+      .to.throw('A template file with this code already exists for this user.')
+      .with.property('status', 409);
+    expect(fs.readFileSync(replicationProfileTemplateFile({ userId, code }), 'utf8')).to.eq(
+      content,
     );
-    const foreign = await repository.save(
-      makeProfile({
-        code: `${codePrefix}shared`,
-        version: 1,
-        fwCloudId: fwCloudA.id,
-        userId: otherUserId,
-      }),
-    );
-
-    expect(owned.id).to.be.a('number');
-    expect(foreign.id).to.be.a('number');
-    expect(owned.id).not.to.be.eq(foreign.id);
-    expect(owned.path).not.to.be.eq(foreign.path);
   });
 
-  it('should reject a duplicate code+version for the same user, also in another FWCloud', async () => {
-    await repository.save(
-      makeProfile({ code: `${codePrefix}dup`, version: 1, fwCloudId: fwCloudA.id }),
-    );
-
-    await expect(
-      repository.save(
-        makeProfile({ code: `${codePrefix}dup`, version: 1, fwCloudId: fwCloudB.id }),
-      ),
-    ).to.be.rejectedWith(QueryFailedError);
-  });
-
-  it('should keep built-in/global profiles globally unique', async () => {
-    await repository.save(
-      makeProfile({ code: `${codePrefix}global`, version: 1, isBuiltin: true, fwCloudId: null }),
-    );
-
-    await expect(
-      repository.save(
-        makeProfile({ code: `${codePrefix}global`, version: 1, isBuiltin: true, fwCloudId: null }),
-      ),
-    ).to.be.rejectedWith(QueryFailedError);
-  });
-
-  it('should block deleting a user that still owns custom profiles (ON DELETE RESTRICT)', async () => {
-    await repository.save(makeProfile({ code: `${codePrefix}restrict` }));
-
-    await expect(
-      db.getSource().query('DELETE FROM user WHERE id = ?', [userId]),
-    ).to.be.rejectedWith(QueryFailedError);
-  });
-
-  it('should keep custom profiles and their templates when the FWCloud they were created from is removed', async () => {
+  it('should keep custom templates when the FWCloud they were created from is removed', async () => {
     const fwCloud = await newFwCloud();
-    const custom = await repository.save(
-      makeProfile({ code: `${codePrefix}kept`, fwCloudId: fwCloud.id }),
+    const service = await testSuite.app.getService<ReplicationProfileService>(
+      ReplicationProfileService.name,
     );
-    const model = loadReplicationProfileModel(custom);
+    const custom = await service.createCustomProfile(
+      makeCustomReplicationProfilePayload(codePrefix, { code: `${codePrefix}kept` }) as never,
+      { fwCloudId: fwCloud.id, userId },
+    );
+    const model = loadStoredReplicationProfileModel(custom);
 
-    const managedFwCloud = await FwCloud.findOneOrFail({ where: { id: fwCloud.id } });
-    await managedFwCloud.remove();
+    await (await FwCloud.findOneOrFail({ where: { id: fwCloud.id } })).remove();
 
     expect(await fwCloudRepository.findOne({ where: { id: fwCloud.id } })).to.be.null;
-
-    const reloaded = await repository.findOneOrFail({ where: { id: custom.id } });
-    expect(reloaded.fwCloudId).to.be.null;
-    expect(reloaded.userId).to.be.eq(userId);
-    expect(reloaded.path).to.be.eq(custom.path);
-    expect(loadReplicationProfileModel(reloaded)).to.deep.eq(model);
-
-    const preset = await repository.findOne({
-      where: { code: defaultReplicationProfile.code, version: defaultReplicationProfile.version },
-    });
-    expect(preset).not.to.be.null;
-    expect(preset.fwCloudId).to.be.null;
-    expect(preset.userId).to.be.null;
+    expect(templateExists(custom)).to.be.true;
+    expect(storedReplicationProfileVersion(custom)).to.deep.eq(custom);
+    expect(loadStoredReplicationProfileModel(custom)).to.deep.eq(model);
   });
 });
