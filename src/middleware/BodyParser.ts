@@ -31,7 +31,8 @@ export class BodyParser extends Middleware {
   public async handle(req: Request, res: Response, next: NextFunction): Promise<void> {
     const profileImport =
       req.method === 'POST' &&
-      /^\/(?:api\/)?fwclouds\/[^/]+\/(?:assistant\/)?profiles\/import\/?$/.test(req.path);
+      // Express routes ignore case: so does the import limit.
+      /^\/(?:api\/)?fwclouds\/[^/]+\/(?:assistant\/)?profiles\/import\/?$/i.test(req.path);
     if (!profileImport) {
       this.parser(req, res, next);
       return;
