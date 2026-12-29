@@ -11,17 +11,15 @@ import { PolicyRule, PolicyRuleOptMask } from '../../../../src/models/policy/Pol
 import { PolicyTypesMap } from '../../../../src/models/policy/PolicyType';
 import { PolicyRuleService } from '../../../../src/policy-rule/policy-rule.service';
 import { getProvisionRulePositions } from '../../../../src/models/replication-profile/policy-replication.service';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
-import {
-  loadReplicationProfileModel,
-  removeReplicationProfileModel,
-  resolveReplicationProfileTemplatePath,
-} from '../../../../src/models/replication-profile/replication-profile-template';
 import { User } from '../../../../src/models/user/User';
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
 import {
+  loadStoredReplicationProfileModel,
   makeReplicationSide,
+  removeReplicationProfileFixtures,
+  replicationProfileTemplateFile,
   type ReplicationSide,
+  storedReplicationProfileModel,
 } from '../../../utils/replication-profile-fixtures';
 import { attachSession, createUser, generateSession } from '../../../utils/utils';
 
@@ -51,12 +49,10 @@ describe(describeName('Replication profile disabled rules E2E Tests'), () => {
   let code: string;
 
   const manager = () => db.getSource().manager;
-  const profiles = () => manager().getRepository(ReplicationProfile);
   const catalog = (cloud: FwCloud) => `/fwclouds/${cloud.id}/profiles`;
   const states = (rules: { comment: string; active?: boolean }[]) =>
     rules.map((rule) => [rule.comment, rule.active]);
-  const latest = (userId: number) =>
-    profiles().findOneByOrFail({ code, userId, versionSlot: 'latest' });
+  const latest = (userId: number) => ({ userId, code });
   const forwardRules = (firewall: Firewall) =>
     manager().query(
       'SELECT id, comment, action, active, options, negate, time_start, time_end, fw_apply_to FROM policy_r WHERE firewall = ? AND type = ? AND special = 0 ORDER BY rule_order',
@@ -79,12 +75,8 @@ describe(describeName('Replication profile disabled rules E2E Tests'), () => {
   });
 
   afterEach(async () => {
-    for (const profile of await profiles().find({
-      where: [{ userId: owner.id }, { userId: importer.id }],
-    })) {
-      removeReplicationProfileModel(profile);
-      await profiles().delete(profile.id);
-    }
+    removeReplicationProfileFixtures(owner.id);
+    removeReplicationProfileFixtures(importer.id);
   });
 
   const makeSide = (cloud: FwCloud, kind: 'firewall' | 'cluster', label: string) =>
@@ -210,16 +202,14 @@ describe(describeName('Replication profile disabled rules E2E Tests'), () => {
             source: { kind: sourceKind, id: source.id },
             name: 'Disabled rules',
             code,
-            scope: 'generic',
           })
           .expect(201);
         expect(captured.body.data.warnings).to.deep.eq([]);
-        const file = resolveReplicationProfileTemplatePath(await latest(owner.id));
-        const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const stored = storedReplicationProfileModel(latest(owner.id));
         expect(states(stored.provision.rules)).to.deep.eq(EXPECTED);
         expect(stored).not.to.have.property('policyStructure');
         const sshReference = stored.objectReferences.find(
-          (reference) => reference.sourceObjectId === ssh.id,
+          (reference) => reference.sourceName === ssh.name,
         );
         expect(sshReference).to.include({ objectType: 'tcp', sourceName: ssh.name });
         expect(stored.provision.rules[1]).to.deep.include({
@@ -256,12 +246,11 @@ describe(describeName('Replication profile disabled rules E2E Tests'), () => {
           .send({
             name: 'Disabled rules',
             targetKind: sourceKind,
-            scope: 'generic',
             category: 'Custom',
             model: { ...detail.body.data.model, options: { description: 'Edited' } },
           })
           .expect(201);
-        const saved = loadReplicationProfileModel(await latest(owner.id));
+        const saved = loadStoredReplicationProfileModel(latest(owner.id));
         expect(saved.provision).to.deep.eq(stored.provision);
         expect(saved).not.to.have.property('policyStructure');
         const exported = await request(app.express)
@@ -274,12 +263,12 @@ describe(describeName('Replication profile disabled rules E2E Tests'), () => {
           .set('Cookie', [importerCookie])
           .send(exported.body)
           .expect(201);
-        expect(loadReplicationProfileModel(await latest(importer.id)).provision).to.deep.eq(
+        expect(loadStoredReplicationProfileModel(latest(importer.id)).provision).to.deep.eq(
           stored.provision,
         );
 
         // The preview plans every rule with its state and writes nothing.
-        const importedFile = resolveReplicationProfileTemplatePath(await latest(importer.id));
+        const importedFile = replicationProfileTemplateFile(latest(importer.id));
         const jsonBeforeApply = fs.readFileSync(importedFile, 'utf8');
         const destination = await makeSide(destinationCloud, targetKind, 'destination');
         const apply = (mode: 'dry_run' | 'replace_defaults') =>

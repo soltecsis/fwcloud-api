@@ -175,10 +175,6 @@ export class ReplicationProfileApplyDto {
   @IsObject()
   objectReplacements?: Record<string, ProfileObjectReplacement>;
 
-  @IsOptional()
-  @IsString()
-  scope?: string;
-
   /**
    * Transient runtime credentials of the wizard flow. They are forwarded to
    * the application service as runtime input only and are never persisted.

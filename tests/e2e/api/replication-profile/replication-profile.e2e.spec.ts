@@ -16,11 +16,11 @@ import {
   PROFILE_CREATE_AUDIT_CALL,
   PROFILE_REMOVE_AUDIT_CALL,
 } from '../../../../src/models/replication-profile/replication-profile.service';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
 import {
-  loadReplicationProfileModel,
-  removeReplicationProfileModel,
-} from '../../../../src/models/replication-profile/replication-profile-template';
+  isBuiltinReplicationProfile,
+  type ReplicationProfile,
+} from '../../../../src/models/replication-profile/replication-profile.model';
+import { getUserReplicationProfileTemplatesDirectory } from '../../../../src/models/replication-profile/replication-profile-template';
 import { User } from '../../../../src/models/user/User';
 import { OpenVPN } from '../../../../src/models/vpn/openvpn/OpenVPN';
 import { Ca } from '../../../../src/models/vpn/pki/Ca';
@@ -30,12 +30,19 @@ import { describeName, expect, testSuite } from '../../../mocha/global-setup';
 import { attachSession, createUser, generateSession } from '../../../utils/utils';
 import {
   ReplicationProfileFixture,
+  loadStoredReplicationProfileModel,
   makeCustomReplicationProfilePayload,
   makeReplicationProfileFixture,
+  removeReplicationProfileFixture,
+  storedReplicationProfile,
+  storedReplicationProfileCodes,
+  storedReplicationProfileVersion,
   templateExists,
+  writeRawReplicationProfileModel,
+  writeRawReplicationProfileTemplate,
 } from '../../../utils/replication-profile-fixtures';
+import * as fs from 'fs';
 import request = require('supertest');
-import { Like, Repository } from 'typeorm';
 
 describe(describeName('Replication Profile E2E Tests'), () => {
   let app: Application;
@@ -43,23 +50,41 @@ describe(describeName('Replication Profile E2E Tests'), () => {
   let otherUser: User;
   let adminUserSessionId: string;
   let fwCloud: FwCloud;
-  let repository: Repository<ReplicationProfile>;
   let codePrefix: string;
+  let builtinCodes: string[];
 
-  const makeProfile = (overrides: Partial<ReplicationProfileFixture> = {}): ReplicationProfile =>
-    makeReplicationProfileFixture({
+  /** A model the validator rejects, as one stored before a stricter validator. */
+  const invalidModel = { compatibility: { target_kinds: ['gateway'] } };
+
+  const makeProfile = (
+    overrides: Partial<ReplicationProfileFixture> = {},
+  ): Promise<ReplicationProfile> => {
+    const fixture = {
       code: `${codePrefix}profile`,
-      fwCloudId: fwCloud?.id ?? null,
       userId: overrides.isBuiltin ? null : adminUser.id,
       ...overrides,
-    });
+    };
+    if (fixture.isBuiltin) builtinCodes.push(fixture.code);
+    return makeReplicationProfileFixture(fixture);
+  };
+  /** One after the other: each fixture takes the next free template id. */
+  const makeProfiles = async (
+    ...fixtures: Array<Partial<ReplicationProfileFixture>>
+  ): Promise<ReplicationProfile[]> => {
+    const profiles: ReplicationProfile[] = [];
+    for (const fixture of fixtures) profiles.push(await makeProfile(fixture));
+    return profiles;
+  };
+  /** The latest version of a template of the administrator, as stored. */
+  const storedProfile = (code: string): ReplicationProfile =>
+    storedReplicationProfileVersion({ userId: adminUser.id, code });
 
   const makeCreatePayload = (overrides: Record<string, unknown> = {}): Record<string, unknown> =>
     makeCustomReplicationProfilePayload(codePrefix, overrides);
 
   beforeEach(async () => {
     app = testSuite.app;
-    repository = db.getSource().manager.getRepository(ReplicationProfile);
+    builtinCodes = [];
     codePrefix = `rp-e2e-${Date.now()}-${Math.round(Math.random() * 100000)}-`;
 
     adminUser = await createUser({ role: 1 });
@@ -72,8 +97,15 @@ describe(describeName('Replication Profile E2E Tests'), () => {
       .save({ name: StringHelper.randomize(10), locked: false, locked_by: null });
   });
 
-  afterEach(async () => {
-    await repository.delete({ code: Like(`${codePrefix}%`) });
+  afterEach(() => {
+    // Every user of a test is new: removing their directories also removes broken files.
+    for (const user of [adminUser, otherUser]) {
+      fs.rmSync(getUserReplicationProfileTemplatesDirectory(user.id), {
+        recursive: true,
+        force: true,
+      });
+    }
+    for (const code of builtinCodes) removeReplicationProfileFixture({ userId: null, code });
   });
 
   describe('POST /fwclouds/:fwcloud/profiles/validate', () => {
@@ -109,7 +141,6 @@ describe(describeName('Replication Profile E2E Tests'), () => {
             },
             name: 'Profile',
             description: null,
-            scope: 'fwcloud',
             category: 'Custom',
           })
           .expect(200)
@@ -145,22 +176,25 @@ describe(describeName('Replication Profile E2E Tests'), () => {
             name: `${codePrefix}Basic LAN-WAN profile`,
             description: 'Creates WAN/LAN interfaces and allows LAN to WAN traffic.',
             targetKind: 'firewall',
-            scope: 'generic',
             category: 'Custom',
             is_built_in: false,
-            is_active: true,
-            is_deprecated: false,
-            fwcloud_id: fwCloud.id,
+            user_id: adminUser.id,
           });
-          expect(result.id).to.be.a('number');
+          expect(result).not.to.have.any.keys(
+            'scope',
+            'is_active',
+            'is_deprecated',
+            'fwcloud_id',
+            'createdBy',
+            'updatedBy',
+          );
+          expect(result.id).to.be.at.least(1000);
+          expect(result.templateId).to.eq(result.id);
           expect(result.model.provision.interfaces).to.have.length(2);
 
-          const persisted = await repository.findOneOrFail({ where: { id: result.id } });
-          expect(persisted.isBuiltin).to.be.false;
-          expect(persisted.isActive).to.be.true;
-          expect(persisted.isDeprecated).to.be.false;
-          expect(persisted.fwCloudId).to.be.eq(fwCloud.id);
-          expect(persisted.userId).to.be.eq(adminUser.id);
+          const persisted = storedProfile(expectedCode);
+          expect(persisted.id).to.be.eq(result.id);
+          expect(persisted.path).to.be.eq(`${adminUser.id}/${expectedCode}.json`);
         });
 
       await request(app.express)
@@ -173,7 +207,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
           expect(result).to.include({
             code: expectedCode,
             is_built_in: false,
-            fwcloud_id: fwCloud.id,
+            user_id: adminUser.id,
           });
         });
     });
@@ -189,7 +223,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
             code: `${codePrefix}explicit`,
             version: 'latest',
             is_built_in: false,
-            fwcloud_id: fwCloud.id,
+            user_id: adminUser.id,
           });
         });
     });
@@ -223,6 +257,21 @@ describe(describeName('Replication Profile E2E Tests'), () => {
       });
 
       await auditRepository.delete({ call: PROFILE_CREATE_AUDIT_CALL });
+    });
+
+    it('should reject the scope that templates no longer have', async () => {
+      const code = `${codePrefix}scoped`;
+
+      await request(app.express)
+        .post(`/fwclouds/${fwCloud.id}/profiles`)
+        .set('Cookie', [attachSession(adminUserSessionId)])
+        .send(makeCreatePayload({ code, scope: 'generic' }))
+        .expect(422)
+        .then((response) => {
+          expect(response.body.errors).to.have.property('scope');
+        });
+
+      expect(storedReplicationProfileCodes(adminUser.id)).to.deep.eq([]);
     });
 
     it('should reject invalid profile definitions through the centralized validator', async () => {
@@ -304,17 +353,12 @@ describe(describeName('Replication Profile E2E Tests'), () => {
             version: 'latest',
             name: 'Edge firewall snapshot',
             targetKind: 'firewall',
-            scope: 'fwcloud',
             is_built_in: false,
-            is_active: true,
-            fwcloud_id: fwCloud.id,
+            user_id: adminUser.id,
           });
           expect(result.warnings).to.deep.eq([]);
-          expect(result.model.sourceRef).to.include({
-            kind: 'firewall',
-            id: firewall.id,
-            name: firewall.name,
-          });
+          expect(result.model.sourceRef).to.include({ kind: 'firewall', name: firewall.name });
+          expect(result.model.sourceRef).not.to.have.property('id');
           expect(result.model.provision.interfaces).to.deep.eq([
             { name: 'eth0', role: 'wan', addresses: [] },
           ]);
@@ -330,10 +374,8 @@ describe(describeName('Replication Profile E2E Tests'), () => {
             },
           ]);
 
-          const persisted = await repository.findOneOrFail({ where: { code, version: 1 } });
-          expect(persisted.fwCloudId).to.be.eq(fwCloud.id);
-          expect(persisted.userId).to.be.eq(adminUser.id);
-          expect(persisted.isBuiltin).to.be.false;
+          const persisted = storedProfile(code);
+          expect(persisted).to.include({ id: result.id, version: 1, userId: adminUser.id });
         });
     });
 
@@ -365,9 +407,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .send({ source: { kind: 'firewall', id: source.id }, name: 'Firewall settings', code })
         .expect(201);
       expect(capture.body.data.model.firewallSettings).to.deep.eq(capturedSettings);
-      const persisted = loadReplicationProfileModel(
-        await repository.findOneByOrFail({ code, versionSlot: 'latest' }),
-      );
+      const persisted = loadStoredReplicationProfileModel(storedProfile(code));
       expect(persisted.firewallSettings).to.deep.eq(capturedSettings);
       expect(JSON.stringify(persisted)).not.to.include(installSecret);
 
@@ -375,7 +415,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         request(app.express)
           .post(`${profileUrl}/versions`)
           .set('Cookie', cookie)
-          .send(makeCreatePayload({ name, scope: 'fwcloud', model }))
+          .send(makeCreatePayload({ name, model }))
           .expect(201);
       const oldClientModel = { ...persisted };
       delete oldClientModel.firewallSettings;
@@ -513,11 +553,9 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         })
         .expect(201);
       expect(captured.body.data.model.firewallSettings.options).to.eq(options);
-      expect(
-        loadReplicationProfileModel(
-          await repository.findOneByOrFail({ code, versionSlot: 'latest' }),
-        ).firewallSettings.options,
-      ).to.eq(options);
+      expect(loadStoredReplicationProfileModel(storedProfile(code)).firewallSettings.options).to.eq(
+        options,
+      );
 
       for (const mode of ['dry_run', 'merge'] as const) {
         const blocked = await request(app.express)
@@ -592,7 +630,6 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .send(
           makeCreatePayload({
             name: detail.body.data.name,
-            scope: 'fwcloud',
             model: editedModel,
           }),
         )
@@ -730,8 +767,9 @@ describe(describeName('Replication Profile E2E Tests'), () => {
       expect(result.model.parameters.find((entry) => entry.name === networkParam).default).to.eq(
         '10.90.0.2/24',
       );
-      const persisted = await repository.findOneOrFail({ where: { id: result.id } });
-      expect(loadReplicationProfileModel(persisted).vpnTemplate).to.deep.eq(vpn);
+      const persisted = storedProfile(result.code);
+      expect(persisted.id).to.eq(result.id);
+      expect(loadStoredReplicationProfileModel(persisted).vpnTemplate).to.deep.eq(vpn);
     });
 
     it('should reject requests without a session', async () => {
@@ -822,20 +860,18 @@ describe(describeName('Replication Profile E2E Tests'), () => {
     const cloneUrl = (code: string, version: string) =>
       `/fwclouds/${fwCloud.id}/profiles/${code}/${version}/clone`;
 
-    it('should clone a built-in profile into a custom FWCloud profile and audit the operation', async () => {
+    it('should clone a built-in profile into a custom profile of the user and audit the operation', async () => {
       const auditRepository = db.getSource().manager.getRepository(AuditLog);
       await auditRepository.delete({ call: PROFILE_CLONE_AUDIT_CALL });
       const marker = `${codePrefix}source-model-marker`;
       const sourcePayload = makeCreatePayload() as any;
       sourcePayload.model.provision.rules[0].comment = marker;
-      const builtIn = await repository.save(
-        makeProfile({
-          code: `${codePrefix}builtin-clone`,
-          isBuiltin: true,
-          fwCloudId: null,
-          model: sourcePayload.model,
-        }),
-      );
+      const builtIn = await makeProfile({
+        code: `${codePrefix}builtin-clone`,
+        isBuiltin: true,
+        model: sourcePayload.model,
+      });
+      const source = storedReplicationProfile(builtIn);
 
       await request(app.express)
         .post(cloneUrl(builtIn.code, builtIn.versionSlot))
@@ -850,13 +886,11 @@ describe(describeName('Replication Profile E2E Tests'), () => {
             version: 'latest',
             name: 'Built-in clone copy',
             is_built_in: false,
-            fwcloud_id: fwCloud.id,
+            user_id: adminUser.id,
           });
-          expect(result.model).to.deep.eq(loadReplicationProfileModel(builtIn));
-
-          const source = await repository.findOneOrFail({ where: { id: builtIn.id } });
-          expect(source.isBuiltin).to.be.true;
-          expect(source.fwCloudId).to.be.null;
+          expect(result.templateId).not.to.eq(builtIn.id);
+          expect(result.model).to.deep.eq(loadStoredReplicationProfileModel(builtIn));
+          expect(storedReplicationProfile(builtIn)).to.deep.eq(source);
         });
 
       const entries = await auditRepository.find({
@@ -884,9 +918,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
     it('should reject users without access to clone profiles and audit the failure', async () => {
       const auditRepository = db.getSource().manager.getRepository(AuditLog);
       await auditRepository.delete({ call: PROFILE_CLONE_AUDIT_CALL });
-      const profile = await repository.save(
-        makeProfile({ code: `${codePrefix}forbidden-clone`, fwCloudId: fwCloud.id }),
-      );
+      const profile = await makeProfile({ code: `${codePrefix}forbidden-clone` });
       const regularUser = await createUser({ role: 0 });
       const regularUserSessionId = generateSession(regularUser);
 
@@ -916,13 +948,10 @@ describe(describeName('Replication Profile E2E Tests'), () => {
     });
 
     it('should not clone custom profiles owned by another user', async () => {
-      const foreign = await repository.save(
-        makeProfile({
-          code: `${codePrefix}foreign-clone`,
-          fwCloudId: fwCloud.id,
-          userId: otherUser.id,
-        }),
-      );
+      const foreign = await makeProfile({
+        code: `${codePrefix}foreign-clone`,
+        userId: otherUser.id,
+      });
 
       await request(app.express)
         .post(cloneUrl(foreign.code, foreign.versionSlot))
@@ -930,19 +959,17 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .send({ code: `${codePrefix}foreign-clone-copy` })
         .expect(404);
 
-      const cloned = await repository.findOne({
-        where: { code: `${codePrefix}foreign-clone-copy`, fwCloudId: fwCloud.id },
-      });
-      expect(cloned).to.be.null;
+      expect(storedReplicationProfileCodes(adminUser.id)).to.deep.eq([]);
     });
   });
 
   describe('POST /fwclouds/:fwcloud/profiles/:code/versions', () => {
     it('should rotate latest and preserve the complete previous model', async () => {
-      const original = await repository.save(
-        makeProfile({ code: `${codePrefix}versioned`, name: 'Original profile' }),
-      );
-      const previousModel = loadReplicationProfileModel(original);
+      const original = await makeProfile({
+        code: `${codePrefix}versioned`,
+        name: 'Original profile',
+      });
+      const previousModel = loadStoredReplicationProfileModel(original);
       await request(app.express)
         .post(`/fwclouds/${fwCloud.id}/profiles/${original.code}/versions`)
         .set('Cookie', [attachSession(adminUserSessionId)])
@@ -967,13 +994,10 @@ describe(describeName('Replication Profile E2E Tests'), () => {
     });
 
     it('should reject built-in profile versioning', async () => {
-      const builtIn = await repository.save(
-        makeProfile({
-          code: `${codePrefix}builtin`,
-          isBuiltin: true,
-          fwCloudId: null,
-        }),
-      );
+      const builtIn = await makeProfile({
+        code: `${codePrefix}builtin`,
+        isBuiltin: true,
+      });
 
       await request(app.express)
         .post(`/fwclouds/${fwCloud.id}/profiles/${builtIn.code}/versions`)
@@ -988,9 +1012,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
     });
 
     it('should reject manual code and version overrides', async () => {
-      const profile = await repository.save(
-        makeProfile({ code: `${codePrefix}manual-override`, fwCloudId: fwCloud.id }),
-      );
+      const profile = await makeProfile({ code: `${codePrefix}manual-override` });
 
       await request(app.express)
         .post(`/fwclouds/${fwCloud.id}/profiles/${profile.code}/versions`)
@@ -1000,12 +1022,8 @@ describe(describeName('Replication Profile E2E Tests'), () => {
     });
 
     it('should reject invalid profile definitions and persistent secrets', async () => {
-      const invalidProfile = await repository.save(
-        makeProfile({ code: `${codePrefix}invalid-version`, fwCloudId: fwCloud.id }),
-      );
-      const secretProfile = await repository.save(
-        makeProfile({ code: `${codePrefix}secret-version`, fwCloudId: fwCloud.id }),
-      );
+      const invalidProfile = await makeProfile({ code: `${codePrefix}invalid-version` });
+      const secretProfile = await makeProfile({ code: `${codePrefix}secret-version` });
 
       await request(app.express)
         .post(`/fwclouds/${fwCloud.id}/profiles/${invalidProfile.code}/versions`)
@@ -1034,16 +1052,11 @@ describe(describeName('Replication Profile E2E Tests'), () => {
     });
 
     it('should enforce FWCloud access and custom profile isolation', async () => {
-      const owned = await repository.save(
-        makeProfile({ code: `${codePrefix}owned-version`, fwCloudId: fwCloud.id }),
-      );
-      const foreign = await repository.save(
-        makeProfile({
-          code: `${codePrefix}foreign-version`,
-          fwCloudId: fwCloud.id,
-          userId: otherUser.id,
-        }),
-      );
+      const owned = await makeProfile({ code: `${codePrefix}owned-version` });
+      const foreign = await makeProfile({
+        code: `${codePrefix}foreign-version`,
+        userId: otherUser.id,
+      });
       const regularUser = await createUser({ role: 0 });
       const regularUserSessionId = generateSession(regularUser);
 
@@ -1062,15 +1075,11 @@ describe(describeName('Replication Profile E2E Tests'), () => {
   });
 
   describe('GET /fwclouds/:fwcloud/profiles', () => {
-    it('should return active profile summaries with detail data for the wizard', async () => {
-      const profile = await repository.save(
-        makeProfile({
-          code: `${codePrefix}firewall`,
-          category: 'Custom',
-          created_by: adminUser.id,
-          updated_by: adminUser.id,
-        }),
-      );
+    it('should return profile summaries with detail data for the wizard', async () => {
+      const profile = await makeProfile({
+        code: `${codePrefix}firewall`,
+        category: 'Custom',
+      });
 
       await request(app.express)
         .get(`/fwclouds/${fwCloud.id}/profiles`)
@@ -1085,34 +1094,34 @@ describe(describeName('Replication Profile E2E Tests'), () => {
             version: profile.versionSlot,
             name: profile.name,
             description: profile.description,
-            scope: profile.scope,
             targetKind: profile.targetKind,
             category: profile.category,
+            templateId: profile.id,
+            origin: 'custom',
+            hasPrevious: false,
             isBuiltin: false,
             isCustom: true,
-            isActive: true,
-            isDeprecated: false,
-            fwcloudId: fwCloud.id,
-            createdBy: adminUser.id,
-            updatedBy: adminUser.id,
+            userId: adminUser.id,
+            createdAt: profile.createdAt,
+            updatedAt: profile.updatedAt,
             is_built_in: false,
-            is_active: true,
-            is_deprecated: false,
-            fwcloud_id: fwCloud.id,
+            user_id: adminUser.id,
           });
-          expect(result.model).to.deep.equal(loadReplicationProfileModel(profile));
+          expect(result.model).to.deep.equal(loadStoredReplicationProfileModel(profile));
           expect(result.templateError).to.be.null;
           expect(result.createdAt).to.be.a('string');
           expect(result.updatedAt).to.be.a('string');
         });
     });
 
-    it('should list profiles whose template cannot be read marked, next to the valid ones', async () => {
-      const [valid, broken] = await repository.save([
-        makeProfile({ code: `${codePrefix}listed-valid` }),
-        makeProfile({ code: `${codePrefix}listed-broken` }),
-      ]);
-      removeReplicationProfileModel(broken);
+    it('should list profiles whose model cannot be used marked, next to the valid ones, and leave out files that are not templates', async () => {
+      const [valid, broken, unreadable] = await makeProfiles(
+        { code: `${codePrefix}listed-valid` },
+        { code: `${codePrefix}listed-broken` },
+        { code: `${codePrefix}listed-unreadable` },
+      );
+      writeRawReplicationProfileModel(broken, invalidModel);
+      writeRawReplicationProfileTemplate(unreadable, '{ broken');
 
       await request(app.express)
         .get(`/fwclouds/${fwCloud.id}/profiles`)
@@ -1126,18 +1135,19 @@ describe(describeName('Replication Profile E2E Tests'), () => {
           expect(listed(valid.code).templateError).to.be.null;
           expect(listed(broken.code).model).to.be.null;
           expect(listed(broken.code).templateError).to.deep.eq({
-            reason: 'not_found',
-            message: `Template "${broken.path}" of replication profile ${broken.code} (latest) does not exist.`,
+            reason: 'invalid_model',
+            message: `Template "${broken.path}" of replication profile ${broken.code} (latest) does not contain a valid replication profile model.`,
           });
+          expect(listed(unreadable.code)).to.be.undefined;
           expect(listed('default').templateError).to.be.null;
         });
     });
 
     it('should filter profiles by target kind and compatibility metadata', async () => {
-      await repository.save([
-        makeProfile({ code: `${codePrefix}firewall`, targetKind: 'firewall' }),
-        makeProfile({ code: `${codePrefix}cluster`, targetKind: 'cluster' }),
-        makeProfile({
+      await makeProfiles(
+        { code: `${codePrefix}firewall`, targetKind: 'firewall' },
+        { code: `${codePrefix}cluster`, targetKind: 'cluster' },
+        {
           code: `${codePrefix}compatible-cluster`,
           targetKind: 'firewall',
           model: {
@@ -1147,8 +1157,8 @@ describe(describeName('Replication Profile E2E Tests'), () => {
             replicate: {},
             options: {},
           },
-        }),
-      ]);
+        },
+      );
 
       await request(app.express)
         .get(`/fwclouds/${fwCloud.id}/profiles`)
@@ -1165,11 +1175,11 @@ describe(describeName('Replication Profile E2E Tests'), () => {
     });
 
     it('should not include custom profiles owned by another user', async () => {
-      await repository.save([
-        makeProfile({ code: `${codePrefix}global`, isBuiltin: true, fwCloudId: null }),
-        makeProfile({ code: `${codePrefix}owned`, fwCloudId: fwCloud.id }),
-        makeProfile({ code: `${codePrefix}foreign`, fwCloudId: fwCloud.id, userId: otherUser.id }),
-      ]);
+      await makeProfiles(
+        { code: `${codePrefix}global`, isBuiltin: true },
+        { code: `${codePrefix}owned` },
+        { code: `${codePrefix}foreign`, userId: otherUser.id },
+      );
 
       await request(app.express)
         .get(`/fwclouds/${fwCloud.id}/profiles`)
@@ -1185,10 +1195,10 @@ describe(describeName('Replication Profile E2E Tests'), () => {
     });
 
     it('should filter profiles by origin', async () => {
-      await repository.save([
-        makeProfile({ code: `${codePrefix}builtin`, isBuiltin: true, fwCloudId: null }),
-        makeProfile({ code: `${codePrefix}custom`, fwCloudId: fwCloud.id }),
-      ]);
+      await makeProfiles(
+        { code: `${codePrefix}builtin`, isBuiltin: true },
+        { code: `${codePrefix}custom` },
+      );
 
       await request(app.express)
         .get(`/fwclouds/${fwCloud.id}/profiles`)
@@ -1230,47 +1240,14 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         });
     });
 
-    it('should hide deprecated profiles by default and include them when requested', async () => {
-      await repository.save([
-        makeProfile({ code: `${codePrefix}active` }),
-        makeProfile({ code: `${codePrefix}deprecated`, isDeprecated: true }),
-        makeProfile({ code: `${codePrefix}inactive`, isActive: false }),
-      ]);
-
-      await request(app.express)
-        .get(`/fwclouds/${fwCloud.id}/profiles`)
-        .set('Cookie', [attachSession(adminUserSessionId)])
-        .expect(200)
-        .then((response) => {
-          const codes = response.body.data
-            .map((profile) => profile.code)
-            .filter((code) => code.startsWith(codePrefix));
-
-          expect(codes).to.deep.equal([`${codePrefix}active`]);
-        });
-
-      await request(app.express)
-        .get(`/fwclouds/${fwCloud.id}/profiles`)
-        .query({ includeDeprecated: 'true' })
-        .set('Cookie', [attachSession(adminUserSessionId)])
-        .expect(200)
-        .then((response) => {
-          const codes = response.body.data
-            .map((profile) => profile.code)
-            .filter((code) => code.startsWith(codePrefix));
-
-          expect(codes).to.deep.equal([`${codePrefix}active`, `${codePrefix}deprecated`]);
-        });
-    });
-
     it('should filter profiles by search text', async () => {
-      await repository.save([
-        makeProfile({ code: `${codePrefix}category-hit`, category: 'LAN' }),
-        makeProfile({ code: `${codePrefix}description-hit`, description: 'Copies LAN rules' }),
-        makeProfile({ code: `${codePrefix}lan-code`, name: 'Plain profile' }),
-        makeProfile({ code: `${codePrefix}name-hit`, name: 'LAN template' }),
-        makeProfile({ code: `${codePrefix}outside`, name: 'WAN template' }),
-      ]);
+      await makeProfiles(
+        { code: `${codePrefix}category-hit`, category: 'LAN' },
+        { code: `${codePrefix}description-hit`, description: 'Copies LAN rules' },
+        { code: `${codePrefix}lan-code`, name: 'Plain profile' },
+        { code: `${codePrefix}name-hit`, name: 'LAN template' },
+        { code: `${codePrefix}outside`, name: 'WAN template' },
+      );
 
       await request(app.express)
         .get(`/fwclouds/${fwCloud.id}/profiles`)
@@ -1291,17 +1268,14 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         });
     });
 
-    it('should return the latest active custom profile version by default', async () => {
+    it('should return the latest custom profile version by default', async () => {
       const code = `${codePrefix}catalog-latest`;
-      await repository.save([
-        makeProfile({ code, version: 1, versionSlot: 'previous', fwCloudId: fwCloud.id }),
-        makeProfile({
-          code,
-          version: 2,
-          name: 'Preferred catalog version',
-          fwCloudId: fwCloud.id,
-        }),
-      ]);
+      await makeProfile({
+        code,
+        version: 2,
+        name: 'Preferred catalog version',
+        previous: { version: 1 },
+      });
 
       await request(app.express)
         .get(`/fwclouds/${fwCloud.id}/profiles`)
@@ -1315,6 +1289,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
             code,
             version: 'latest',
             name: 'Preferred catalog version',
+            hasPrevious: true,
           });
         });
     });
@@ -1340,18 +1315,21 @@ describe(describeName('Replication Profile E2E Tests'), () => {
 
       await request(app.express)
         .get(`/fwclouds/${fwCloud.id}/profiles`)
-        .query({ includeDeprecated: 'maybe' })
+        .query({ includeDeprecated: 'true' })
         .set('Cookie', [attachSession(adminUserSessionId)])
         .expect(400)
         .then((response) => {
-          expect(response.body.errors.includeDeprecated[0]).to.contain('includeDeprecated');
+          // Templates are no longer deprecated: the filter is gone.
+          expect(response.body.errors.includeDeprecated).to.deep.eq([
+            'Unsupported catalog filter.',
+          ]);
         });
     });
   });
 
   describe('GET /fwclouds/:fwcloud/profiles/:code/:version', () => {
     it('should return a selected profile detail', async () => {
-      const profile = await repository.save(makeProfile({ code: `${codePrefix}detail` }));
+      const profile = await makeProfile({ code: `${codePrefix}detail` });
 
       await request(app.express)
         .get(`/fwclouds/${fwCloud.id}/profiles/${profile.code}/${profile.versionSlot}`)
@@ -1364,27 +1342,39 @@ describe(describeName('Replication Profile E2E Tests'), () => {
             version: profile.versionSlot,
             targetKind: profile.targetKind,
           });
-          expect(response.body.data.model).to.deep.equal(loadReplicationProfileModel(profile));
-        });
-    });
-
-    it('should answer with a controlled error when the profile template is missing', async () => {
-      const profile = await repository.save(makeProfile({ code: `${codePrefix}no-template` }));
-      removeReplicationProfileModel(profile);
-
-      await request(app.express)
-        .get(`/fwclouds/${fwCloud.id}/profiles/${profile.code}/${profile.versionSlot}`)
-        .set('Cookie', [attachSession(adminUserSessionId)])
-        .expect(500)
-        .then((response) => {
-          expect(response.body.message).to.be.eq(
-            `Template "${profile.path}" of replication profile ${profile.code} (latest) does not exist.`,
+          expect(response.body.data.model).to.deep.equal(
+            loadStoredReplicationProfileModel(profile),
           );
         });
     });
 
+    it('should answer with a controlled error when the profile template cannot be used', async () => {
+      const profile = await makeProfile({ code: `${codePrefix}unusable-template` });
+      const detail = () =>
+        request(app.express)
+          .get(`/fwclouds/${fwCloud.id}/profiles/${profile.code}/${profile.versionSlot}`)
+          .set('Cookie', [attachSession(adminUserSessionId)])
+          .expect(500);
+
+      writeRawReplicationProfileModel(profile, invalidModel);
+      expect((await detail()).body.message).to.be.eq(
+        `Template "${profile.path}" of replication profile ${profile.code} (latest) does not contain a valid replication profile model.`,
+      );
+
+      writeRawReplicationProfileTemplate(profile, '{ broken');
+      expect((await detail()).body.message).to.match(
+        new RegExp(`^Template "${profile.path}" is not valid JSON`),
+      );
+
+      removeReplicationProfileFixture(profile);
+      await request(app.express)
+        .get(`/fwclouds/${fwCloud.id}/profiles/${profile.code}/${profile.versionSlot}`)
+        .set('Cookie', [attachSession(adminUserSessionId)])
+        .expect(404);
+    });
+
     it('should reject users without access to the FWCloud', async () => {
-      const profile = await repository.save(makeProfile({ code: `${codePrefix}forbidden` }));
+      const profile = await makeProfile({ code: `${codePrefix}forbidden` });
       const regularUser = await createUser({ role: 0 });
       const regularUserSessionId = generateSession(regularUser);
 
@@ -1395,13 +1385,10 @@ describe(describeName('Replication Profile E2E Tests'), () => {
     });
 
     it('should not return custom profiles owned by another user', async () => {
-      const profile = await repository.save(
-        makeProfile({
-          code: `${codePrefix}foreign-detail`,
-          fwCloudId: fwCloud.id,
-          userId: otherUser.id,
-        }),
-      );
+      const profile = await makeProfile({
+        code: `${codePrefix}foreign-detail`,
+        userId: otherUser.id,
+      });
 
       await request(app.express)
         .get(`/fwclouds/${fwCloud.id}/profiles/${profile.code}/${profile.versionSlot}`)
@@ -1412,8 +1399,8 @@ describe(describeName('Replication Profile E2E Tests'), () => {
 
   describe('POST /fwclouds/:fwcloud/profiles/:code/rollback', () => {
     it('restores previous and exposes both logical versions with full models', async () => {
-      const profile = await repository.save(makeProfile());
-      const originalModel = loadReplicationProfileModel(profile);
+      const profile = await makeProfile();
+      const originalModel = loadStoredReplicationProfileModel(profile);
       const url = `/fwclouds/${fwCloud.id}/profiles/${profile.code}`;
       await request(app.express)
         .post(`${url}/versions`)
@@ -1446,7 +1433,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
     });
 
     it('rejects rollback without previous and protects built-ins and other owners', async () => {
-      const profile = await repository.save(makeProfile());
+      const profile = await makeProfile();
       await request(app.express)
         .post(`/fwclouds/${fwCloud.id}/profiles/${profile.code}/rollback`)
         .set('Cookie', [attachSession(adminUserSessionId)])
@@ -1455,9 +1442,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .post(`/fwclouds/${fwCloud.id}/profiles/default/rollback`)
         .set('Cookie', [attachSession(adminUserSessionId)])
         .expect(403);
-      const foreign = await repository.save(
-        makeProfile({ code: `${codePrefix}foreign`, userId: otherUser.id }),
-      );
+      const foreign = await makeProfile({ code: `${codePrefix}foreign`, userId: otherUser.id });
       await request(app.express)
         .post(`/fwclouds/${fwCloud.id}/profiles/${foreign.code}/rollback`)
         .set('Cookie', [attachSession(adminUserSessionId)])
@@ -1469,7 +1454,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
     });
 
     it('rejects dotted names for create, edit, clone, validation and capture', async () => {
-      const profile = await repository.save(makeProfile());
+      const profile = await makeProfile();
       for (const [endpoint, body] of [
         ['', makeCreatePayload({ name: 'Bad.Template' })],
         ['/validate', makeCreatePayload({ name: 'Bad.Template' })],
@@ -1484,7 +1469,8 @@ describe(describeName('Replication Profile E2E Tests'), () => {
           .expect(422)
           .then(({ body }) => expect(body.errors.name.join(' ')).to.contain('dots'));
       }
-      expect(await repository.count({ where: { code: profile.code } })).to.eq(1);
+      expect(storedReplicationProfileCodes(adminUser.id)).to.deep.eq([profile.code]);
+      expect(storedProfile(profile.code)).to.deep.eq(profile);
     });
   });
 
@@ -1494,15 +1480,16 @@ describe(describeName('Replication Profile E2E Tests'), () => {
 
     it('should promote previous with the current name when latest is deleted and allow editing it', async () => {
       const code = `${codePrefix}remove-latest`;
-      const [previous, latest] = await repository.save([
-        makeProfile({ code, version: 1, versionSlot: 'previous', name: 'Previous profile' }),
-        makeProfile({ code, version: 2 }),
-      ]);
+      const latest = await makeProfile({
+        code,
+        version: 2,
+        previous: { version: 1, name: 'Previous profile' },
+      });
       await request(app.express)
         .delete(deleteUrl(code, 'latest'))
         .set('Cookie', [attachSession(adminUserSessionId)])
         .expect(200);
-      expect(await repository.findOne({ where: { id: previous.id } })).to.be.null;
+      expect(templateExists({ ...latest, versionSlot: 'previous' })).to.be.false;
       await request(app.express)
         .get(deleteUrl(code, 'latest'))
         .set('Cookie', [attachSession(adminUserSessionId)])
@@ -1521,37 +1508,33 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .set('Cookie', [attachSession(adminUserSessionId)])
         .send(makeCreatePayload({ name: 'Edited template' }))
         .expect(201);
-      expect(await repository.count({ where: { code, userId: adminUser.id } })).to.eq(2);
+      expect(storedReplicationProfile(latest).document.versions).to.have.all.keys(
+        'latest',
+        'previous',
+      );
     });
 
     it('should permanently remove every owned version and template in one request', async () => {
       const code = `${codePrefix}remove-all`;
-      const profiles = await repository.save([
-        makeProfile({ code, version: 2, versionSlot: 'previous', isActive: false }),
-        makeProfile({ code, version: 3 }),
-      ]);
-      const [foreign, builtIn, unrelated] = await repository.save([
-        makeProfile({ code, version: 3, userId: otherUser.id }),
-        makeProfile({ code, version: 3, isBuiltin: true, fwCloudId: null }),
-        makeProfile({ code: `${codePrefix}keep` }),
-      ]);
+      const profile = await makeProfile({ code, version: 3, previous: { version: 2 } });
+      const [foreign, builtIn, unrelated] = await makeProfiles(
+        { code, version: 3, userId: otherUser.id },
+        { code, version: 3, isBuiltin: true },
+        { code: `${codePrefix}keep` },
+      );
 
       await request(app.express)
-        .delete(deleteUrl(code, profiles[1].versionSlot))
-        .query({ allVersions: true, templateId: profiles[1].id })
+        .delete(deleteUrl(code, profile.versionSlot))
+        .query({ allVersions: true, templateId: profile.id })
         .set('Cookie', [attachSession(adminUserSessionId)])
         .expect(200)
         .then((response) => {
-          expect(response.body.data).to.include({ id: profiles[1].id, code, version: 'latest' });
+          expect(response.body.data).to.include({ id: profile.id, code, version: 'latest' });
         });
 
-      expect(await repository.find({ where: { code, userId: adminUser.id } })).to.be.empty;
-      for (const profile of profiles) {
-        expect(templateExists(profile)).to.be.false;
-      }
-      for (const profile of [foreign, builtIn, unrelated]) {
-        expect(await repository.findOne({ where: { id: profile.id } })).not.to.be.null;
-        expect(templateExists(profile)).to.be.true;
+      expect(templateExists(profile)).to.be.false;
+      for (const kept of [foreign, builtIn, unrelated]) {
+        expect(storedReplicationProfileVersion(kept)).to.deep.eq(kept);
       }
       await request(app.express)
         .get(`/fwclouds/${fwCloud.id}/profiles?origin=custom`)
@@ -1564,10 +1547,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
 
     it('should remove only the requested version when allVersions is false', async () => {
       const code = `${codePrefix}remove-one-explicit`;
-      const [previous, latest] = await repository.save([
-        makeProfile({ code, version: 1, versionSlot: 'previous' }),
-        makeProfile({ code, version: 2 }),
-      ]);
+      const latest = await makeProfile({ code, version: 2, previous: { version: 1 } });
 
       await request(app.express)
         .delete(deleteUrl(code, latest.versionSlot))
@@ -1575,18 +1555,14 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .set('Cookie', [attachSession(adminUserSessionId)])
         .expect(200);
 
-      expect(await repository.findOne({ where: { id: latest.id } })).not.to.be.null;
       expect(templateExists(latest)).to.be.true;
-      expect(await repository.findOne({ where: { id: previous.id } })).to.be.null;
-      expect(templateExists(previous)).to.be.false;
+      expect(templateExists({ ...latest, versionSlot: 'previous' })).to.be.false;
     });
 
     it('should reject invalid allVersions values without deleting any versions or templates', async () => {
       const code = `${codePrefix}invalid-remove-mode`;
-      const profiles = await repository.save([
-        makeProfile({ code, version: 1, versionSlot: 'previous' }),
-        makeProfile({ code, version: 2 }),
-      ]);
+      const profile = await makeProfile({ code, version: 2, previous: { version: 1 } });
+      const stored = storedReplicationProfile(profile);
 
       for (const query of [
         'allVersions=yes',
@@ -1597,19 +1573,16 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         'allVersions[value]=true',
       ]) {
         await request(app.express)
-          .delete(`${deleteUrl(code, profiles[1].versionSlot)}?${query}`)
+          .delete(`${deleteUrl(code, profile.versionSlot)}?${query}`)
           .set('Cookie', [attachSession(adminUserSessionId)])
           .expect(400);
       }
 
-      expect(await repository.count({ where: { code, userId: adminUser.id } })).to.be.eq(2);
-      for (const profile of profiles) {
-        expect(templateExists(profile)).to.be.true;
-      }
+      expect(storedReplicationProfile(profile)).to.deep.eq(stored);
     });
 
     it('should not permanently remove a profile when the requested version does not exist', async () => {
-      const profile = await repository.save(makeProfile({ code: `${codePrefix}missing-version` }));
+      const profile = await makeProfile({ code: `${codePrefix}missing-version` });
 
       await request(app.express)
         .delete(deleteUrl(profile.code, 'previous'))
@@ -1617,14 +1590,11 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .set('Cookie', [attachSession(adminUserSessionId)])
         .expect(404);
 
-      expect(await repository.findOne({ where: { id: profile.id } })).not.to.be.null;
-      expect(templateExists(profile)).to.be.true;
+      expect(storedProfile(profile.code)).to.deep.eq(profile);
     });
 
     it('should delete a custom profile, remove it from the catalog, and allow recreation', async () => {
-      const profile = await repository.save(
-        makeProfile({ code: `${codePrefix}remove`, version: 2, fwCloudId: fwCloud.id }),
-      );
+      const profile = await makeProfile({ code: `${codePrefix}remove`, version: 2 });
 
       await request(app.express)
         .delete(deleteUrl(profile.code, profile.versionSlot))
@@ -1636,13 +1606,11 @@ describe(describeName('Replication Profile E2E Tests'), () => {
             code: profile.code,
             version: profile.versionSlot,
             is_built_in: false,
-            fwcloud_id: fwCloud.id,
+            user_id: adminUser.id,
           });
           expect(response.body.data.model).to.deep.eq({ replicate: {}, options: {} });
         });
 
-      const persisted = await repository.findOne({ where: { id: profile.id } });
-      expect(persisted).to.be.null;
       expect(templateExists(profile)).to.be.false;
 
       await request(app.express)
@@ -1669,16 +1637,19 @@ describe(describeName('Replication Profile E2E Tests'), () => {
             code: profile.code,
             version: profile.versionSlot,
             is_built_in: false,
-            fwcloud_id: fwCloud.id,
+            user_id: adminUser.id,
           });
+          // A new template, not the removed one back: its id is free again.
+          expect(response.body.data.hasPrevious).to.be.false;
+          expect(loadStoredReplicationProfileModel(storedProfile(profile.code))).to.deep.eq(
+            makeCreatePayload().model,
+          );
         });
     });
 
-    it('should delete a custom profile whose template is missing', async () => {
-      const profile = await repository.save(
-        makeProfile({ code: `${codePrefix}remove-no-template`, fwCloudId: fwCloud.id }),
-      );
-      removeReplicationProfileModel(profile);
+    it('should delete a custom profile whose model the validator no longer accepts', async () => {
+      const profile = await makeProfile({ code: `${codePrefix}remove-invalid-model` });
+      writeRawReplicationProfileModel(profile, invalidModel);
 
       await request(app.express)
         .delete(deleteUrl(profile.code, profile.versionSlot))
@@ -1687,16 +1658,14 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .then((response) => {
           expect(response.body.data).to.include({ id: profile.id, code: profile.code });
           expect(response.body.data.model).to.be.null;
-          expect(response.body.data.templateError).to.include({ reason: 'not_found' });
+          expect(response.body.data.templateError).to.include({ reason: 'invalid_model' });
         });
 
-      expect(await repository.findOne({ where: { id: profile.id } })).to.be.null;
+      expect(templateExists(profile)).to.be.false;
     });
 
     it('should reject built-in profile removal', async () => {
-      const builtIn = await repository.save(
-        makeProfile({ code: `${codePrefix}builtin-delete`, isBuiltin: true, fwCloudId: null }),
-      );
+      const builtIn = await makeProfile({ code: `${codePrefix}builtin-delete`, isBuiltin: true });
 
       for (const allVersions of [false, true]) {
         await request(app.express)
@@ -1709,19 +1678,14 @@ describe(describeName('Replication Profile E2E Tests'), () => {
           });
       }
 
-      const persisted = await repository.findOneOrFail({ where: { id: builtIn.id } });
-      expect(persisted.isActive).to.be.true;
-      expect(persisted.isDeprecated).to.be.false;
+      expect(storedReplicationProfileVersion(builtIn)).to.deep.eq(builtIn);
     });
 
     it('should not remove custom profiles owned by another user', async () => {
-      const foreign = await repository.save(
-        makeProfile({
-          code: `${codePrefix}foreign-delete`,
-          fwCloudId: fwCloud.id,
-          userId: otherUser.id,
-        }),
-      );
+      const foreign = await makeProfile({
+        code: `${codePrefix}foreign-delete`,
+        userId: otherUser.id,
+      });
 
       for (const allVersions of [false, true]) {
         await request(app.express)
@@ -1731,15 +1695,11 @@ describe(describeName('Replication Profile E2E Tests'), () => {
           .expect(404);
       }
 
-      const persisted = await repository.findOneOrFail({ where: { id: foreign.id } });
-      expect(persisted.isActive).to.be.true;
-      expect(persisted.isDeprecated).to.be.false;
+      expect(storedReplicationProfileVersion(foreign)).to.deep.eq(foreign);
     });
 
     it('should reject users without access to the FWCloud', async () => {
-      const profile = await repository.save(
-        makeProfile({ code: `${codePrefix}forbidden-delete`, fwCloudId: fwCloud.id }),
-      );
+      const profile = await makeProfile({ code: `${codePrefix}forbidden-delete` });
       const regularUser = await createUser({ role: 0 });
       const regularUserSessionId = generateSession(regularUser);
 
@@ -1751,8 +1711,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
           .expect(403);
       }
 
-      const persisted = await repository.findOneOrFail({ where: { id: profile.id } });
-      expect(persisted.isActive).to.be.true;
+      expect(storedProfile(profile.code)).to.deep.eq(profile);
     });
 
     it('should audit the removal', async () => {
@@ -1760,9 +1719,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .getSource()
         .manager.getRepository(AuditLog)
         .delete({ call: PROFILE_REMOVE_AUDIT_CALL });
-      const profile = await repository.save(
-        makeProfile({ code: `${codePrefix}audited-delete`, version: 3, fwCloudId: fwCloud.id }),
-      );
+      const profile = await makeProfile({ code: `${codePrefix}audited-delete`, version: 3 });
 
       await request(app.express)
         .delete(deleteUrl(profile.code, profile.versionSlot))
@@ -1800,13 +1757,10 @@ describe(describeName('Replication Profile E2E Tests'), () => {
       const auditRepository = db.getSource().manager.getRepository(AuditLog);
       await auditRepository.delete({ call: PROFILE_REMOVE_AUDIT_CALL });
       const code = `${codePrefix}audited-permanent-delete`;
-      const profiles = await repository.save([
-        makeProfile({ code, version: 5 }),
-        makeProfile({ code, version: 3, versionSlot: 'previous', isDeprecated: true }),
-      ]);
+      const profile = await makeProfile({ code, version: 5, previous: { version: 3 } });
 
       await request(app.express)
-        .delete(deleteUrl(code, profiles[0].versionSlot))
+        .delete(deleteUrl(code, profile.versionSlot))
         .query({ allVersions: true })
         .set('Cookie', [attachSession(adminUserSessionId)])
         .expect(200);
@@ -1833,9 +1787,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
     });
 
     it('should reject applying a profile after it has been removed', async () => {
-      const profile = await repository.save(
-        makeProfile({ code: `${codePrefix}removed-apply`, fwCloudId: fwCloud.id }),
-      );
+      const profile = await makeProfile({ code: `${codePrefix}removed-apply` });
       const firewallRepository = db.getSource().manager.getRepository(Firewall);
       const sourceFirewall = await firewallRepository.save({
         name: StringHelper.randomize(10),
@@ -1883,7 +1835,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
       `/fwclouds/${fwCloud.id}/profiles/${code}/${version}/apply`;
 
     beforeEach(async () => {
-      profile = await repository.save(makeProfile({ code: `${codePrefix}apply` }));
+      profile = await makeProfile({ code: `${codePrefix}apply` });
 
       const firewallRepository = db.getSource().manager.getRepository(Firewall);
       sourceFirewall = await firewallRepository.save({
@@ -1921,9 +1873,10 @@ describe(describeName('Replication Profile E2E Tests'), () => {
       regularUser.fwClouds = [fwCloud];
       await db.getSource().manager.getRepository(User).save(regularUser);
       const regularUserSessionId = generateSession(regularUser);
-      const ownedProfile = await repository.save(
-        makeProfile({ code: `${codePrefix}apply-owned`, userId: regularUser.id }),
-      );
+      const ownedProfile = await makeProfile({
+        code: `${codePrefix}apply-owned`,
+        userId: regularUser.id,
+      });
 
       await request(app.express)
         .post(applyUrl(ownedProfile.code, ownedProfile.versionSlot))
@@ -1993,18 +1946,6 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .send(applyBody())
         .expect(404);
     });
-
-    it('should reject disabled profiles', async () => {
-      const disabledProfile = await repository.save(
-        makeProfile({ code: `${codePrefix}disabled`, isActive: false }),
-      );
-
-      await request(app.express)
-        .post(applyUrl(disabledProfile.code, disabledProfile.versionSlot))
-        .set('Cookie', [attachSession(adminUserSessionId)])
-        .send(applyBody())
-        .expect(422);
-    });
   });
 
   describe('custom profiles of a user across FWClouds', () => {
@@ -2068,7 +2009,10 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .set('Cookie', [attachSession(ownerSessionId)])
         .send(makeCreatePayload({ code: `${codePrefix}reusable` }))
         .expect(201);
-      profile = await repository.findOneOrFail({ where: { code: `${codePrefix}reusable` } });
+      profile = storedReplicationProfileVersion({
+        userId: owner.id,
+        code: `${codePrefix}reusable`,
+      });
       await releaseFwCloudLocks();
 
       // The profile is used in the FWCloud it was not created from.
@@ -2083,10 +2027,16 @@ describe(describeName('Replication Profile E2E Tests'), () => {
       });
     });
 
+    afterEach(() => {
+      fs.rmSync(getUserReplicationProfileTemplatesDirectory(owner.id), {
+        recursive: true,
+        force: true,
+      });
+    });
+
     it('should belong to the user who creates it, whatever the FWCloud it is created from', async () => {
       expect(profile.userId).to.be.eq(owner.id);
-      expect(profile.fwCloudId).to.be.eq(fwCloud.id);
-      expect(profile.path).to.be.eq(`custom/users/${owner.id}/${profile.code}.latest.json`);
+      expect(profile.path).to.be.eq(`${owner.id}/${profile.code}.json`);
     });
 
     it('should list the profile to its owner from every FWCloud, with the built-in ones', async () => {
@@ -2098,8 +2048,8 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         expect(listed.isCustom).to.be.true;
         expect(listed.userId).to.be.eq(owner.id);
         expect(listed.user_id).to.be.eq(owner.id);
-        expect(listed.fwcloudId).to.be.eq(fwCloud.id);
-        expect(listed.model).to.deep.eq(loadReplicationProfileModel(profile));
+        expect(listed).not.to.have.property('fwcloudId');
+        expect(listed.model).to.deep.eq(loadStoredReplicationProfileModel(profile));
         expect(profiles.some((item) => item.isBuiltin && item.userId === null)).to.be.true;
       }
 
@@ -2119,7 +2069,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
           .expect(200)
           .then((response) => {
             expect(response.body.data.id).to.be.eq(profile.id);
-            expect(response.body.data.model).to.deep.eq(loadReplicationProfileModel(profile));
+            expect(response.body.data.model).to.deep.eq(loadStoredReplicationProfileModel(profile));
           });
       }
     });
@@ -2144,7 +2094,6 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .expect(201)
         .then((response) => {
           expect(response.body.data.userId).to.be.eq(owner.id);
-          expect(response.body.data.fwcloudId).to.be.eq(otherFwCloud.id);
         });
 
       await releaseFwCloudLocks();
@@ -2164,8 +2113,8 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .set('Cookie', [attachSession(ownerSessionId)])
         .expect(200);
 
-      expect(await repository.findOne({ where: { id: profile.id } })).to.be.null;
       expect(templateExists(profile)).to.be.false;
+      expect(storedReplicationProfileCodes(owner.id)).to.deep.eq([`${codePrefix}reusable-copy`]);
     });
 
     it('should hide the profile from another user with access to the same FWClouds', async () => {
@@ -2209,8 +2158,9 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .set('Cookie', [attachSession(otherUserSessionId)])
         .expect(404);
 
-      expect(await repository.count({ where: { code: Like(`${codePrefix}%`) } })).to.be.eq(1);
-      expect(templateExists(profile)).to.be.true;
+      expect(storedReplicationProfileCodes(owner.id)).to.deep.eq([profile.code]);
+      expect(storedReplicationProfileCodes(otherUser.id)).to.deep.eq([]);
+      expect(storedReplicationProfileVersion(profile)).to.deep.eq(profile);
     });
 
     it('should hide the profile from an administrator who does not own it', async () => {
@@ -2277,9 +2227,10 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .save({ name: StringHelper.randomize(10), fwCloudId: fwCloud.id });
       // Unlike the profiles created through the API, this one copies the policy
       // of a source firewall, so both ends of its application are checked.
-      const sourceBased = await repository.save(
-        makeProfile({ code: `${codePrefix}source-based`, userId: owner.id }),
-      );
+      const sourceBased = await makeProfile({
+        code: `${codePrefix}source-based`,
+        userId: owner.id,
+      });
 
       for (const [code, body] of [
         [profile.code, applyBody({ targetFirewallId: foreignFirewall.id })],
@@ -2309,7 +2260,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         .expect(200)
         .then((response) => {
           expect(response.body.data.userId).to.be.eq(owner.id);
-          expect(response.body.data.fwcloudId).to.be.null;
+          expect(response.body.data.model).to.deep.eq(loadStoredReplicationProfileModel(profile));
         });
 
       await request(app.express)
@@ -2363,15 +2314,15 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         id: object.id,
       });
 
-      const profile = await repository.findOneByOrFail({ id: created.body.data.id });
-      const stored = loadReplicationProfileModel(profile) as Record<string, any>;
+      const profile = storedProfile(`${codePrefix}external`);
+      expect(profile.id).to.eq(created.body.data.id);
+      const stored = loadStoredReplicationProfileModel(profile) as Record<string, any>;
 
-      // Only the server-captured reference is saved, never what responses add to it.
+      // Only the server-captured reference is saved, never what responses add to it, nor an id.
       expect(stored.objectReferences).to.deep.eq([
         {
           referenceId,
           objectType: 'address',
-          sourceObjectId: object.id,
           sourceName: object.name,
           snapshot: {
             type: 5,
@@ -2472,7 +2423,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
       );
       expect(usages.map((item) => Number(item.ipobj))).to.deep.eq([recreated.id, recreated.id]);
       expect(await policyRuleCount(target.id)).to.eq(1);
-      expect(loadReplicationProfileModel(profile)).to.deep.eq(stored);
+      expect(loadStoredReplicationProfileModel(profile)).to.deep.eq(stored);
 
       await request(app.express)
         .post(`${url}/apply`)
@@ -2485,7 +2436,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
           fwCloudId: fwCloud.id,
         }),
       ).to.eq(1);
-      expect(loadReplicationProfileModel(profile)).to.deep.eq(stored);
+      expect(loadStoredReplicationProfileModel(profile)).to.deep.eq(stored);
     });
 
     it('should report a reference to an object it cannot read as a validation error', async () => {

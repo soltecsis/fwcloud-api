@@ -6,17 +6,14 @@ import { Firewall } from '../../../../src/models/firewall/Firewall';
 import { FwCloud } from '../../../../src/models/fwcloud/FwCloud';
 import { REPLICATION_PROFILE_POLICY_MISMATCH } from '../../../../src/models/replication-profile/replication-profile-policy-copies';
 import { REPLICATION_PROFILE_FORMAT } from '../../../../src/models/replication-profile/replication-profile-portable';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
-import {
-  removeReplicationProfileModel,
-  resolveReplicationProfileTemplatePath,
-} from '../../../../src/models/replication-profile/replication-profile-template';
 import { User } from '../../../../src/models/user/User';
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
 import {
   makeReplicationSide,
+  removeReplicationProfileFixtures,
+  replicationProfileTemplateFile,
   templateExists,
-  writeRawReplicationProfileTemplate,
+  writeStoredReplicationProfileModel,
 } from '../../../utils/replication-profile-fixtures';
 import { attachSession, createUser, generateSession } from '../../../utils/utils';
 
@@ -58,14 +55,15 @@ describe(describeName('Replication profile policy copies E2E Tests'), () => {
   let code: string;
 
   const manager = () => db.getSource().manager;
-  const profiles = () => manager().getRepository(ReplicationProfile);
   const catalog = () => `/fwclouds/${cloud.id}/profiles`;
-  const slot = (versionSlot: 'latest' | 'previous') =>
-    profiles().findOneBy({ code, userId: owner.id, versionSlot });
+  const slot = (versionSlot: 'latest' | 'previous') => ({
+    userId: owner.id,
+    code,
+    versionSlot,
+  });
   const payload = (profileModel: object) => ({
     name: `Policy copies ${code}`,
     targetKind: 'firewall',
-    scope: 'generic',
     category: 'Custom',
     model: profileModel,
   });
@@ -93,11 +91,10 @@ describe(describeName('Replication profile policy copies E2E Tests'), () => {
     );
   const interfacesOf = (firewall: Firewall) =>
     manager().query('SELECT id FROM interface WHERE firewall = ?', [firewall.id]);
-  /** Puts content where the template of the latest version is, as a template saved long ago. */
+  /** Stores a model as the latest version, as a template saved long ago, and returns its file. */
   const storeRaw = async (profileModel: object): Promise<string> => {
-    const content = JSON.stringify(profileModel);
-    writeRawReplicationProfileTemplate(await slot('latest'), content);
-    return content;
+    writeStoredReplicationProfileModel(slot('latest'), profileModel);
+    return fs.readFileSync(replicationProfileTemplateFile(slot('latest')), 'utf8');
   };
 
   beforeEach(async () => {
@@ -109,10 +106,7 @@ describe(describeName('Replication profile policy copies E2E Tests'), () => {
   });
 
   afterEach(async () => {
-    for (const profile of await profiles().find({ where: { userId: owner.id } })) {
-      removeReplicationProfileModel(profile);
-      await profiles().delete(profile.id);
-    }
+    removeReplicationProfileFixtures(owner.id);
   });
 
   it('should reject contradictory copies wherever a template is written, and write nothing', async () => {
@@ -125,7 +119,7 @@ describe(describeName('Replication profile policy copies E2E Tests'), () => {
 
     const creation = await create(contradictory()).expect(422);
     expect(creation.body.errors.profile).to.deep.eq(mismatches());
-    expect(await profiles().findBy({ code })).to.be.empty;
+    expect(templateExists({ userId: owner.id, code })).to.eq(false);
 
     // The editor's copy is never preferred: a DENY shown over an empty provision is rejected too.
     const overEmpty = await create(model({}, { policyStructure: policy(DENY_RESTRICTED) })).expect(
@@ -138,8 +132,8 @@ describe(describeName('Replication profile policy copies E2E Tests'), () => {
     ]);
 
     await create(model(policy(DENY_RESTRICTED))).expect(201);
-    const latest = await slot('latest');
-    const stored = fs.readFileSync(resolveReplicationProfileTemplatePath(latest), 'utf8');
+    const latest = slot('latest');
+    const stored = fs.readFileSync(replicationProfileTemplateFile(latest), 'utf8');
     const version = await newVersion(
       model(policy(DENY_RESTRICTED), { policy_structure: policy(ACCEPT_ANY) }),
     ).expect(422);
@@ -147,8 +141,8 @@ describe(describeName('Replication profile policy copies E2E Tests'), () => {
       [REPLICATION_PROFILE_POLICY_MISMATCH, 'model.policy_structure.rules[0].action'],
       [REPLICATION_PROFILE_POLICY_MISMATCH, 'model.policy_structure.rules[0].destination'],
     ]);
-    expect(fs.readFileSync(resolveReplicationProfileTemplatePath(latest), 'utf8')).to.eq(stored);
-    expect(await slot('previous')).to.be.null;
+    expect(fs.readFileSync(replicationProfileTemplateFile(latest), 'utf8')).to.eq(stored);
+    expect(templateExists(slot('previous'))).to.eq(false);
   });
 
   it('should import neither a contradictory latest nor a contradictory previous version', async () => {
@@ -171,13 +165,13 @@ describe(describeName('Replication profile policy copies E2E Tests'), () => {
         .expect(422);
 
       expect(response.body.errors.profile).to.deep.eq(mismatches());
-      expect(await profiles().findBy({ code: importCode })).to.be.empty;
+      expect(templateExists({ userId: owner.id, code: importCode })).to.eq(false);
     }
   });
 
   it('should flag a stored contradictory template and apply nothing from it, leaving it as stored', async () => {
     await create(model(policy(ACCEPT_ANY))).expect(201);
-    const latest = await slot('latest');
+    const latest = slot('latest');
     const content = await storeRaw(contradictory());
     const destination = await makeFirewall('destination');
 
@@ -203,7 +197,7 @@ describe(describeName('Replication profile policy copies E2E Tests'), () => {
 
     expect(await rulesOf(destination)).to.be.empty;
     expect(await interfacesOf(destination)).to.be.empty;
-    expect(fs.readFileSync(resolveReplicationProfileTemplatePath(latest), 'utf8')).to.eq(content);
+    expect(fs.readFileSync(replicationProfileTemplateFile(latest), 'utf8')).to.eq(content);
   });
 
   it('should let the owner delete a flagged latest version, restoring the previous one', async () => {
@@ -221,7 +215,7 @@ describe(describeName('Replication profile policy copies E2E Tests'), () => {
       .set('Cookie', [cookie])
       .expect(200);
     expect(restored.body.data.model.provision.rules).to.deep.eq([ACCEPT_ANY]);
-    expect(await slot('previous')).to.be.null;
+    expect(templateExists(slot('previous'))).to.eq(false);
     const destination = await makeFirewall('restored');
     await apply(destination, 'merge').expect(200);
     expect(await rulesOf(destination)).to.deep.eq([
@@ -302,6 +296,6 @@ describe(describeName('Replication profile policy copies E2E Tests'), () => {
       expect(rejected.body.errors, String(malformed)).to.have.property('previewHash');
     }
     expect(await rulesOf(stale)).to.be.empty;
-    expect(templateExists(await slot('previous'))).to.eq(true);
+    expect(templateExists(slot('previous'))).to.eq(true);
   });
 });

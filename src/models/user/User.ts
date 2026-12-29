@@ -37,8 +37,8 @@ import { Ca } from '../vpn/pki/Ca';
 import { Customer } from './Customer';
 import { Tfa } from './Tfa';
 import { logger } from '../../fonaments/abstract-application';
-import { FSHelper } from '../../utils/fs-helper';
-import { getUserReplicationProfileTemplatesDirectory } from '../replication-profile/replication-profile-template';
+import { removeUserReplicationProfileTemplates } from '../replication-profile/replication-profile-template';
+import { withReplicationProfileLock } from '../replication-profile/replication-profile-transaction';
 
 const fwcError = require('../../utils/error_table');
 
@@ -312,10 +312,6 @@ export class User extends Model {
         return null;
       }
 
-      // Custom replication profiles are private to the user who owns them, so
-      // they are removed too. Required because their user_id foreign key is ON
-      // DELETE RESTRICT. Their templates go with the directory removed below.
-      await manager.query('delete from replication_profiles where user_id=?', [user.id]);
       await manager.query('delete from user__fwcloud where user=?', [user.id]);
       await manager.query(`delete from ${tableName} where id=?`, [user.id]);
 
@@ -326,10 +322,14 @@ export class User extends Model {
       return;
     }
 
+    // Custom replication profiles are private to the user who owns them, so
+    // their templates go too, once any change of theirs in progress is saved.
     try {
-      FSHelper.rmDirectorySync(getUserReplicationProfileTemplatesDirectory(userId));
+      await withReplicationProfileLock(userId, async () =>
+        removeUserReplicationProfileTemplates(userId),
+      );
     } catch (error) {
-      // The user is already gone: templates left behind are only unused disk data.
+      // The user is already gone: nobody can reach the templates left behind.
       logger().warn(
         `Could not remove the replication profile templates of user ${userId}: ${error.message}`,
       );

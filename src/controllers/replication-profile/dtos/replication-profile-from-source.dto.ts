@@ -84,13 +84,6 @@ export class ReplicationProfileFromSourceDto {
   })
   code?: string;
 
-  /** Defaults to "fwcloud", the scope of every custom profile. */
-  @IsOptional()
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(255)
-  scope?: string;
-
   @IsOptional()
   @IsString()
   @MaxLength(255)

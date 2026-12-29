@@ -35,7 +35,7 @@ import type {
   PolicyReplicationProvisionObject,
 } from './policy-replication.types';
 import { addToList, dbQuery, sqlPlaceholders } from './replication-sql.helpers';
-import { ReplicationProfile } from './replication-profile.model';
+import type { ReplicationProfile } from './replication-profile.model';
 import type {
   ReplicationProfileFirewallMasks,
   ReplicationProfileFirewallSettings,
@@ -186,7 +186,6 @@ export interface CreateReplicationProfileFromSourcePayload {
   name: string;
   description?: string | null;
   code?: string;
-  scope?: string;
   category?: string | null;
 }
 
@@ -383,6 +382,8 @@ class SnapshotValueCollector {
   private readonly byIdentity = new Map<string, ReplicationProfileParameter>();
   private readonly usedNames = new Set<string>();
   private readonly objectReferences = new Map<string, SnapshotObjectReference>();
+  /** The reference of each source object: their ids never reach the template. */
+  private readonly referenceIdBySource = new Map<string, string>();
   private readonly interfaceAddresses = new Map<number, SnapshotProvisionObject>();
 
   registerInterfaceAddress(
@@ -432,8 +433,13 @@ class SnapshotValueCollector {
     objectType: SnapshotObjectReference['objectType'],
     prefix: 'service' | 'group',
   ): ReplicationProfileExternalObjectUsage {
-    const referenceId = `${prefix}-${object.type}-${object.id}`;
-    if (!this.objectReferences.has(referenceId)) {
+    // Objects and groups number their ids separately.
+    const source = `${prefix}:${object.type}:${object.id}`;
+    let referenceId = this.referenceIdBySource.get(source);
+    if (!referenceId) {
+      referenceId = `${prefix}-${object.type}-${this.objectReferences.size + 1}`;
+      this.referenceIdBySource.set(source, referenceId);
+      // The id lets the save capture the object; the template file keeps no id.
       this.objectReferences.set(referenceId, {
         referenceId,
         objectType,
@@ -574,7 +580,6 @@ export class ReplicationProfileSnapshotService extends Service {
           payload.description ??
           `Template captured from ${payload.source.kind} "${snapshot.sourceName}".`,
         code: payload.code,
-        scope: payload.scope ?? 'fwcloud',
         targetKind: snapshot.targetKind,
         category: payload.category ?? null,
         model: snapshot.model,
@@ -681,9 +686,9 @@ export class ReplicationProfileSnapshotService extends Service {
       firewallSettings: resolved.firewallSettings,
       provision,
       ...(vpnTemplate ? { vpnTemplate } : {}),
+      // Only a description: the id of the source would mean nothing in another FWCloud.
       sourceRef: {
         kind: source.kind,
-        id: source.id,
         name: resolved.sourceName,
         capturedAt: new Date().toISOString(),
       },
@@ -851,8 +856,8 @@ export class ReplicationProfileSnapshotService extends Service {
     const roleByInterfaceId = new Map<number, string>();
     const usedRoles = new Set<string>();
 
-    for (const iface of interfaces) {
-      const base = (iface.labelName ?? '').trim() || iface.name.trim() || `iface-${iface.id}`;
+    for (const [index, iface] of interfaces.entries()) {
+      const base = (iface.labelName ?? '').trim() || iface.name.trim() || `iface-${index + 1}`;
       let role = base;
       let suffix = 2;
 

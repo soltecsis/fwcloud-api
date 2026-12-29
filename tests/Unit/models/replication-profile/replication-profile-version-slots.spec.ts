@@ -1,23 +1,33 @@
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
 import db from '../../../../src/database/database-manager';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
+import {
+  replicationProfileFromTemplate,
+  type ReplicationProfile,
+} from '../../../../src/models/replication-profile/replication-profile.model';
 import {
   ReplicationProfileService,
   PROFILE_ROLLBACK_AUDIT_CALL,
 } from '../../../../src/models/replication-profile/replication-profile.service';
 import {
-  buildReplicationProfileTemplatePath,
+  findReplicationProfileTemplate,
   getUserReplicationProfileTemplatesDirectory,
-  loadReplicationProfileModel,
-  resolveReplicationProfileTemplatePath,
-  writeReplicationProfileModel,
+  listCustomReplicationProfileTemplateIds,
+  loadReplicationProfileTemplateModel,
+  MAX_REPLICATION_PROFILE_TEMPLATE_ID,
+  replaceReplicationProfileTemplate,
 } from '../../../../src/models/replication-profile/replication-profile-template';
-import { ReplicationProfiles1797851427969 } from '../../../../src/database/migrations/1.0.0/1797851427969-replication_profiles';
+import { ReplicationProfileValidationException } from '../../../../src/models/replication-profile/replication-profile-validation.service';
 import { AuditLog } from '../../../../src/models/audit/AuditLog';
 import { FwCloud } from '../../../../src/models/fwcloud/FwCloud';
 import { createUser } from '../../../utils/utils';
-import { makeCustomReplicationProfilePayload } from '../../../utils/replication-profile-fixtures';
-import { In, Like } from 'typeorm';
+import {
+  holdReplicationProfileIdLock,
+  loadStoredReplicationProfileModel,
+  makeCustomReplicationProfilePayload,
+  replicationProfileTemplateFile,
+  writeRawReplicationProfileModel,
+  writeRawReplicationProfileTemplate,
+} from '../../../utils/replication-profile-fixtures';
 import sinon from 'sinon';
 import * as path from 'path';
 import { tmpdir } from 'os';
@@ -30,7 +40,6 @@ describe(describeName('Replication profile latest/previous versions'), () => {
   let fwCloudId: number;
   let code: string;
   const sandbox = sinon.createSandbox();
-  const repository = () => db.getSource().getRepository(ReplicationProfile);
   const options = () => ({ userId, fwCloudId });
   const payload = (marker: string, name = 'Office template') =>
     ({
@@ -45,11 +54,17 @@ describe(describeName('Replication profile latest/previous versions'), () => {
   const create = (marker = 'A') => service.createCustomProfile(payload(marker), options());
   const update = (marker: string, name?: string) =>
     service.createCustomProfileVersion(code, payload(marker, name), options());
-  const versions = () => repository().find({ where: { code, userId }, order: { version: 'DESC' } });
-  const read = async (slot: 'latest' | 'previous') =>
-    loadReplicationProfileModel(
-      await repository().findOneOrFail({ where: { code, userId, versionSlot: slot } }),
-    );
+  /** The versions the template keeps, latest first. */
+  const versions = (): ReplicationProfile[] => {
+    const stored = findReplicationProfileTemplate(userId, code);
+    if (!stored) return [];
+    const previous = replicationProfileFromTemplate(stored, 'previous');
+    return [replicationProfileFromTemplate(stored, 'latest'), ...(previous ? [previous] : [])];
+  };
+  const read = (slot: 'latest' | 'previous') =>
+    loadReplicationProfileTemplateModel(findReplicationProfileTemplate(userId, code), slot);
+  const hasPrevious = async () =>
+    (await service.readProfile({ code, version: 'latest', userId })).hasPrevious;
   const files = () =>
     fs
       .readdirSync(getUserReplicationProfileTemplatesDirectory(userId))
@@ -61,64 +76,53 @@ describe(describeName('Replication profile latest/previous versions'), () => {
     );
     userId = (await createUser({ role: 0 })).id;
     otherUserId = (await createUser({ role: 0 })).id;
-    // Other suites reset SQL sequences while their old fixture files can remain.
-    for (const owner of [userId, otherUserId])
-      fs.rmSync(getUserReplicationProfileTemplatesDirectory(owner), {
-        recursive: true,
-        force: true,
-      });
     fwCloudId = (
       await db.getSource().getRepository(FwCloud).save({ name: 'Version slots', locked: false })
     ).id;
     code = `slots-${Date.now()}-${Math.round(Math.random() * 100000)}`;
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     sandbox.restore();
-    await repository().delete({ code: Like(`${code}%`) });
-    await repository().delete({ userId: In([userId, otherUserId]) });
     for (const owner of [userId, otherUserId])
       fs.rmSync(getUserReplicationProfileTemplatesDirectory(owner), {
         recursive: true,
         force: true,
       });
-    await db
-      .getSource()
-      .query(
-        "ALTER TABLE replication_profiles MODIFY version_slot ENUM('latest', 'previous') NOT NULL DEFAULT 'latest'",
-      );
   });
 
-  it('creates only latest, with a stable filename and the complete model', async () => {
+  it('creates only latest, in one file named after its code, with the complete model', async () => {
     const profile = await create();
     expect(profile.versionSlot).to.eq('latest');
-    expect(await versions()).to.have.length(1);
-    expect(files()).to.deep.eq([`${code}.latest.json`]);
-    expect(await read('latest')).to.deep.eq(payload('A').model);
-    expect(await service.hasPreviousVersion(profile)).to.eq(false);
+    expect(versions()).to.have.length(1);
+    expect(files()).to.deep.eq([`${code}.json`]);
+    expect(read('latest')).to.deep.eq(payload('A').model);
+    expect(await hasPrevious()).to.eq(false);
   });
 
   it('preserves the former latest on the first update, including its metadata', async () => {
     const original = await create();
     const saved = await update('B', 'Updated template');
     expect(saved.id).to.eq(original.id);
-    const retained = await versions();
+    const retained = versions();
     expect(retained.map((profile) => profile.versionSlot)).to.deep.eq(['latest', 'previous']);
+    expect(retained.map((profile) => profile.id)).to.deep.eq([original.id, original.id]);
     expect(retained[1].name).to.eq('Office template');
-    expect(await read('latest')).to.deep.eq(payload('B').model);
-    expect(await read('previous')).to.deep.eq(payload('A').model);
-    expect(await service.hasPreviousVersion(saved)).to.eq(true);
+    expect(read('latest')).to.deep.eq(payload('B').model);
+    expect(read('previous')).to.deep.eq(payload('A').model);
+    expect(await hasPrevious()).to.eq(true);
   });
 
-  it('repeated updates replace previous and retain exactly two rows and two files', async () => {
+  it('repeated updates replace previous and keep exactly two versions in one file', async () => {
     await create();
     for (const marker of ['B', 'C', 'D', 'E']) {
       await update(marker);
-      expect(await versions()).to.have.length(2);
-      expect(files().sort()).to.deep.eq([`${code}.latest.json`, `${code}.previous.json`]);
+      expect(versions()).to.have.length(2);
+      expect(files()).to.deep.eq([`${code}.json`]);
     }
-    expect(await read('latest')).to.deep.eq(payload('E').model);
-    expect(await read('previous')).to.deep.eq(payload('D').model);
+    expect(read('latest')).to.deep.eq(payload('E').model);
+    expect(read('previous')).to.deep.eq(payload('D').model);
+    expect(versions().map((profile) => profile.version)).to.deep.eq([5, 4]);
   });
 
   it('swaps versions on rollback, keeps the current name and records the audit without applying it', async () => {
@@ -128,10 +132,10 @@ describe(describeName('Replication profile latest/previous versions'), () => {
     const restored = await service.rollbackCustomProfile(code, options());
     expect(restored.id).to.eq(original.id);
     expect(restored.name).to.eq('Updated template');
-    expect(await read('latest')).to.deep.eq(payload('A').model);
-    expect(await read('previous')).to.deep.eq(payload('B').model);
-    expect((await versions())[1].name).to.eq('Updated template');
-    expect(files()).to.have.length(2);
+    expect(read('latest')).to.deep.eq(payload('A').model);
+    expect(read('previous')).to.deep.eq(payload('B').model);
+    expect(versions()[1].name).to.eq('Updated template');
+    expect(files()).to.have.length(1);
     expect(await db.getSource().query('SELECT * FROM firewall')).to.deep.eq(firewallRows);
     const log = await db
       .getSource()
@@ -139,17 +143,17 @@ describe(describeName('Replication profile latest/previous versions'), () => {
       .findOne({ where: { call: PROFILE_ROLLBACK_AUDIT_CALL, fwCloudId: fwCloudId } });
     expect(log).not.to.eq(null);
     await service.rollbackCustomProfile(code, options());
-    expect(await read('latest')).to.deep.eq(payload('B').model);
-    expect(await versions()).to.have.length(2);
+    expect(read('latest')).to.deep.eq(payload('B').model);
+    expect(versions()).to.have.length(2);
   });
 
   it('keeps the current name when removing latest promotes previous', async () => {
     await create();
     await update('B', 'Updated template');
     await service.removeCustomProfile(code, 'latest', options());
-    expect(await versions()).to.have.length(1);
-    expect((await versions())[0]).to.include({ versionSlot: 'latest', name: 'Updated template' });
-    expect(await read('latest')).to.deep.eq(payload('A').model);
+    expect(versions()).to.have.length(1);
+    expect(versions()[0]).to.include({ versionSlot: 'latest', name: 'Updated template' });
+    expect(read('latest')).to.deep.eq(payload('A').model);
   });
 
   it('gives a free code to a new template named as another one was before a rename', async () => {
@@ -158,7 +162,7 @@ describe(describeName('Replication profile latest/previous versions'), () => {
     const created = await service.createCustomProfile(byName('Template', 'C'), options());
     expect([renamed.code, created.code]).to.deep.eq(['template', 'template-2']);
     expect(created.name).to.eq('Template');
-    expect(loadReplicationProfileModel(created)).to.deep.eq(payload('C').model);
+    expect(loadStoredReplicationProfileModel(created)).to.deep.eq(payload('C').model);
     expect((await service.findByCodeAndVersion('template', 'latest', userId)).name).to.eq(
       'Template2',
     );
@@ -179,6 +183,20 @@ describe(describeName('Replication profile latest/previous versions'), () => {
     await service.createCustomProfile(byName('Template'), { userId: otherUserId, fwCloudId });
   });
 
+  it('rejects a code another template of the same owner uses, whatever its case', async () => {
+    await create();
+    await expect(
+      service.createCustomProfile(
+        { ...payload('B', 'Another name'), code: code.toUpperCase() },
+        options(),
+      ),
+    ).to.be.rejectedWith(
+      `Replication profile "${code.toUpperCase()}" already exists for this user.`,
+    );
+    expect(files()).to.deep.eq([`${code}.json`]);
+    expect(read('latest')).to.deep.eq(payload('A').model);
+  });
+
   it('names and codes repeated copies after the first free ones', async () => {
     await create();
     const copies = [
@@ -189,6 +207,7 @@ describe(describeName('Replication profile latest/previous versions'), () => {
       [`${code}-copy`, 'Office template copy'],
       [`${code}-copy-2`, 'Office template copy 2'],
     ]);
+    expect(new Set(copies.map((copy) => copy.id)).size).to.eq(2);
   });
 
   it('rejects rollback without previous and preserves latest', async () => {
@@ -196,8 +215,8 @@ describe(describeName('Replication profile latest/previous versions'), () => {
     await expect(service.rollbackCustomProfile(code, options())).to.be.rejectedWith(
       'No previous template version exists.',
     );
-    expect(await read('latest')).to.deep.eq(payload('A').model);
-    expect(files()).to.deep.eq([`${code}.latest.json`]);
+    expect(read('latest')).to.deep.eq(payload('A').model);
+    expect(files()).to.deep.eq([`${code}.json`]);
   });
 
   it('enforces ownership and built-in restrictions for rollback', async () => {
@@ -209,21 +228,35 @@ describe(describeName('Replication profile latest/previous versions'), () => {
     await expect(service.rollbackCustomProfile('default', options())).to.be.rejectedWith(
       'Built-in profiles cannot be modified',
     );
-    expect(await read('latest')).to.deep.eq(payload('B').model);
+    expect(read('latest')).to.deep.eq(payload('B').model);
   });
 
-  it('rejects invalid previous JSON before rollback changes any row or file', async () => {
+  it('rejects a template file that is not valid JSON before rollback changes it', async () => {
     await create();
     await update('B');
-    const retained = await versions();
-    const previousFile = resolveReplicationProfileTemplatePath(retained[1]);
-    fs.writeFileSync(previousFile, '{invalid');
+    const file = replicationProfileTemplateFile({ userId, code });
+    writeRawReplicationProfileTemplate({ userId, code }, '{invalid');
     await expect(service.rollbackCustomProfile(code, options())).to.be.rejectedWith(
       'is not valid JSON',
     );
-    expect(await versions()).to.deep.eq(retained);
-    expect(await read('latest')).to.deep.eq(payload('B').model);
-    expect(fs.readFileSync(previousFile, 'utf8')).to.eq('{invalid');
+    expect(fs.readFileSync(file, 'utf8')).to.eq('{invalid');
+  });
+
+  it('rejects an invalid previous model before rollback changes the template', async () => {
+    await create();
+    await update('B');
+    writeRawReplicationProfileModel(
+      { userId, code },
+      { compatibility: { target_kinds: ['gateway'] } },
+      'previous',
+    );
+    const file = replicationProfileTemplateFile({ userId, code });
+    const content = fs.readFileSync(file, 'utf8');
+    await expect(service.rollbackCustomProfile(code, options())).to.be.rejectedWith(
+      ReplicationProfileValidationException,
+    );
+    expect(fs.readFileSync(file, 'utf8')).to.eq(content);
+    expect(read('latest')).to.deep.eq(payload('B').model);
   });
 
   it("keeps templates available across the owner's FWClouds and separates other users' files", async () => {
@@ -240,11 +273,15 @@ describe(describeName('Replication profile latest/previous versions'), () => {
     const owned = await service.findByCodeAndVersion(code, 'latest', userId);
     const other = await service.findByCodeAndVersion(code, 'latest', otherUserId);
     expect(owned.path).not.to.eq(other.path);
-    expect(owned.fwCloudId).to.eq(fwCloudId);
-    expect(loadReplicationProfileModel(other)).to.deep.eq(payload('OTHER').model);
+    expect(owned.id).not.to.eq(other.id);
+    expect(loadStoredReplicationProfileModel(owned)).to.deep.eq(payload('B').model);
+    expect(loadStoredReplicationProfileModel(other)).to.deep.eq(payload('OTHER').model);
     expect(
       (await service.findCatalog({ userId })).some(({ profile }) => profile.id === owned.id),
     ).to.eq(true);
+    expect(
+      (await service.findCatalog({ userId })).some(({ profile }) => profile.id === other.id),
+    ).to.eq(false);
   });
 
   for (const name of [
@@ -265,11 +302,11 @@ describe(describeName('Replication profile latest/previous versions'), () => {
       await expect(service.createCustomProfile(payload('A', name), options())).to.be.rejectedWith(
         'Template names cannot contain dots',
       );
-      expect(await versions()).to.have.length(0);
+      expect(versions()).to.have.length(0);
       expect(fs.existsSync(getUserReplicationProfileTemplatesDirectory(userId))).to.eq(false);
       await create();
       await expect(update('B', name)).to.be.rejectedWith('Template names cannot contain dots');
-      expect(await read('latest')).to.deep.eq(payload('A').model);
+      expect(read('latest')).to.deep.eq(payload('A').model);
       expect(files()).to.have.length(1);
     });
   }
@@ -281,62 +318,60 @@ describe(describeName('Replication profile latest/previous versions'), () => {
     });
   }
 
-  it('rejects invalid definitions before rotating files', async () => {
+  it('rejects invalid definitions before rotating versions', async () => {
     await create();
     await update('B');
     await expect(
       service.createCustomProfileVersion(code, { ...payload('C'), model: null }, options()),
     ).to.be.rejected;
-    expect(await read('latest')).to.deep.eq(payload('B').model);
-    expect(await read('previous')).to.deep.eq(payload('A').model);
+    expect(read('latest')).to.deep.eq(payload('B').model);
+    expect(read('previous')).to.deep.eq(payload('A').model);
   });
 
-  it('restores both slots and metadata when atomic replacement of latest fails', async () => {
+  it('keeps both versions when the atomic replacement of the file fails, and saves again afterwards', async () => {
     await create();
     await update('B');
-    const before = await versions();
+    const before = versions();
     const rename = fs.renameSync;
     let failed = false;
     sandbox.stub(fs, 'renameSync').callsFake((source, destination) => {
-      if (!failed && String(destination).endsWith(`${code}.latest.json`)) {
+      if (!failed && String(destination).endsWith(`${code}.json`)) {
         failed = true;
         throw Object.assign(new Error('injected write failure'), { code: 'EIO' });
       }
       return rename(source, destination);
     });
-    await expect(update('C')).to.be.rejectedWith('could not be written');
-    expect(await versions()).to.deep.eq(before);
-    expect(await read('latest')).to.deep.eq(payload('B').model);
-    expect(await read('previous')).to.deep.eq(payload('A').model);
-    expect(files()).to.have.length(2);
+    await expect(update('C')).to.be.rejectedWith('could not be written (EIO)');
+    expect(versions()).to.deep.eq(before);
+    expect(read('latest')).to.deep.eq(payload('B').model);
+    expect(read('previous')).to.deep.eq(payload('A').model);
+    expect(files()).to.deep.eq([`${code}.json`]);
+    // The lock of the owner was released with the failure.
+    await update('D');
+    expect(read('latest')).to.deep.eq(payload('D').model);
+    expect(read('previous')).to.deep.eq(payload('B').model);
   });
 
-  it('restores files when SQL commit fails, including first creation', async () => {
-    const createRunner = db.getSource().createQueryRunner.bind(db.getSource());
-    sandbox.stub(db.getSource(), 'createQueryRunner').callsFake(() => {
-      const runner = createRunner();
-      sandbox.stub(runner, 'commitTransaction').rejects(new Error('injected commit failure'));
-      return runner;
-    });
-    await expect(create()).to.be.rejectedWith('injected commit failure');
-    expect(await versions()).to.have.length(0);
-    expect(files()).to.have.length(0);
-  });
-
-  it('restores existing latest and previous when commit fails after rotation', async () => {
+  it('writes nothing when no template id can be allocated, and creates it afterwards', async () => {
+    holdReplicationProfileIdLock(sandbox);
+    await expect(create()).to.be.rejectedWith('being modified');
+    expect(versions()).to.have.length(0);
+    expect(fs.existsSync(getUserReplicationProfileTemplatesDirectory(userId))).to.eq(false);
+    sandbox.restore();
     await create();
-    await update('B');
-    const before = await versions();
-    const createRunner = db.getSource().createQueryRunner.bind(db.getSource());
-    sandbox.stub(db.getSource(), 'createQueryRunner').callsFake(() => {
-      const runner = createRunner();
-      sandbox.stub(runner, 'commitTransaction').rejects(new Error('injected commit failure'));
-      return runner;
-    });
-    await expect(update('C')).to.be.rejectedWith('injected commit failure');
-    expect(await versions()).to.deep.eq(before);
-    expect(await read('latest')).to.deep.eq(payload('B').model);
-    expect(await read('previous')).to.deep.eq(payload('A').model);
+    expect(files()).to.deep.eq([`${code}.json`]);
+  });
+
+  it('takes the first free id once a template file holds the highest one', async () => {
+    writeRawReplicationProfileTemplate(
+      { userId: otherUserId, code: `${code}-highest` },
+      JSON.stringify({ templateId: MAX_REPLICATION_PROFILE_TEMPLATE_ID }),
+    );
+    const used = new Set(listCustomReplicationProfileTemplateIds());
+    let free = 1000;
+    while (used.has(free)) free++;
+
+    expect((await create()).id).to.eq(free);
   });
 
   it('serializes simultaneous saves and preserves both final successful writes', async () => {
@@ -351,22 +386,35 @@ describe(describeName('Replication profile latest/previous versions'), () => {
       ),
     );
     expect(new Set(saved.map((profile) => profile.version)).size).to.eq(4);
-    const markers = [await read('latest'), await read('previous')].map(
+    const markers = [read('latest'), read('previous')].map(
       (model) => (model.options as any).marker,
     );
     const ordered = saved
       .map((profile, index) => ({ revision: profile.version, marker: ['B', 'C', 'D', 'E'][index] }))
       .sort((left, right) => right.revision - left.revision);
     expect(markers).to.deep.eq(ordered.slice(0, 2).map(({ marker }) => marker));
-    expect(await versions()).to.have.length(2);
-    expect(files()).to.have.length(2);
+    expect(versions()).to.have.length(2);
+    expect(files()).to.have.length(1);
   });
 
   it('allows only one simultaneous creation of the same identity', async () => {
     const results = await Promise.allSettled([create('A'), create('B')]);
     expect(results.filter((result) => result.status === 'fulfilled')).to.have.length(1);
-    expect(await versions()).to.have.length(1);
+    expect(versions()).to.have.length(1);
     expect(files()).to.have.length(1);
+  });
+
+  it('gives simultaneous creations of different owners different template ids', async () => {
+    const created = await Promise.all([
+      service.createCustomProfile(payload('A'), options()),
+      service.createCustomProfile(payload('B'), { userId: otherUserId, fwCloudId }),
+      service.createCustomProfile(
+        { ...payload('C', 'Another template'), code: `${code}-2` },
+        options(),
+      ),
+    ]);
+    expect(new Set(created.map((profile) => profile.id)).size).to.eq(3);
+    expect(created.every((profile) => profile.id >= 1000)).to.eq(true);
   });
 
   it('rejects a symbolic link out of the data directory before creating external directories', async () => {
@@ -377,172 +425,42 @@ describe(describeName('Replication profile latest/previous versions'), () => {
     try {
       await expect(create()).to.be.rejectedWith('resolves outside its templates directory');
       expect(fs.readdirSync(outside)).to.deep.eq([]);
-      expect(await versions()).to.have.length(0);
     } finally {
+      fs.rmSync(directory, { force: true });
       fs.rmSync(outside, { recursive: true, force: true });
     }
   });
 
-  it('cannot store a third slot even when bypassing the service', async () => {
+  it('cannot keep a third version even when bypassing the service', async () => {
     await create();
     await update('B');
-    const latest = (await versions())[0];
-    await expect(repository().save(repository().create({ ...latest, id: undefined, version: 100 })))
-      .to.be.rejected;
-    expect(await versions()).to.have.length(2);
-    expect(files()).to.have.length(2);
+    const stored = findReplicationProfileTemplate(userId, code);
+    const older = { ...stored.document.versions.previous, revision: 100 };
+    replaceReplicationProfileTemplate(userId, {
+      ...stored.document,
+      versions: { ...stored.document.versions, older } as never,
+    });
+    expect(Object.keys(findReplicationProfileTemplate(userId, code).document.versions)).to.deep.eq([
+      'latest',
+      'previous',
+    ]);
+    writeRawReplicationProfileTemplate(
+      { userId, code },
+      JSON.stringify({ ...stored.document, versions: { ...stored.document.versions, older } }),
+    );
+    expect(Object.keys(findReplicationProfileTemplate(userId, code).document.versions)).to.deep.eq([
+      'latest',
+      'previous',
+    ]);
+    expect(files()).to.have.length(1);
   });
 
   it('keeps long valid names and codes within the filesystem filename limit', async () => {
     code = 'a'.repeat(255);
     const profile = await service.createCustomProfile(payload('A', 'N'.repeat(255)), options());
     expect(path.basename(profile.path).length).to.be.lessThan(256);
-    expect(loadReplicationProfileModel(profile)).to.deep.eq(payload('A').model);
-  });
-
-  it('generates safe paths and rejects traversal in code, owner and slot', () => {
-    expect(buildReplicationProfileTemplatePath({ code, userId, versionSlot: 'previous' })).to.eq(
-      `custom/users/${userId}/${code}.previous.json`,
-    );
-    for (const unsafe of ['../template', '/tmp/template', 'foo\\bar', 'foo/bar']) {
-      expect(() => buildReplicationProfileTemplatePath({ code: unsafe, userId })).to.throw(
-        'Invalid replication profile template identity',
-      );
-    }
-    expect(() => buildReplicationProfileTemplatePath({ code, userId: -1 })).to.throw();
-    expect(() =>
-      buildReplicationProfileTemplatePath({ code, userId, versionSlot: 'v3' as any }),
-    ).to.throw();
-    const legacy = buildReplicationProfileTemplatePath({ code: 'my.template', userId });
-    expect(path.basename(legacy)).to.match(/^legacy-[a-f0-9]{64}\.latest\.json$/);
-    expect(legacy).not.to.eq(
-      buildReplicationProfileTemplatePath({ code: path.basename(legacy, '.latest.json'), userId }),
-    );
-  });
-
-  async function legacyVersions(owner: number, suffix = '') {
-    await db
-      .getSource()
-      .query(
-        "ALTER TABLE replication_profiles MODIFY version_slot ENUM('latest', 'previous') NULL",
-      );
-    const contents: string[] = [];
-    for (let version = 1; version <= 4; version++) {
-      const profile = {
-        code: `${code}${suffix}`,
-        version,
-        targetKind: 'firewall',
-        path: `custom/users/${owner}/${code}${suffix}.v${version}.json`,
-      };
-      const content = ` { "compatibility": {"target_kinds":["firewall"]}, "options": {"marker":${version}}, "extension": {"all": [1,2,3]} }\n`;
-      const file = resolveReplicationProfileTemplatePath(profile);
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, content);
-      await db
-        .getSource()
-        .query(
-          'INSERT INTO replication_profiles (code, version, name, scope, target_kind, path, is_built_in, is_active, is_deprecated, user_id, version_slot) VALUES (?, ?, ?, ?, ?, ?, 0, 1, 0, ?, NULL)',
-          [profile.code, version, 'Legacy.Template', 'generic', 'firewall', profile.path, owner],
-        );
-      contents.push(content);
-    }
-    return contents;
-  }
-
-  it('migrates the two most recent legacy versions byte for byte, including dotted names and codes', async () => {
-    const contents = await legacyVersions(userId, '.office');
-    await legacyVersions(otherUserId, '.office');
-    const runner = db.getSource().createQueryRunner();
-    try {
-      await new ReplicationProfiles1797851427969().up(runner);
-    } finally {
-      await runner.release();
-    }
-    for (const owner of [userId, otherUserId]) {
-      const retained = await repository().find({
-        where: { code: `${code}.office`, userId: owner },
-        order: { version: 'DESC' },
-      });
-      expect(retained.map((profile) => profile.version)).to.deep.eq([4, 3]);
-      expect(retained.map((profile) => profile.versionSlot)).to.deep.eq(['latest', 'previous']);
-      expect(retained[0].name).to.eq('Legacy_Template');
-      for (const [index, profile] of retained.entries()) {
-        expect(fs.readFileSync(resolveReplicationProfileTemplatePath(profile), 'utf8')).to.eq(
-          contents[3 - index],
-        );
-        expect(loadReplicationProfileModel(profile).extension).to.deep.eq({ all: [1, 2, 3] });
-      }
-      expect(fs.readdirSync(getUserReplicationProfileTemplatesDirectory(owner))).to.have.length(2);
-    }
-  });
-
-  it('migrates a single legacy version without inventing previous', async () => {
-    await legacyVersions(userId);
-    await repository().delete({ code, userId, version: 1 });
-    await repository().delete({ code, userId, version: 2 });
-    await repository().delete({ code, userId, version: 3 });
-    for (const version of [1, 2, 3])
-      fs.rmSync(
-        path.join(getUserReplicationProfileTemplatesDirectory(userId), `${code}.v${version}.json`),
-      );
-    const runner = db.getSource().createQueryRunner();
-    try {
-      await new ReplicationProfiles1797851427969().up(runner);
-    } finally {
-      await runner.release();
-    }
-    expect(await versions()).to.have.length(1);
-    expect((await versions())[0].versionSlot).to.eq('latest');
-    expect(files()).to.deep.eq([`${code}.latest.json`]);
-  });
-
-  it('migrates the built-in default after its shipped filename has been renamed', async () => {
-    const original = await repository().findOneOrFail({
-      where: { code: 'default', isBuiltin: true },
-    });
-    const model = loadReplicationProfileModel(original);
-    await db
-      .getSource()
-      .query(
-        "ALTER TABLE replication_profiles MODIFY version_slot ENUM('latest', 'previous') NULL",
-      );
-    await db
-      .getSource()
-      .query(
-        "UPDATE replication_profiles SET path = 'default.v1.json', version_slot = NULL WHERE id = ?",
-        [original.id],
-      );
-    const runner = db.getSource().createQueryRunner();
-    try {
-      await new ReplicationProfiles1797851427969().up(runner);
-    } finally {
-      await runner.release();
-    }
-    const migrated = await repository().findOneOrFail({ where: { id: original.id } });
-    expect(migrated.path).to.eq('default.latest.json');
-    expect(migrated.versionSlot).to.eq('latest');
-    expect(loadReplicationProfileModel(migrated)).to.deep.eq(model);
-  });
-
-  it('refuses migration collisions without changing legacy rows or JSON contents', async () => {
-    await legacyVersions(userId);
-    const target = {
-      code,
-      version: 4,
-      targetKind: 'firewall',
-      path: buildReplicationProfileTemplatePath({ code, userId }),
-    };
-    writeReplicationProfileModel(target, payload('unrelated').model);
-    const before = await versions();
-    const runner = db.getSource().createQueryRunner();
-    try {
-      await expect(new ReplicationProfiles1797851427969().up(runner)).to.be.rejectedWith(
-        'Template migration collision',
-      );
-    } finally {
-      await runner.release();
-    }
-    expect(await versions()).to.deep.eq(before);
-    expect(loadReplicationProfileModel(target)).to.deep.eq(payload('unrelated').model);
+    expect(path.basename(profile.path)).to.match(/^legacy-[0-9a-f]{64}\.json$/);
+    expect(loadStoredReplicationProfileModel(profile)).to.deep.eq(payload('A').model);
+    expect((await service.findByCodeAndVersion(code, 'latest', userId)).id).to.eq(profile.id);
   });
 });

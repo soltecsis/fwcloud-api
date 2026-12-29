@@ -8,7 +8,10 @@ import { ValidationException } from '../../fonaments/exceptions/validation-excep
 import type { ErrorBag } from '../../fonaments/validation/validator';
 import { FwCloud } from '../../models/fwcloud/FwCloud';
 import { AuditLogHelper } from '../../models/audit/audit-log.helper';
-import { ReplicationProfile } from '../../models/replication-profile/replication-profile.model';
+import {
+  isBuiltinReplicationProfile,
+  type ReplicationProfile,
+} from '../../models/replication-profile/replication-profile.model';
 import {
   REPLICATION_PROFILE_CATALOG_ORIGINS,
   REPLICATION_PROFILE_TARGET_KINDS,
@@ -69,12 +72,7 @@ import {
 export class ReplicationProfileController extends Controller {
   protected _fwCloud: FwCloud;
 
-  private static readonly catalogQueryKeys = new Set([
-    'targetKind',
-    'origin',
-    'includeDeprecated',
-    'search',
-  ]);
+  private static readonly catalogQueryKeys = new Set(['targetKind', 'origin', 'search']);
 
   public async make(request: Request): Promise<void> {
     this._fwCloud = await FwCloud.findOneOrFail({
@@ -117,7 +115,7 @@ export class ReplicationProfileController extends Controller {
       templateId: this.parseTemplateId(request),
     });
 
-    if (!selected?.profile.isActive || selected.profile.isDeprecated) {
+    if (!selected) {
       throw new NotFoundException('Replication profile not found');
     }
     if (selected.template.error) throw selected.template.error;
@@ -143,7 +141,6 @@ export class ReplicationProfileController extends Controller {
         profileVersion: 1,
         profileName: body.name,
         targetKind: body.targetKind,
-        scope: body.scope,
         category: body.category,
       },
     );
@@ -204,7 +201,6 @@ export class ReplicationProfileController extends Controller {
         profileVersion: 1,
         profileName: body.name,
         targetKind: body.source?.kind ?? null,
-        scope: body.scope ?? null,
         category: body.category ?? null,
       },
     );
@@ -216,7 +212,6 @@ export class ReplicationProfileController extends Controller {
         name: body.name,
         description: body.description,
         code: body.code,
-        scope: body.scope,
         category: body.category,
       },
       this.profileMutationOptions(request),
@@ -265,7 +260,6 @@ export class ReplicationProfileController extends Controller {
         sourceProfileCode: code,
         sourceProfileVersion: version,
         targetKind: body.targetKind ?? null,
-        scope: body.scope ?? null,
         category: body.category ?? null,
       },
     );
@@ -297,7 +291,6 @@ export class ReplicationProfileController extends Controller {
         profileCode: code,
         profileName: body.name,
         targetKind: body.targetKind,
-        scope: body.scope,
         category: body.category,
       },
     );
@@ -400,7 +393,6 @@ export class ReplicationProfileController extends Controller {
       templateId: this.parseTemplateId(request),
       profileCode: String(request.params.code),
       profileVersion: version,
-      expectedScope: body.scope,
       replication,
       parameters: body.parameters,
       objectReplacements: body.objectReplacements,
@@ -529,7 +521,6 @@ export class ReplicationProfileController extends Controller {
 
     const targetKind = this.parseTargetKindFilter(query.targetKind, errors);
     const origin = this.parseOriginFilter(query.origin, errors);
-    const includeDeprecated = this.parseIncludeDeprecatedFilter(query.includeDeprecated, errors);
     const search = this.parseSearchFilter(query.search, errors);
 
     if (Object.keys(errors).length > 0) {
@@ -540,7 +531,6 @@ export class ReplicationProfileController extends Controller {
       userId: this.resolveUserId(request),
       targetKind,
       origin,
-      includeDeprecated,
       search,
     };
   }
@@ -576,26 +566,6 @@ export class ReplicationProfileController extends Controller {
         normalizeReplicationProfileCatalogOrigin,
       ) ?? 'all'
     );
-  }
-
-  private parseIncludeDeprecatedFilter(value: unknown, errors: ErrorBag): boolean {
-    if (value === undefined) {
-      return false;
-    }
-
-    const parsed = this.parseSingleQueryValue(value);
-    const normalized = typeof parsed === 'string' ? parsed.trim().toLowerCase() : parsed;
-
-    if (normalized === 'true' || normalized === true) {
-      return true;
-    }
-
-    if (normalized === 'false' || normalized === false) {
-      return false;
-    }
-
-    errors.includeDeprecated = ['includeDeprecated must be either true or false.'];
-    return false;
   }
 
   private parseSearchFilter(value: unknown, errors: ErrorBag): string | undefined {
@@ -638,8 +608,8 @@ export class ReplicationProfileController extends Controller {
     return null;
   }
 
-  private toIsoString(value: Date | string): string {
-    return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+  private toIsoString(value: string): string {
+    return new Date(value).toISOString();
   }
 
   // Services are resolved lazily so read endpoints never build the heavier
@@ -752,7 +722,7 @@ export class ReplicationProfileController extends Controller {
     hasPrevious,
     templateId,
   }: ReplicationProfileWithTemplate): Promise<ReplicationProfileResponseDto> {
-    const isCustom = !profile.isBuiltin;
+    const isBuiltin = isBuiltinReplicationProfile(profile);
     const model = normalizeProfileVpnRuleParameters(template.model);
 
     // Each external object also tells what it resolves to in this FWCloud, or that it is missing.
@@ -771,27 +741,18 @@ export class ReplicationProfileController extends Controller {
       hasPrevious,
       name: profile.name,
       description: profile.description,
-      scope: profile.scope,
       category: profile.category,
       targetKind: profile.targetKind,
       model,
       templateError: template.error
         ? { reason: template.error.reason, message: template.error.message }
         : null,
-      isBuiltin: profile.isBuiltin,
-      isCustom,
-      isActive: profile.isActive,
-      isDeprecated: profile.isDeprecated,
+      isBuiltin,
+      isCustom: !isBuiltin,
       userId: profile.userId,
-      fwcloudId: profile.fwCloudId,
-      createdBy: profile.created_by,
-      updatedBy: profile.updated_by,
-      createdAt: this.toIsoString(profile.created_at),
-      updatedAt: this.toIsoString(profile.updated_at),
-      is_built_in: profile.isBuiltin,
-      is_active: profile.isActive,
-      is_deprecated: profile.isDeprecated,
-      fwcloud_id: profile.fwCloudId,
+      createdAt: this.toIsoString(profile.createdAt),
+      updatedAt: this.toIsoString(profile.updatedAt),
+      is_built_in: isBuiltin,
       user_id: profile.userId,
     };
   }

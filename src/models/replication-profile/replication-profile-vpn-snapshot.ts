@@ -118,8 +118,9 @@ export async function captureVpnSnapshot(
     connections: [],
   };
   const captured = new Map<string, ProfileVpnConnectionTemplate>();
-  const capturedCas = new Set<number>();
-  const capturedCertificates = new Set<number>();
+  // Labels of the captured CAs and certificates: their ids never reach the template.
+  const capturedCas = new Map<number, string>();
+  const capturedCertificates = new Map<number, string>();
   const usedConnectionNames = new Set<string>();
 
   for (const protocol of PROTOCOLS) {
@@ -167,8 +168,11 @@ export async function captureVpnSnapshot(
     const ordered = [...rows].sort((a, b) => Number(!!a.parentId) - Number(!!b.parentId));
     for (const row of ordered) {
       const sourceOptions = byOwner.get(Number(row.id)) ?? [];
+      const connectionNumber = template.connections.length + 1;
       const baseName =
-        safeText(row.certificateName) || safeText(row.installName) || `${protocol} ${row.id}`;
+        safeText(row.certificateName) ||
+        safeText(row.installName) ||
+        `${protocol} ${connectionNumber}`;
       let name = baseName;
       let suffix = 2;
       while (usedConnectionNames.has(name.toLowerCase())) {
@@ -203,12 +207,24 @@ export async function captureVpnSnapshot(
       const serverCertificate = template.certificates.find(
         (item) => item.id === server?.certificateId,
       );
-      if (serverCertificate && row.caId && serverCertificate.caId !== `ca_${row.caId}`) {
+      if (
+        serverCertificate &&
+        row.caId &&
+        serverCertificate.caId !== capturedCas.get(Number(row.caId))
+      ) {
         skip('its certificate authority differs from its server.');
         continue;
       }
 
-      const connection = captureConnection(protocol, row, role, name, sourceOptions, warnings);
+      const connection = captureConnection(
+        protocol,
+        row,
+        role,
+        name,
+        `${protocol}_${connectionNumber}`,
+        sourceOptions,
+        warnings,
+      );
       if (server) {
         connection.serverId = server.id;
         // Server endpoints are normally recorded on their clients, not the server row.
@@ -229,28 +245,33 @@ export async function captureVpnSnapshot(
         const caId = Number(row.caId);
         const certificateId = Number(row.certificateId);
         const validityDays = lifetime(row.caDays);
-        if (!capturedCas.has(caId)) {
+        let caLabel = capturedCas.get(caId);
+        if (!caLabel) {
+          const caNumber = template.cas.length + 1;
+          caLabel = `ca_${caNumber}`;
           template.cas.push({
-            id: `ca_${caId}`,
-            name: safeText(row.caName) || `CA ${caId}`,
+            id: caLabel,
+            name: safeText(row.caName) || `CA ${caNumber}`,
             commonName: safeText(row.caName),
             validityDays,
             keyAlgorithm: 'rsa2048',
           });
-          capturedCas.add(caId);
+          capturedCas.set(caId, caLabel);
         }
-        if (!capturedCertificates.has(certificateId)) {
+        let certificateLabel = capturedCertificates.get(certificateId);
+        if (!certificateLabel) {
+          certificateLabel = `crt_${template.certificates.length + 1}`;
           template.certificates.push({
-            id: `crt_${certificateId}`,
+            id: certificateLabel,
             name: safeText(row.certificateName) || name,
             commonName: safeText(row.certificateName),
-            caId: `ca_${caId}`,
+            caId: caLabel,
             kind: role,
             validityDays: Math.min(lifetime(row.certificateDays), validityDays),
           });
-          capturedCertificates.add(certificateId);
+          capturedCertificates.set(certificateId, certificateLabel);
         }
-        connection.certificateId = `crt_${certificateId}`;
+        connection.certificateId = certificateLabel;
       }
 
       template.connections.push(connection);
@@ -270,6 +291,7 @@ function captureConnection(
   row: VpnRow,
   role: VpnRole,
   name: string,
+  id: string,
   options: VpnOptionRow[],
   warnings: string[],
 ): ProfileVpnConnectionTemplate {
@@ -333,7 +355,7 @@ function captureConnection(
   }
 
   return {
-    id: `${kind}_${row.id}`,
+    id,
     name,
     kind,
     role,

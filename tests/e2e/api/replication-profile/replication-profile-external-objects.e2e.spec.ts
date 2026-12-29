@@ -15,16 +15,19 @@ import {
   PROFILE_REFERENCE_OBJECT_TYPES,
   ProfileReferenceObjectType,
 } from '../../../../src/models/replication-profile/replication-profile-object-reference';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
-import {
-  loadReplicationProfileModel,
-  getUserReplicationProfileTemplatesDirectory,
-  resolveReplicationProfileTemplatePath,
-  writeReplicationProfileModel,
-} from '../../../../src/models/replication-profile/replication-profile-template';
+import type { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
 import { User } from '../../../../src/models/user/User';
+import { getUserReplicationProfileTemplatesDirectory } from '../../../../src/models/replication-profile/replication-profile-template';
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
-import { makeCustomReplicationProfilePayload } from '../../../utils/replication-profile-fixtures';
+import {
+  loadStoredReplicationProfileModel,
+  makeCustomReplicationProfilePayload,
+  removeReplicationProfileFixture,
+  replicationProfileTemplateFile,
+  storedReplicationProfileVersion,
+  templateExists,
+  writeStoredReplicationProfileModel,
+} from '../../../utils/replication-profile-fixtures';
 import { attachSession, createUser, generateSession } from '../../../utils/utils';
 
 describe(describeName('Replication profile external object automatic recreation E2E Tests'), () => {
@@ -109,9 +112,7 @@ describe(describeName('Replication profile external object automatic recreation 
   });
 
   afterEach(async () => {
-    for (const profile of createdProfiles) {
-      await db.getSource().manager.getRepository(ReplicationProfile).delete(profile.id);
-    }
+    for (const profile of createdProfiles) removeReplicationProfileFixture(profile);
   });
 
   const createObject = (
@@ -134,14 +135,14 @@ describe(describeName('Replication profile external object automatic recreation 
       .set('Cookie', [attachSession(sessionId)])
       .send(makeCustomReplicationProfilePayload(prefix, { code: `${prefix}profile`, model }))
       .expect(201);
-    return trackProfile(response.body.data.id);
+    return trackProfile(response.body.data);
   }
 
-  async function trackProfile(id: number): Promise<ReplicationProfile> {
-    const profile = await db
-      .getSource()
-      .manager.getRepository(ReplicationProfile)
-      .findOneByOrFail({ id });
+  async function trackProfile(saved: {
+    userId: number;
+    code: string;
+  }): Promise<ReplicationProfile> {
+    const profile = storedReplicationProfileVersion(saved);
     createdProfiles.push(profile);
     return profile;
   }
@@ -157,7 +158,7 @@ describe(describeName('Replication profile external object automatic recreation 
       .send({ source, name, code })
       .expect(201);
     expect(response.body.data.warnings).to.deep.eq([]);
-    return trackProfile(response.body.data.id);
+    return trackProfile(response.body.data);
   }
 
   async function addForwardServiceRule(
@@ -293,11 +294,10 @@ describe(describeName('Replication profile external object automatic recreation 
           'Complete service snapshot',
           `${prefix}capture`,
         );
-        const file = resolveReplicationProfileTemplatePath(profile);
-        const model = JSON.parse(JSON.stringify(loadReplicationProfileModel(profile))) as Record<
-          string,
-          any
-        >;
+        const file = replicationProfileTemplateFile(profile);
+        const model = JSON.parse(
+          JSON.stringify(loadStoredReplicationProfileModel(profile)),
+        ) as Record<string, any>;
         expect(model.objectReferences).to.have.length(services.length + 1);
         expect(model.provision.rules).to.have.length(services.length + 3);
         expect(model).not.to.have.property('policyStructure');
@@ -306,7 +306,7 @@ describe(describeName('Replication profile external object automatic recreation 
         );
         for (const service of services) {
           const reference = model.objectReferences.find(
-            (item) => item.sourceObjectId === service.id && item.objectType !== 'serviceGroup',
+            (item) => item.sourceName === service.name && item.objectType !== 'serviceGroup',
           );
           expect(reference.snapshot).to.include({
             name: service.name,
@@ -321,11 +321,11 @@ describe(describeName('Replication profile external object automatic recreation 
           if (service.ipObjTypeId === 2)
             expect(reference.snapshot).to.include({ tcp_flags_mask: 2, tcp_flags_settings: 2 });
           expect(
-            groupReference.snapshot.members.find((member) => member.id === service.id),
+            groupReference.snapshot.members.find((member) => member.name === service.name),
           ).to.include(reference.snapshot);
         }
-        writeReplicationProfileModel(profile, model);
-        expect(loadReplicationProfileModel(profile)).to.deep.eq(model);
+        writeStoredReplicationProfileModel(profile, model);
+        expect(loadStoredReplicationProfileModel(profile)).to.deep.eq(model);
         const jsonBeforeApply = fs.readFileSync(file, 'utf8');
         const applied = await request(app.express)
           .post(`${profileUrl(profile, destination.fwCloudId)}/apply`)
@@ -499,7 +499,7 @@ describe(describeName('Replication profile external object automatic recreation 
         .get(profileUrl(profile))
         .set('Cookie', [attachSession(sessionId)])
         .expect(200);
-      const model = JSON.parse(JSON.stringify(loadReplicationProfileModel(profile)));
+      const model = JSON.parse(JSON.stringify(loadStoredReplicationProfileModel(profile)));
       expect(detail.body.data.model.provision.rules).to.deep.eq(model.provision.rules);
       expect(detail.body.data.model.objectReferences[0].snapshot).to.deep.eq(
         model.objectReferences[0].snapshot,
@@ -531,14 +531,8 @@ describe(describeName('Replication profile external object automatic recreation 
           }),
         )
         .expect(201);
-      const latest = await trackProfile(edited.body.data.id);
-      const previous = await manager.getRepository(ReplicationProfile).findOneByOrFail({
-        code: profile.code,
-        userId: user.id,
-        versionSlot: 'previous',
-      });
-      createdProfiles.push(previous);
-      expect(loadReplicationProfileModel(latest)).to.deep.eq(model);
+      const latest = await trackProfile(edited.body.data);
+      expect(loadStoredReplicationProfileModel(latest)).to.deep.eq(model);
       const applied = await request(app.express)
         .post(`${profileUrl(latest, destination.fwCloudId)}/apply`)
         .set('Cookie', [attachSession(sessionId)])
@@ -591,7 +585,7 @@ describe(describeName('Replication profile external object automatic recreation 
         { position: positions.in, name: 'lan0', firewall: destination.id },
         { position: positions.out, name: 'wan0', firewall: destination.id },
       ]);
-      expect(loadReplicationProfileModel(latest)).to.deep.eq(model);
+      expect(loadStoredReplicationProfileModel(latest)).to.deep.eq(model);
     });
   }
 
@@ -657,7 +651,7 @@ describe(describeName('Replication profile external object automatic recreation 
           { kind: 'firewall', id: target.id },
           'Destination range equivalence',
         );
-        const stored = loadReplicationProfileModel(profile) as Record<string, any>;
+        const stored = loadStoredReplicationProfileModel(profile) as Record<string, any>;
         const incompatible = await createObject(objectType, {
           ...configuration,
           name: original.name,
@@ -690,7 +684,7 @@ describe(describeName('Replication profile external object automatic recreation 
         expect(copy.id).not.to.eq(incompatible.id);
         expect(await ruleReferences(destination.id)).to.deep.eq([copy.id]);
         expect(await objectsNamed(original.name, destination.fwCloudId)).to.deep.eq(before);
-        expect(loadReplicationProfileModel(profile)).to.deep.eq(stored);
+        expect(loadStoredReplicationProfileModel(profile)).to.deep.eq(stored);
       });
     }
 
@@ -760,8 +754,7 @@ describe(describeName('Replication profile external object automatic recreation 
         expect(error).to.include(String(ruleId));
         expect(error).to.include(comment);
         expect(error).to.match(/destination[ _]port/i);
-        expect(await db.getSource().manager.getRepository(ReplicationProfile).findBy({ code })).to
-          .be.empty;
+        expect(templateExists({ userId: user.id, code })).to.eq(false);
         expect(files()).to.deep.eq(before);
       });
     }
@@ -826,10 +819,10 @@ describe(describeName('Replication profile external object automatic recreation 
         destination_port_end: 48443,
       });
       const profile = await saveProfile(modelUsing(objectType, original.id));
-      const stored = loadReplicationProfileModel(profile) as Record<string, any>;
+      const stored = loadStoredReplicationProfileModel(profile) as Record<string, any>;
       delete stored.objectReferences[0].snapshot.source_port_start;
       delete stored.objectReferences[0].snapshot.source_port_end;
-      writeReplicationProfileModel(profile, stored);
+      writeStoredReplicationProfileModel(profile, stored);
       await request(app.express)
         .post(`${profileUrl(profile, destination.fwCloudId)}/apply`)
         .set('Cookie', [attachSession(sessionId)])
@@ -901,9 +894,9 @@ describe(describeName('Replication profile external object automatic recreation 
     it(`should preserve and automatically recreate a deleted external ${objectType} object once`, async () => {
       const object = await createObject(objectType, configuration);
       const profile = await saveProfile(modelUsing(objectType, object.id));
-      const file = resolveReplicationProfileTemplatePath(profile);
+      const file = replicationProfileTemplateFile(profile);
       const template = fs.readFileSync(file, 'utf8');
-      const stored = loadReplicationProfileModel(profile) as Record<string, any>;
+      const stored = loadStoredReplicationProfileModel(profile) as Record<string, any>;
 
       expect(stored.objectReferences[0].snapshot).to.include(configuration);
       await createObject('address', {
@@ -961,7 +954,7 @@ describe(describeName('Replication profile external object automatic recreation 
       const destinationTarget = await createDestinationTarget();
       const object = await createObject(objectType, configuration);
       const profile = await saveProfile(modelUsing(objectType, object.id));
-      const file = resolveReplicationProfileTemplatePath(profile);
+      const file = replicationProfileTemplateFile(profile);
       const template = fs.readFileSync(file, 'utf8');
       const existing = await createObject(objectType, {
         ...configuration,
@@ -1040,11 +1033,11 @@ describe(describeName('Replication profile external object automatic recreation 
         group.id,
       ]);
     const profile = await saveProfile(modelUsing('group', group.id));
-    const file = resolveReplicationProfileTemplatePath(profile);
+    const file = replicationProfileTemplateFile(profile);
     const template = fs.readFileSync(file, 'utf8');
-    const stored = loadReplicationProfileModel(profile) as Record<string, any>;
-    expect(stored.objectReferences[0].snapshot.members.map((member) => member.id)).to.deep.eq(
-      members.map((member) => member.id),
+    const stored = loadStoredReplicationProfileModel(profile) as Record<string, any>;
+    expect(stored.objectReferences[0].snapshot.members.map((member) => member.name)).to.deep.eq(
+      members.map((member) => member.name),
     );
     const existingMembers = await Promise.all(
       members.map((member, index) =>
@@ -1170,9 +1163,9 @@ describe(describeName('Replication profile external object automatic recreation 
         comment: 'The group dependency is also used directly',
       });
       const profile = await saveProfile(model);
-      const file = resolveReplicationProfileTemplatePath(profile);
+      const file = replicationProfileTemplateFile(profile);
       const template = fs.readFileSync(file, 'utf8');
-      const stored = loadReplicationProfileModel(profile) as Record<string, any>;
+      const stored = loadStoredReplicationProfileModel(profile) as Record<string, any>;
       expect(stored.objectReferences[0].snapshot.members).to.have.length(1);
       expect(stored.objectReferences[0].snapshot.members[0]).to.include(configuration);
 
@@ -1249,7 +1242,7 @@ describe(describeName('Replication profile external object automatic recreation 
       ip_version: 4,
     });
     const profile = await saveProfile(modelUsing('address', object.id));
-    const stored = loadReplicationProfileModel(profile);
+    const stored = loadStoredReplicationProfileModel(profile);
     await db.getSource().manager.getRepository(IPObj).delete(object.id);
 
     await request(app.express)
@@ -1307,7 +1300,7 @@ describe(describeName('Replication profile external object automatic recreation 
       comment: 'The original must remain unchanged',
     });
     const profile = await saveProfile(modelUsing('address', object.id));
-    const file = resolveReplicationProfileTemplatePath(profile);
+    const file = replicationProfileTemplateFile(profile);
     const template = fs.readFileSync(file, 'utf8');
     const original = await db
       .getSource()
@@ -1418,10 +1411,10 @@ describe(describeName('Replication profile external object automatic recreation 
       comment: 'A range with a damaged saved snapshot',
     });
     const profile = await saveProfile(model);
-    const stored = loadReplicationProfileModel(profile) as Record<string, any>;
+    const stored = loadStoredReplicationProfileModel(profile) as Record<string, any>;
     // Simulate damage in a persisted template, bypassing the normal save-time validation.
     delete stored.objectReferences[1].snapshot.range_end;
-    fs.writeFileSync(resolveReplicationProfileTemplatePath(profile), JSON.stringify(stored));
+    writeStoredReplicationProfileModel(profile, stored);
     await db.getSource().manager.getRepository(IPObj).delete([address.id, range.id]);
 
     const response = await request(app.express)

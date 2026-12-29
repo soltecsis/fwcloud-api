@@ -1,0 +1,76 @@
+{
+  "format": "fwcloud-replication-profile-template",
+  "formatVersion": 1,
+  "templateId": 1,
+  "code": "default",
+  "createdAt": "2026-12-21T00:00:00.000Z",
+  "versions": {
+    "latest": {
+      "revision": 1,
+      "name": "Default replication profile",
+      "description": "Default predefined replication profile for standard firewall provisioning.",
+      "category": null,
+      "targetKind": "firewall",
+      "updatedAt": "2026-12-21T00:00:00.000Z",
+      "model": {
+        "compatibility": {
+          "target_kinds": ["firewall"]
+        },
+        "replicate": {
+          "firewall": {
+            "interfaces": true,
+            "routing": true,
+            "policyRules": true,
+            "natRules": true,
+            "objects": true,
+            "services": true,
+            "ipObjects": true,
+            "ipObjectGroups": true
+          },
+          "vpn": {
+            "openvpn": true,
+            "wireguard": true,
+            "ipsec": false
+          },
+          "system": {
+            "dns": false,
+            "ntp": false,
+            "users": false,
+            "certificates": false
+          }
+        },
+        "options": {
+          "overwriteExisting": false,
+          "preserveLocalNames": true,
+          "preserveTargetSpecificValues": true,
+          "validateBeforeApply": true
+        },
+        "provision": {
+          "interfaces": [
+            {
+              "name": "WAN",
+              "role": "wan"
+            },
+            {
+              "name": "LAN",
+              "role": "lan"
+            }
+          ],
+          "rules": [
+            {
+              "chain": "forward",
+              "action": "accept",
+              "inRole": "lan",
+              "outRole": "wan",
+              "service": {
+                "protocol": "tcp",
+                "port": 800
+              },
+              "comment": "Allow only LAN -> WAN on tcp/800."
+            }
+          ]
+        }
+      }
+    }
+  }
+}

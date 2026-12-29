@@ -4,7 +4,11 @@ import db from '../../../../src/database/database-manager';
 import { FwCloudFactory, FwCloudProduct } from '../../../utils/fwcloud-factory';
 import {
   ReplicationTargetSide,
+  loadStoredReplicationProfileModel,
   makeReplicationTargetFirewall,
+  storedReplicationProfileCodes,
+  storedReplicationProfileVersion,
+  writeStoredReplicationProfileModel,
 } from '../../../utils/replication-profile-fixtures';
 import { createUser } from '../../../utils/utils';
 import StringHelper from '../../../../src/utils/string.helper';
@@ -28,7 +32,10 @@ import { PolicyCompiler } from '../../../../src/compiler/policy/PolicyCompiler';
 import { PolicyTypesMap } from '../../../../src/models/policy/PolicyType';
 import { NotFoundException } from '../../../../src/fonaments/exceptions/not-found-exception';
 import { HttpException } from '../../../../src/fonaments/exceptions/http/http-exception';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
+import {
+  isBuiltinReplicationProfile,
+  type ReplicationProfile,
+} from '../../../../src/models/replication-profile/replication-profile.model';
 import {
   ipObjCidr,
   ReplicationProfileSnapshotService,
@@ -48,10 +55,6 @@ import {
 } from '../../../../src/models/replication-profile/profile-vpn-pki-provisioning.service';
 import { validateProfileVpnTemplate } from '../../../../src/models/replication-profile/replication-profile-vpn.validation';
 import { normalizeProfileVpnRuleParameters } from '../../../../src/models/replication-profile/replication-profile-vpn-parameters';
-import {
-  loadReplicationProfileModel,
-  writeReplicationProfileModel,
-} from '../../../../src/models/replication-profile/replication-profile-template';
 import { getProfileParameters } from '../../../../src/models/replication-profile/replication-profile-parameters';
 import { portableProfileModel } from '../../../../src/models/replication-profile/replication-profile-portable';
 import { applyInterfaceAddressOverrides } from '../../../../src/models/replication-profile/replication-profile-interface-addresses';
@@ -246,12 +249,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
     for (const diagnostic of diagnostics) {
       expect(error.message).to.include(diagnostic);
     }
-    expect(
-      await db
-        .getSource()
-        .manager.getRepository(ReplicationProfile)
-        .count({ where: { userId: ownerId } }),
-    ).to.eq(0);
+    expect(storedReplicationProfileCodes(ownerId).length).to.eq(0);
     return error;
   }
 
@@ -259,18 +257,18 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
     interfaces: Array<{ name: string; role: string; addresses: Array<{ value: unknown }> }>;
     rules: CapturedRule[];
   } {
-    return loadReplicationProfileModel(profile).provision as {
+    return loadStoredReplicationProfileModel(profile).provision as {
       interfaces: Array<{ name: string; role: string; addresses: Array<{ value: unknown }> }>;
       rules: CapturedRule[];
     };
   }
 
   function getParameters(profile: ReplicationProfile): CapturedParameter[] {
-    return (loadReplicationProfileModel(profile).parameters ?? []) as CapturedParameter[];
+    return (loadStoredReplicationProfileModel(profile).parameters ?? []) as CapturedParameter[];
   }
 
   function getVpnTemplate(profile: ReplicationProfile) {
-    return loadReplicationProfileModel(profile).vpnTemplate as {
+    return loadStoredReplicationProfileModel(profile).vpnTemplate as {
       version: number;
       cas: ProfileVpnCaTemplate[];
       certificates: ProfileVpnCertificateTemplate[];
@@ -384,7 +382,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
 
-      const model = loadReplicationProfileModel(profile);
+      const model = loadStoredReplicationProfileModel(profile);
       expect(model.firewallSettings).to.deep.eq({ options, plugins });
       expect(portableProfileModel(model).firewallSettings).to.deep.eq({ options, plugins });
       const serializedModel = JSON.stringify(model);
@@ -406,7 +404,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
 
-      expect(loadReplicationProfileModel(profile).firewallSettings).to.deep.eq({
+      expect(loadStoredReplicationProfileModel(profile).firewallSettings).to.deep.eq({
         options: 0,
         plugins: 0,
       });
@@ -431,7 +429,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
       expect(warnings).to.be.empty;
-      const [entry] = getProfileProvisioning(loadReplicationProfileModel(profile)).system
+      const [entry] = getProfileProvisioning(loadStoredReplicationProfileModel(profile)).system
         .keepalived;
       expect(entry).to.include({
         rule_type: 2,
@@ -462,7 +460,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         /^Keepalived rule .*was not captured: it only applies to this firewall as a node of the cluster it belonged to\.$/,
       );
       expect(
-        getProfileProvisioning(loadReplicationProfileModel(profile)).system.keepalived,
+        getProfileProvisioning(loadStoredReplicationProfileModel(profile)).system.keepalived,
       ).to.deep.eq([]);
     });
 
@@ -491,10 +489,9 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
 
       expect(warnings).to.be.empty;
       expect(profile.targetKind).to.be.eq('firewall');
-      expect(profile.scope).to.be.eq('fwcloud');
-      expect(profile.isBuiltin).to.be.false;
+      expect(isBuiltinReplicationProfile(profile)).to.be.false;
       expect(profile.userId).to.be.eq(ownerId);
-      expect(profile.fwCloudId).to.be.eq(fwc.fwcloud.id);
+      expect(profile.path).to.be.eq(`${ownerId}/${profile.code}.json`);
 
       const provision = getProvision(profile);
       const roleByName = new Map(provision.interfaces.map((iface) => [iface.name, iface.role]));
@@ -508,7 +505,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       expect(acceptRule.outRole).to.be.eq(roleByName.get('ens18'));
       expect(acceptRule.services).to.have.length(1);
       expect(acceptRule.services[0].kind).to.eq('external');
-      const references = loadReplicationProfileModel(profile).objectReferences as any[];
+      const references = loadStoredReplicationProfileModel(profile).objectReferences as any[];
       expect(references[0].referenceId).to.eq(acceptRule.services[0].referenceId);
       expect(references[0].snapshot).to.include({
         name: httpService.name,
@@ -525,10 +522,11 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       expect(acceptRule).not.to.have.property('negate');
       expect(denyRule).not.to.have.property('negate');
 
-      const model = loadReplicationProfileModel(profile);
+      const model = loadStoredReplicationProfileModel(profile);
       const sourceRef = model.sourceRef as Record<string, unknown>;
+      // Only a description of the source: its id would mean nothing in another FWCloud.
+      expect(sourceRef).to.have.all.keys('kind', 'name', 'capturedAt');
       expect(sourceRef.kind).to.be.eq('firewall');
-      expect(sourceRef.id).to.be.eq(source.firewall.id);
       expect(sourceRef.name).to.be.eq(source.firewall.name);
 
       const compatibility = model.compatibility as Record<string, unknown>;
@@ -642,11 +640,8 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       );
       expect(warnings).to.be.empty;
 
-      const reloaded = await db
-        .getSource()
-        .manager.getRepository(ReplicationProfile)
-        .findOneByOrFail({ id: profile.id });
-      const model = loadReplicationProfileModel(reloaded);
+      const reloaded = storedReplicationProfileVersion(profile);
+      const model = loadStoredReplicationProfileModel(reloaded);
       const captured = getProvision(reloaded).rules;
       expect(captured).to.have.length(expected.size);
       for (const rule of captured) {
@@ -742,10 +737,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
       expect(warnings).to.be.empty;
-      const reloaded = await db
-        .getSource()
-        .manager.getRepository(ReplicationProfile)
-        .findOneByOrFail({ id: profile.id });
+      const reloaded = storedReplicationProfileVersion(profile);
       const capturedRule = getProvision(reloaded).rules[0];
       const [declared] = getProvision(reloaded).interfaces[0].addresses;
       const expectedAddress = {
@@ -761,7 +753,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       expect(capturedRule.inRole).to.be.undefined;
       expect(capturedRule.outRole).to.be.undefined;
 
-      const model = loadReplicationProfileModel(reloaded);
+      const model = loadStoredReplicationProfileModel(reloaded);
       const provision = getProfileProvisioning(model);
       expect(provision.rules[0].source).to.deep.eq(capturedRule.source);
       expect(provision.rules[0].destination).to.deep.eq(capturedRule.destination);
@@ -841,7 +833,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
       expect(warnings).to.be.empty;
-      const model = JSON.parse(JSON.stringify(loadReplicationProfileModel(profile)));
+      const model = JSON.parse(JSON.stringify(loadStoredReplicationProfileModel(profile)));
       const provision = getProfileProvisioning(model);
       const parameters = getProfileParameters(model);
       for (const rule of provision.rules) {
@@ -1045,11 +1037,8 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
           { fwCloudId: fwc.fwcloud.id, userId: ownerId },
         );
         expect(warnings).to.be.empty;
-        const saved = await db
-          .getSource()
-          .manager.getRepository(ReplicationProfile)
-          .findOneByOrFail({ id: profile.id });
-        const model = JSON.parse(JSON.stringify(loadReplicationProfileModel(saved)));
+        const saved = storedReplicationProfileVersion(profile);
+        const model = JSON.parse(JSON.stringify(loadStoredReplicationProfileModel(saved)));
         const provision = getProfileProvisioning(model);
         const lan = provision.interfaces.find((iface) => iface.name === 'ens19');
         const parameters = getProfileParameters(model);
@@ -1125,12 +1114,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         expect(error.message).to.include('Uncapturable address');
         expect(error.message).to.include(configured.address);
         expect(error.message).to.include(configured.netmask);
-        expect(
-          await db
-            .getSource()
-            .manager.getRepository(ReplicationProfile)
-            .count({ where: { userId: ownerId } }),
-        ).to.eq(0);
+        expect(storedReplicationProfileCodes(ownerId).length).to.eq(0);
       });
     }
 
@@ -1468,7 +1452,8 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         'Policy capture failed:\n' +
           `FORWARD IPv4 rule 100 ("Shared forward service") [id ${forwardRule}], ` +
           `DNAT IPv4 rule 200 ("Shared translation service") [id ${natRule}] cannot be captured: ` +
-          `service "${invalidService.name}" (service-2-${invalidService.id}): ` +
+          // Labelled in capture order: no database id reaches the template.
+          `service "${invalidService.name}" (service-2-1): ` +
           `snapshot ("${invalidService.name}"): ` +
           'Destination port end must be greater or equal than destination port start',
       );
@@ -1542,13 +1527,13 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         { source: { kind: 'firewall', id: source.firewall.id }, name: 'Legacy rule options' },
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
-      writeReplicationProfileModel(profile, {
+      writeStoredReplicationProfileModel(profile, {
         provision: {
           interfaces: [],
           rules: [{ chain: 'forward', action: 'accept', comment: 'Legacy rule' }],
         },
       });
-      const model = loadReplicationProfileModel(profile);
+      const model = loadStoredReplicationProfileModel(profile);
       const provision = getProfileProvisioning(model);
       expect(provision.rules[0]).not.to.have.property('options');
       const target = await makeReplicationTargetFirewall(fwc, false);
@@ -1570,7 +1555,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       expect(rule.options).to.eq(0);
       expect(rule.time_start).to.eq(null);
       expect(rule.time_end).to.eq(null);
-      expect(loadReplicationProfileModel(profile)).to.deep.eq(model);
+      expect(loadStoredReplicationProfileModel(profile)).to.deep.eq(model);
     });
 
     for (const sourceKind of ['firewall', 'cluster'] as const) {
@@ -1635,11 +1620,8 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
             { fwCloudId: fwc.fwcloud.id, userId: ownerId },
           );
           expect(captured.warnings).to.be.empty;
-          const profile = await db
-            .getSource()
-            .manager.getRepository(ReplicationProfile)
-            .findOneByOrFail({ id: captured.profile.id });
-          const model = JSON.parse(JSON.stringify(loadReplicationProfileModel(profile)));
+          const profile = storedReplicationProfileVersion(captured.profile);
+          const model = JSON.parse(JSON.stringify(loadStoredReplicationProfileModel(profile)));
           expect(model.provision.rules).to.have.length(expected.size);
           for (const rule of model.provision.rules) {
             expect(rule.options, rule.comment).to.eq(expected.get(rule.comment));
@@ -1651,8 +1633,8 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
             }
           }
           // Exercise a subsequent save/load as well as the initial capture's persistence.
-          writeReplicationProfileModel(profile, model);
-          const reloaded = loadReplicationProfileModel(profile);
+          writeStoredReplicationProfileModel(profile, model);
+          const reloaded = loadStoredReplicationProfileModel(profile);
           expect(reloaded).to.deep.eq(model);
           const target = await makeReplicationTargetFirewall(fwc, false);
           const targetId = targetKind === 'cluster' ? await asCluster(target) : target.firewall.id;
@@ -1826,7 +1808,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       const { profile, warnings } = await capture();
 
       expect(warnings).to.be.empty;
-      const model = loadReplicationProfileModel(profile) as Record<string, any>;
+      const model = loadStoredReplicationProfileModel(profile) as Record<string, any>;
       const expected = [
         { chain: 'input', ipVersion: 4, action: 'deny', active: true, options: 0 },
         { chain: 'output', ipVersion: 4, action: 'deny', active: true, options: 2 },
@@ -1876,7 +1858,9 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
 
       const { profile } = await capture('cluster', cluster.id);
 
-      const rules = getProfileProvisioning(loadReplicationProfileModel(profile)).catchAllRules;
+      const rules = getProfileProvisioning(
+        loadStoredReplicationProfileModel(profile),
+      ).catchAllRules;
       expect(rules.map((rule) => [rule.chain, rule.ipVersion, rule.action])).to.deep.eq([
         ['input', 4, 'deny'],
         ['output', 4, 'deny'],
@@ -2014,10 +1998,10 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         { kind: 'network', value: { param: 'WAN' }, name: 'WAN' },
       ]);
 
-      const model = JSON.parse(JSON.stringify(loadReplicationProfileModel(profile)));
+      const model = JSON.parse(JSON.stringify(loadStoredReplicationProfileModel(profile)));
       expect(model).not.to.have.property('policyStructure');
-      writeReplicationProfileModel(profile, model);
-      const reloaded = loadReplicationProfileModel(profile);
+      writeStoredReplicationProfileModel(profile, model);
+      const reloaded = loadStoredReplicationProfileModel(profile);
       expect(reloaded).to.deep.eq(model);
       for (const parsed of [reloaded, portableProfileModel(reloaded)]) {
         expect(
@@ -2128,7 +2112,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       const { profile, warnings } = await capture();
 
       expect(warnings).to.be.empty;
-      const model = loadReplicationProfileModel(profile);
+      const model = loadStoredReplicationProfileModel(profile);
       const [disabled, enabled] = getProvision(profile).rules;
       expect(states([disabled, enabled])).to.deep.eq([
         ['Disabled administration access', false],
@@ -2137,16 +2121,16 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       const references = model.objectReferences as {
         referenceId: string;
         objectType: string;
-        sourceObjectId: number;
         snapshot: { name: string };
       }[];
       expect(
-        references.map((reference) => [reference.objectType, reference.sourceObjectId]),
+        references.map((reference) => [reference.objectType, reference.snapshot.name]),
       ).to.have.deep.members([
-        ['tcp', adminService.id],
-        ['group', serverGroup],
-        ['serviceGroup', syncGroup],
+        ['tcp', adminService.name],
+        ['group', 'Servers'],
+        ['serviceGroup', 'Sync services'],
       ]);
+      expect(JSON.stringify(references)).not.to.include('sourceObjectId');
       const referenceOf = (objectType: string) => ({
         kind: 'external',
         referenceId: references.find((reference) => reference.objectType === objectType)!
@@ -2240,10 +2224,12 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
           const captured = await capture(sourceKind, sourceId);
 
           expect(captured.warnings).to.be.empty;
-          const model = JSON.parse(JSON.stringify(loadReplicationProfileModel(captured.profile)));
+          const model = JSON.parse(
+            JSON.stringify(loadStoredReplicationProfileModel(captured.profile)),
+          );
           expect(states(model.provision.rules)).to.deep.eq([...expected]);
-          writeReplicationProfileModel(captured.profile, model);
-          const reloaded = loadReplicationProfileModel(captured.profile);
+          writeStoredReplicationProfileModel(captured.profile, model);
+          const reloaded = loadStoredReplicationProfileModel(captured.profile);
           expect(reloaded).to.deep.eq(model);
 
           const target = await makeReplicationTargetFirewall(fwc, false);
@@ -2381,7 +2367,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
 
-      expect(loadReplicationProfileModel(profile).firewallSettings).to.deep.eq({
+      expect(loadStoredReplicationProfileModel(profile).firewallSettings).to.deep.eq({
         options: master.options,
         plugins,
         nodes: { master, backup },
@@ -2410,7 +2396,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
       expect(warnings).to.be.empty;
-      const model = loadReplicationProfileModel(profile);
+      const model = loadStoredReplicationProfileModel(profile);
       const provision = getProfileProvisioning(model);
       const addresses = provision.interfaces.find((iface) => iface.name === 'ens18').addresses;
       const parameters = getProfileParameters(model);
@@ -2445,7 +2431,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       expect(getProvision(profile).rules).to.have.length(1);
       expect(getProvision(profile).rules[0].negate).to.eq('22');
 
-      const model = loadReplicationProfileModel(profile);
+      const model = loadStoredReplicationProfileModel(profile);
       const topologyPreset = model.topologyPreset as {
         nodes: Array<{ role: string; name: string; required: boolean }>;
       };
@@ -2497,7 +2483,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         ['Backup only', 'backup'],
         ['Every node', undefined],
       ];
-      const model = loadReplicationProfileModel(profile);
+      const model = loadStoredReplicationProfileModel(profile);
       const rules = getProvision(profile).rules;
       expect(nodeRoles(rules)).to.deep.eq(expected);
       expect(rules[2]).not.to.have.property('nodeRole');
@@ -2516,8 +2502,8 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         'cluster',
       ]);
 
-      writeReplicationProfileModel(profile, JSON.parse(JSON.stringify(model)));
-      const reloaded = loadReplicationProfileModel(profile);
+      writeStoredReplicationProfileModel(profile, JSON.parse(JSON.stringify(model)));
+      const reloaded = loadStoredReplicationProfileModel(profile);
       expect(reloaded).to.deep.eq(model);
       expect(nodeRoles(getProfileProvisioning(portableProfileModel(reloaded)).rules)).to.deep.eq(
         expected,
@@ -2553,7 +2539,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       );
 
       expect(warnings).to.be.empty;
-      const model = loadReplicationProfileModel(profile);
+      const model = loadStoredReplicationProfileModel(profile);
       const expected = [
         ['Master only, disabled', 'master', false],
         ['Backup only, disabled', 'backup', false],
@@ -2672,7 +2658,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
 
       const unrestricted = await capture();
       expect(unrestricted.warnings).to.be.empty;
-      const unrestrictedModel = loadReplicationProfileModel(unrestricted.profile);
+      const unrestrictedModel = loadStoredReplicationProfileModel(unrestricted.profile);
       expect(
         (unrestrictedModel.provision as Record<string, any>).system.keepalived[0].masterNode,
       ).to.eq('backup');
@@ -2722,7 +2708,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
           ),
         );
       }
-      const restrictedModel = loadReplicationProfileModel(restricted.profile);
+      const restrictedModel = loadStoredReplicationProfileModel(restricted.profile);
       const provision = restrictedModel.provision as Record<string, any>;
       expect(provision.routing.tables[0].routes).to.deep.eq([]);
       expect(provision.routing.rules).to.deep.eq([]);
@@ -2764,8 +2750,8 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         'the rule is disabled.',
       ]);
       expect(
-        (loadReplicationProfileModel(disabled.profile).provision as Record<string, any>).system
-          .keepalived[0],
+        (loadStoredReplicationProfileModel(disabled.profile).provision as Record<string, any>)
+          .system.keepalived[0],
       ).to.include({ active: false, nodeRole: 'backup' });
 
       // A rule restricted to a firewall outside the cluster is never widened to every node.
@@ -2781,7 +2767,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         /^Keepalived rule .*was not captured: it only applies to a firewall that is not a node of the source\.$/,
       );
       expect(
-        (loadReplicationProfileModel(outside.profile).provision as Record<string, any>).system
+        (loadStoredReplicationProfileModel(outside.profile).provision as Record<string, any>).system
           .keepalived,
       ).to.deep.eq([]);
     });
@@ -2903,7 +2889,9 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         }
 
         expect(validateProfileVpnTemplate(vpn)).to.be.empty;
-        const normalized = normalizeProfileVpnRuleParameters(loadReplicationProfileModel(profile));
+        const normalized = normalizeProfileVpnRuleParameters(
+          loadStoredReplicationProfileModel(profile),
+        );
         const reparsed = getProfileProvisioning(normalized);
         expect(reparsed.rules).to.have.length(1);
         expect(reparsed.rules[0].source).to.have.length(1);
@@ -2947,7 +2935,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       expect(vpn.connections).to.have.length(6);
       expect(vpn.cas).to.have.length(1);
       expect(vpn.certificates).to.have.length(6);
-      const serialized = JSON.stringify(loadReplicationProfileModel(profile));
+      const serialized = JSON.stringify(loadStoredReplicationProfileModel(profile));
       for (const secret of [
         'snapshot-openvpn-password',
         'snapshot-wireguard-key',
@@ -3074,7 +3062,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       );
 
       expect(warnings).to.be.empty;
-      const provision = loadReplicationProfileModel(profile).provision as Record<string, any>;
+      const provision = loadStoredReplicationProfileModel(profile).provision as Record<string, any>;
       const forward = provision.rules.find((rule) => rule.chain === 'forward');
       expect(forward.source).to.deep.equal([{ kind: 'stdGroup', id: 1, name: 'rfc1918-nets' }]);
       expect(forward.services).to.deep.equal([{ kind: 'std', id: 20029, name: 'https' }]);
@@ -3093,7 +3081,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       expect(getParameters(profile).some((parameter) => parameter.type === 'range')).to.be.true;
 
       // The captured model is a valid provisioning profile again.
-      const reparsed = getProfileProvisioning(loadReplicationProfileModel(profile));
+      const reparsed = getProfileProvisioning(loadStoredReplicationProfileModel(profile));
       expect(reparsed.rules).to.have.length(2);
       expect(reparsed.routing.tables[0].routes).to.have.length(1);
       expect(reparsed.system.dhcp).to.have.length(1);
@@ -3200,11 +3188,8 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         );
 
         expect(warnings).to.be.empty;
-        const saved = await db
-          .getSource()
-          .manager.getRepository(ReplicationProfile)
-          .findOneByOrFail({ id: profile.id });
-        const model: any = JSON.parse(JSON.stringify(loadReplicationProfileModel(saved)));
+        const saved = storedReplicationProfileVersion(profile);
+        const model: any = JSON.parse(JSON.stringify(loadStoredReplicationProfileModel(saved)));
         const rules = model.provision.rules as CapturedRule[];
         expect(rules.map((rule) => rule.comment)).to.deep.eq([
           'Office internet access',
@@ -3267,9 +3252,11 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         ]);
         expect(rules[1].services).to.deep.eq(rules[0].services);
         expect(model).not.to.have.property('policyStructure');
-        writeReplicationProfileModel(saved, model);
-        expect(loadReplicationProfileModel(saved)).to.deep.eq(model);
-        expect(getProfileProvisioning(loadReplicationProfileModel(saved)).rules).to.have.length(2);
+        writeStoredReplicationProfileModel(saved, model);
+        expect(loadStoredReplicationProfileModel(saved)).to.deep.eq(model);
+        expect(
+          getProfileProvisioning(loadStoredReplicationProfileModel(saved)).rules,
+        ).to.have.length(2);
       });
     }
 
@@ -3314,7 +3301,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
       expect(warnings).to.be.empty;
-      const model: any = JSON.parse(JSON.stringify(loadReplicationProfileModel(profile)));
+      const model: any = JSON.parse(JSON.stringify(loadStoredReplicationProfileModel(profile)));
       expect(model.provision.rules).to.have.length(2);
       expect(model.objectReferences).to.have.length(3);
       const addressReference = model.objectReferences.find(
@@ -3349,8 +3336,8 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         ['OFFICE_NAT_NETWORKS', 'OFFICE_NAT_SERVICES', tcp.name],
       );
       expect(model).not.to.have.property('policyStructure');
-      writeReplicationProfileModel(profile, model);
-      expect(loadReplicationProfileModel(profile)).to.deep.eq(model);
+      writeStoredReplicationProfileModel(profile, model);
+      expect(loadStoredReplicationProfileModel(profile)).to.deep.eq(model);
     });
 
     it('should fail before persistence and identify all rules, the custom address group and its invalid member', async () => {
@@ -3491,7 +3478,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       const { profile, warnings } = await capture();
 
       expect(warnings).to.be.empty;
-      const model = loadReplicationProfileModel(profile) as Record<string, any>;
+      const model = loadStoredReplicationProfileModel(profile) as Record<string, any>;
       const byComment = (rules: CapturedRule[]) =>
         new Map(rules.map((rule) => [rule.comment, markAndScripts(rule)]));
       expect(byComment(model.provision.rules)).to.deep.eq(EXPECTED);
@@ -3507,8 +3494,8 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       // The mark of the source FWCloud is never referenced by its id.
       expect(JSON.stringify(model)).not.to.include(`"mark":${markId}`);
 
-      writeReplicationProfileModel(profile, JSON.parse(JSON.stringify(model)));
-      const reloaded = loadReplicationProfileModel(profile);
+      writeStoredReplicationProfileModel(profile, JSON.parse(JSON.stringify(model)));
+      const reloaded = loadStoredReplicationProfileModel(profile);
       expect(reloaded).to.deep.eq(model);
       for (const parsed of [reloaded, portableProfileModel(reloaded)]) {
         expect(
@@ -3577,7 +3564,9 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       const { profile, warnings } = await capture();
 
       expect(warnings).to.be.empty;
-      const rules = getProfileProvisioning(loadReplicationProfileModel(profile)).catchAllRules;
+      const rules = getProfileProvisioning(
+        loadStoredReplicationProfileModel(profile),
+      ).catchAllRules;
       const empty = { mark: null, run_before: null, run_after: null };
       expect(rules.map((rule) => [rule.chain, rule.ipVersion, markAndScripts(rule)])).to.deep.eq([
         ['input', 4, empty],

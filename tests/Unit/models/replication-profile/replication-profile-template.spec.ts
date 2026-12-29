@@ -1,63 +1,97 @@
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
-import db from '../../../../src/database/database-manager';
-import defaultReplicationProfile from '../../../../src/models/replication-profile/presets/default-replication-profile.v1.json';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
 import {
-  buildReplicationProfileTemplatePath,
+  createReplicationProfileTemplate,
+  findReplicationProfileTemplate,
   getCustomReplicationProfileTemplatesDirectory,
   getReplicationProfileModelHash,
   getReplicationProfileTemplatesDirectory,
   getUserReplicationProfileTemplatesDirectory,
-  loadReplicationProfileModel,
-  removeReplicationProfileModel,
+  listCustomReplicationProfileTemplateIds,
+  listReplicationProfileTemplateOwners,
+  listReplicationProfileTemplates,
+  loadReplicationProfileTemplateModel,
+  readReplicationProfileTemplateModel,
+  removeReplicationProfileTemplate,
+  removeUserReplicationProfileTemplates,
+  replaceReplicationProfileTemplate,
+  replicationProfileTemplateFileName,
   ReplicationProfileTemplateException,
-  ReplicationProfileTemplateReference,
-  resolveReplicationProfileTemplatePath,
-  writeReplicationProfileModel,
+  withoutDatabaseReferences,
+  type ReplicationProfileTemplateDocument,
+  type StoredReplicationProfileTemplate,
 } from '../../../../src/models/replication-profile/replication-profile-template';
 import { REPLICATION_PROFILE_POLICY_MISMATCH } from '../../../../src/models/replication-profile/replication-profile-policy-copies';
 import { expectThrownAs } from '../../../utils/assertions';
 import {
-  readVersionedReplicationProfileTemplate,
-  templateExists,
+  readShippedReplicationProfileTemplate,
+  replicationProfileTemplateFile,
+  SHIPPED_REPLICATION_PROFILE_TEMPLATES_DIRECTORY,
   writeRawReplicationProfileTemplate,
 } from '../../../utils/replication-profile-fixtures';
-import * as fs from 'fs';
+import { createHash } from 'crypto';
+import fs = require('fs');
 import * as path from 'path';
-import { IsNull, Like, Repository } from 'typeorm';
+import sinon from 'sinon';
 
 describe(describeName('Replication Profile Template Unit Tests'), () => {
-  let repository: Repository<ReplicationProfile>;
-  let codePrefix: string;
+  let userId: number;
+  let code: string;
+  let builtinCodes: string[];
 
-  const reference = (templatePath: string): ReplicationProfileTemplateReference => ({
-    code: `${codePrefix}template`,
-    version: 1,
-    targetKind: 'firewall',
-    path: templatePath,
+  const version = (model: unknown = { replicate: {}, options: {} }) => ({
+    revision: 1,
+    name: 'Template test profile',
+    description: null,
+    category: null,
+    targetKind: 'firewall' as const,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    model: model as Record<string, unknown>,
   });
-
-  const writeRawTemplate = (content: string): ReplicationProfileTemplateReference => {
-    const profile = reference(`custom/fixtures/${codePrefix}raw.v1.json`);
-    writeRawReplicationProfileTemplate(profile, content);
-
-    return profile;
+  const document = (
+    model?: unknown,
+    overrides: Partial<ReplicationProfileTemplateDocument> = {},
+  ): ReplicationProfileTemplateDocument => ({
+    format: 'fwcloud-replication-profile-template',
+    formatVersion: 1,
+    templateId: 1_500_000,
+    code,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    versions: { latest: version(model) },
+    ...overrides,
+  });
+  /** A file as it could be found on disk, written without any check. */
+  const writeRaw = (content: unknown, owner: number | null = userId, fileCode = code): void => {
+    if (owner === null) builtinCodes.push(fileCode);
+    writeRawReplicationProfileTemplate(
+      { userId: owner, code: fileCode },
+      typeof content === 'string' ? content : JSON.stringify(content),
+    );
   };
-
   const catchTemplateError = (call: () => unknown): ReplicationProfileTemplateException =>
     expectThrownAs(call, ReplicationProfileTemplateException);
+  const templatePath = () => `${userId}/${code}.json`;
 
   before(async () => {
     await testSuite.resetDatabaseData();
   });
 
   beforeEach(() => {
-    repository = db.getSource().manager.getRepository(ReplicationProfile);
-    codePrefix = `rp-template-${Date.now()}-${Math.round(Math.random() * 100000)}-`;
+    // An owner no other test writes for: the store does not need the user to exist.
+    userId = 900_000 + Math.round(Math.random() * 99_999);
+    code = `rp-template-${Date.now()}-${Math.round(Math.random() * 100000)}`;
+    builtinCodes = [];
   });
 
-  afterEach(async () => {
-    await repository.delete({ code: Like(`${codePrefix}%`) });
+  afterEach(() => {
+    fs.rmSync(getUserReplicationProfileTemplatesDirectory(userId), {
+      recursive: true,
+      force: true,
+    });
+    for (const builtinCode of builtinCodes) {
+      fs.rmSync(replicationProfileTemplateFile({ userId: null, code: builtinCode }), {
+        force: true,
+      });
+    }
   });
 
   it('should preserve validity strings and offsets verbatim through saving, loading and editing', () => {
@@ -68,7 +102,6 @@ describe(describeName('Replication Profile Template Unit Tests'), () => {
       { time_start: null, time_end: null },
       {},
     ];
-    const profile = reference(`custom/fixtures/${codePrefix}validity.v1.json`);
     const model = {
       provision: {
         rules: periods.map((period) => ({
@@ -78,255 +111,532 @@ describe(describeName('Replication Profile Template Unit Tests'), () => {
         })),
       },
     };
-    writeReplicationProfileModel(profile, model);
-    const loaded = loadReplicationProfileModel(profile);
+    const saved = createReplicationProfileTemplate(userId, document(model));
+    const loaded = loadReplicationProfileTemplateModel(saved, 'latest');
     expect(loaded).to.deep.eq(model);
+
     const edited = JSON.parse(JSON.stringify(loaded));
     edited.provision.rules[0].comment = 'Edited access';
-    writeReplicationProfileModel(profile, edited);
-    expect(loadReplicationProfileModel(profile)).to.deep.eq(edited);
+    const replaced = replaceReplicationProfileTemplate(userId, document(edited));
+    expect(loadReplicationProfileTemplateModel(replaced, 'latest')).to.deep.eq(edited);
+
     const json = JSON.parse(
-      fs.readFileSync(resolveReplicationProfileTemplatePath(profile), 'utf8'),
+      fs.readFileSync(replicationProfileTemplateFile({ userId, code }), 'utf8'),
     );
     expect(
-      json.provision.rules.map(({ time_start, time_end }) => ({ time_start, time_end })),
+      json.versions.latest.model.provision.rules.map(({ time_start, time_end }) => ({
+        time_start,
+        time_end,
+      })),
     ).to.deep.eq(
       model.provision.rules.map(({ time_start, time_end }) => ({ time_start, time_end })),
     );
   });
 
-  it('should reject invalid validity periods on both save and load', () => {
-    const model = {
-      provision: {
-        rules: [
-          {
-            chain: 'forward',
-            time_start: '2026-11-01T00:00:00Z',
-            time_end: '2026-10-01T00:00:00Z',
-          },
-        ],
-      },
-    };
-    const profile = reference(`custom/fixtures/${codePrefix}invalid-validity.v1.json`);
-    expect(() => writeReplicationProfileModel(profile, model)).to.throw('definition is invalid');
-    expect(templateExists(profile)).to.be.false;
-    const raw = writeRawTemplate(JSON.stringify(model));
-    const error = catchTemplateError(() => loadReplicationProfileModel(raw));
+  it('should flag invalid validity periods of a stored model when it is read', () => {
+    writeRaw(
+      document({
+        provision: {
+          rules: [
+            {
+              chain: 'forward',
+              time_start: '2026-11-01T00:00:00Z',
+              time_end: '2026-10-01T00:00:00Z',
+            },
+          ],
+        },
+      }),
+    );
+
+    const { model, error } = readReplicationProfileTemplateModel(
+      findReplicationProfileTemplate(userId, code),
+      'latest',
+    );
+    expect(model).to.be.null;
     expect(error.reason).to.eq('invalid_model');
-    expect(error.validationErrors.some((error) => error.code === 'invalid_rule_validity')).to.be
-      .true;
+    expect(error.validationErrors.some(({ code }) => code === 'invalid_rule_validity')).to.be.true;
   });
 
-  describe('buildReplicationProfileTemplatePath()', () => {
-    it('should name the template after the profile code and version', () => {
-      expect(
-        buildReplicationProfileTemplatePath({ code: 'default', version: 1, userId: null }),
-      ).to.be.eq('default.latest.json');
-      expect(
-        buildReplicationProfileTemplatePath({
-          code: 'office-lan',
-          versionSlot: 'previous',
-          userId: 12,
-        }),
-      ).to.be.eq('custom/users/12/office-lan.previous.json');
+  describe('replicationProfileTemplateFileName()', () => {
+    it('should name the file after the code, with both versions in it', () => {
+      expect(replicationProfileTemplateFileName('default')).to.eq('default.json');
+      expect(replicationProfileTemplateFileName('Office_LAN-2')).to.eq('Office_LAN-2.json');
+      // "Office - previous" becomes the code office-previous, never the previous version of office.
+      expect(replicationProfileTemplateFileName('office-previous')).to.eq('office-previous.json');
     });
 
-    it('should not let a code ending in a slot name read as the slot of another code', () => {
-      // "Office - previous" becomes the code office-previous, never the previous slot of office.
-      const files = [
-        buildReplicationProfileTemplatePath({
-          code: 'office',
-          versionSlot: 'previous',
-          userId: 12,
-        }),
-        buildReplicationProfileTemplatePath({ code: 'office-previous', userId: 12 }),
-      ].map((file) => path.basename(file, '.json').split('.'));
+    it('should name the file after a digest of a code that cannot name it', () => {
+      const digest = (value: string) =>
+        `legacy-${createHash('sha256').update(value).digest('hex')}.json`;
 
-      expect(files).to.deep.eq([
-        ['office', 'previous'],
-        ['office-previous', 'latest'],
-      ]);
-    });
-  });
-
-  describe('resolveReplicationProfileTemplatePath()', () => {
-    it('should resolve built-in and custom templates inside their directories', () => {
-      expect(resolveReplicationProfileTemplatePath(reference('default.v1.json'))).to.be.eq(
-        path.join(getReplicationProfileTemplatesDirectory(), 'default.v1.json'),
-      );
-      expect(
-        resolveReplicationProfileTemplatePath(reference('custom/users/12/office.v1.json')),
-      ).to.be.eq(path.join(getUserReplicationProfileTemplatesDirectory(12), 'office.v1.json'));
-      expect(getUserReplicationProfileTemplatesDirectory(12)).to.be.eq(
-        path.join(getCustomReplicationProfileTemplatesDirectory(), 'users', '12'),
-      );
+      for (const digested of ['office.v2', 'legacy-office', 'a'.repeat(231)]) {
+        expect(replicationProfileTemplateFileName(digested), digested).to.eq(digest(digested));
+      }
+      expect(replicationProfileTemplateFileName('a'.repeat(230))).to.eq(`${'a'.repeat(230)}.json`);
     });
 
-    it('should reject paths that could reach files outside the templates directory', () => {
-      for (const unsafePath of [
-        '../test.json',
-        'custom/../../test.json',
-        'custom/users/12/../../../../../config/prod.json',
-        './default.v1.json',
+    it('should reject codes that could reach files outside the templates directory', () => {
+      for (const unsafe of [
+        '../test',
+        'custom/../../test',
+        'users/12/office',
         '/etc/passwd',
-        '/etc/fwcloud.json',
-        'C:\\fwcloud\\default.v1.json',
-        'custom\\users\\12\\office.v1.json',
-        'custom//office.v1.json',
-        '.hidden.json',
-        'default.v1.txt',
+        'C:\\fwcloud\\default',
+        '.hidden',
+        '-office',
         '',
+        'a'.repeat(256),
         null,
       ]) {
-        const error = catchTemplateError(() =>
-          resolveReplicationProfileTemplatePath(reference(unsafePath)),
-        );
-
-        expect(error.reason, String(unsafePath)).to.be.eq('invalid_path');
-        expect(error.message).to.contain('must be a relative .json path inside config/templates');
+        expect(() => replicationProfileTemplateFileName(unsafe), String(unsafe))
+          .to.throw('Invalid replication profile template identity.')
+          .with.property('status', 422);
+        expect(findReplicationProfileTemplate(userId, unsafe), String(unsafe)).to.be.null;
       }
-    });
-
-    it('should not save a profile whose template path leaves the templates directory', async () => {
-      const profile = repository.create({
-        code: `${codePrefix}unsafe-path`,
-        version: 1,
-        name: 'Unsafe template path',
-        scope: 'generic',
-        targetKind: 'firewall',
-        path: '../../config/test.json',
-        isBuiltin: false,
-        isActive: true,
-        isDeprecated: false,
-        userId: 1,
-      });
-
-      await expect(repository.save(profile)).to.be.rejectedWith(
-        ReplicationProfileTemplateException,
-        /must be a relative \.json path/,
-      );
-      expect(await repository.findOne({ where: { code: profile.code } })).to.be.null;
     });
   });
 
-  describe('loadReplicationProfileModel()', () => {
-    it('should load the default profile model from its version-controlled template', async () => {
-      const profile = await repository.findOneOrFail({
-        where: { code: defaultReplicationProfile.code, version: defaultReplicationProfile.version },
-      });
-
-      expect(profile.path).to.be.eq('default.latest.json');
-      expect(loadReplicationProfileModel(profile)).to.deep.eq(
-        readVersionedReplicationProfileTemplate('default.latest.json'),
+  describe('directories', () => {
+    it('should keep built-in templates apart from the directories of the users', () => {
+      expect(getReplicationProfileTemplatesDirectory()).to.eq(
+        path.resolve(testSuite.app.config.get('replication_profiles').builtin_dir),
+      );
+      expect(getUserReplicationProfileTemplatesDirectory(12)).to.eq(
+        path.join(getCustomReplicationProfileTemplatesDirectory(), '12'),
       );
     });
 
-    it('should find a valid version-controlled template for every seeded profile', async () => {
-      const seeded = (await repository.find({ where: { isBuiltin: true, userId: IsNull() } }))
-        // Built-in fixtures of other tests keep their templates among the custom ones.
-        .filter((profile) => !profile.path.startsWith('custom/'));
+    it('should reject owners that are not user ids', () => {
+      for (const owner of [0, -1, 1.5, Number.NaN]) {
+        expect(() => listReplicationProfileTemplates(owner), String(owner))
+          .to.throw('Invalid replication profile template identity.')
+          .with.property('status', 422);
+      }
+    });
+  });
 
-      expect(seeded.map((profile) => profile.code)).to.include(defaultReplicationProfile.code);
-      for (const profile of seeded) {
-        expect(() => loadReplicationProfileModel(profile), profile.path).not.to.throw();
+  describe('reading', () => {
+    it('should read the default built-in template as it is shipped', () => {
+      const template = findReplicationProfileTemplate(null, 'default');
+
+      expect(template).to.deep.include({ userId: null, path: 'default.json' });
+      expect(template.document).to.deep.eq(readShippedReplicationProfileTemplate());
+      expect(loadReplicationProfileTemplateModel(template, 'latest')).to.deep.eq(
+        readShippedReplicationProfileTemplate().versions.latest.model,
+      );
+    });
+
+    it('should find a valid template for every shipped file', () => {
+      const shipped = fs
+        .readdirSync(SHIPPED_REPLICATION_PROFILE_TEMPLATES_DIRECTORY)
+        .filter((fileName) => fileName.endsWith('.json'));
+
+      expect(shipped).to.include('default.json');
+      for (const fileName of shipped) {
+        const { code: shippedCode, versions } = JSON.parse(
+          fs.readFileSync(
+            path.join(SHIPPED_REPLICATION_PROFILE_TEMPLATES_DIRECTORY, fileName),
+            'utf8',
+          ),
+        );
+        const template = findReplicationProfileTemplate(null, shippedCode);
+        expect(template?.path, fileName).to.eq(fileName);
+        for (const slot of Object.keys(versions)) {
+          expect(
+            () => loadReplicationProfileTemplateModel(template, slot as 'latest'),
+            fileName,
+          ).not.to.throw();
+        }
       }
     });
 
-    it('should reject a missing template', () => {
-      const profile = reference(`custom/fixtures/${codePrefix}missing.v1.json`);
-      const error = catchTemplateError(() => loadReplicationProfileModel(profile));
+    it('should find a template whatever the case of its code', () => {
+      createReplicationProfileTemplate(userId, document());
 
-      expect(error.reason).to.be.eq('not_found');
-      expect(error.status).to.be.eq(500);
-      expect(error.message).to.be.eq(
-        `Template "${profile.path}" of replication profile ${profile.code} (latest) does not exist.`,
-      );
+      expect(findReplicationProfileTemplate(userId, code.toUpperCase())?.document.code).to.eq(code);
+      expect(findReplicationProfileTemplate(userId, `${code}-other`)).to.be.null;
+      expect(findReplicationProfileTemplate(userId + 1, code)).to.be.null;
     });
 
-    it('should reject a template that cannot be read', () => {
-      const profile = reference(`custom/fixtures/${codePrefix}unreadable.v1.json`);
-      const file = resolveReplicationProfileTemplatePath(profile);
+    it('should find a template stored under a digest by its code', () => {
+      code = `${code}.v2`;
+      const saved = createReplicationProfileTemplate(userId, document());
+
+      expect(path.basename(saved.path)).to.match(/^legacy-[0-9a-f]{64}\.json$/);
+      expect(findReplicationProfileTemplate(userId, code)?.document.templateId).to.eq(1_500_000);
+      expect(findReplicationProfileTemplate(userId, code.toUpperCase())?.path).to.eq(saved.path);
+    });
+
+    it('should report a template file that cannot be read', () => {
+      const file = replicationProfileTemplateFile({ userId, code });
       // A directory where the template should be makes reading it fail.
       fs.mkdirSync(file, { recursive: true });
 
-      try {
-        const error = catchTemplateError(() => loadReplicationProfileModel(profile));
-
-        expect(error.reason).to.be.eq('unreadable');
-        expect(error.status).to.be.eq(500);
-        expect(error.message).to.be.eq(
-          `Template "${profile.path}" of replication profile ${profile.code} (latest) could not be read (EISDIR).`,
-        );
-      } finally {
-        fs.rmdirSync(file);
-      }
+      const error = catchTemplateError(() => findReplicationProfileTemplate(userId, code));
+      expect(error.reason).to.eq('unreadable');
+      expect(error.status).to.eq(500);
+      expect(error.message).to.eq(`Template "${templatePath()}" could not be read (EISDIR).`);
+      expect(listReplicationProfileTemplates(userId)).to.deep.eq([]);
     });
 
-    it('should reject a template that is not valid JSON', () => {
-      const profile = writeRawTemplate('{ "replicate": {}, ');
-      const error = catchTemplateError(() => loadReplicationProfileModel(profile));
+    it('should report a template that is not valid JSON and leave it out of the listing', () => {
+      writeRaw('{ "format": ');
 
-      expect(error.reason).to.be.eq('invalid_json');
+      const error = catchTemplateError(() => findReplicationProfileTemplate(userId, code));
+      expect(error.reason).to.eq('invalid_json');
       expect(error.message).to.match(
-        new RegExp(`^Template "${profile.path}" of replication profile .+ is not valid JSON: `),
+        new RegExp(`^Template "${templatePath()}" is not valid JSON: `),
       );
+      expect(listReplicationProfileTemplates(userId)).to.deep.eq([]);
     });
 
-    it('should reject a template that does not hold a model object', () => {
-      for (const content of ['[]', '"model"', 'null']) {
-        const profile = writeRawTemplate(content);
-        const error = catchTemplateError(() => loadReplicationProfileModel(profile));
+    it('should report a file that is not a template, such as a bare model of the former format', () => {
+      for (const content of ['[]', '"model"', 'null', '{}', { replicate: {}, options: {} }]) {
+        writeRaw(content);
+        const error = catchTemplateError(() => findReplicationProfileTemplate(userId, code));
 
-        expect(error.reason, content).to.be.eq('invalid_model');
-        expect(
-          error.validationErrors.map((entry) => entry.code),
-          content,
-        ).to.include('invalid_model');
+        expect(error.reason, JSON.stringify(content)).to.eq('invalid_template');
+        expect(error.message).to.eq(
+          `Template "${templatePath()}" is not a fwcloud-replication-profile-template version 1 file.`,
+        );
       }
     });
 
-    it('should reject a template whose model structure is invalid for the profile', () => {
-      const profile = writeRawTemplate(
-        JSON.stringify({ compatibility: { target_kinds: ['cluster'] } }),
-      );
-      const error = catchTemplateError(() => loadReplicationProfileModel(profile));
+    it('should report a template with an invalid field', () => {
+      const latest = version();
+      for (const [content, detail] of [
+        [document(undefined, { templateId: 0 }), 'has an invalid templateId.'],
+        [document(undefined, { templateId: 1.5 }), 'has an invalid templateId.'],
+        [document(undefined, { templateId: 2 ** 31 }), 'has an invalid templateId.'],
+        [document(undefined, { createdAt: 'yesterday' }), 'has an invalid createdAt.'],
+        [document(undefined, { versions: undefined }), 'has no versions.'],
+        [document(undefined, { versions: {} as never }), 'has no latest version.'],
+        [
+          document(undefined, { versions: { latest: { ...latest, revision: 0 } } }),
+          'has an invalid latest revision.',
+        ],
+        [
+          document(undefined, { versions: { latest: { ...latest, name: ' ' } } }),
+          'has an invalid latest name.',
+        ],
+        [
+          document(undefined, {
+            versions: { latest: { ...latest, targetKind: 'gateway' as never } },
+          }),
+          'has an invalid latest targetKind.',
+        ],
+        [
+          document(undefined, { versions: { latest: { ...latest, model: [] as never } } }),
+          'has no latest model.',
+        ],
+        [
+          document(undefined, {
+            versions: { latest, previous: { ...latest, category: 7 as never } },
+          }),
+          'has an invalid previous category.',
+        ],
+      ] as const) {
+        writeRaw(content);
+        const error = catchTemplateError(() => findReplicationProfileTemplate(userId, code));
 
-      expect(error.reason).to.be.eq('invalid_model');
-      expect(error.message).to.contain('does not contain a valid replication profile model');
+        expect(error.reason, detail).to.eq('invalid_template');
+        expect(error.message).to.eq(`Template "${templatePath()}" ${detail}`);
+      }
+    });
+
+    it('should report a template that holds another code than its file name says', () => {
+      writeRaw(document(undefined, { code: `${code}-other` }));
+
+      const error = catchTemplateError(() => findReplicationProfileTemplate(userId, code));
+      expect(error.reason).to.eq('invalid_template');
+      expect(error.message).to.eq(
+        `Template "${templatePath()}" holds replication profile ${code}-other, which is not named after this file.`,
+      );
+    });
+
+    it('should keep the ids of custom templates out of the built-in ones', () => {
+      writeRaw(document(undefined, { templateId: 1000 }), null);
+
+      const error = catchTemplateError(() => findReplicationProfileTemplate(null, code));
+      expect(error.reason).to.eq('invalid_template');
+      expect(error.message).to.contain(
+        'needs a templateId below 1000, as every built-in template.',
+      );
+    });
+
+    it('should keep the ids of built-in templates out of the custom ones', () => {
+      writeRaw(document(undefined, { templateId: 1 }));
+
+      const error = catchTemplateError(() => findReplicationProfileTemplate(userId, code));
+      expect(error.reason).to.eq('invalid_template');
+      expect(error.message).to.eq(
+        `Template "${templatePath()}" needs a templateId of at least 1000, as every custom template.`,
+      );
+    });
+
+    it('should report a model whose structure is invalid for its template', () => {
+      writeRaw(document({ compatibility: { target_kinds: ['cluster'] } }));
+
+      const { error } = readReplicationProfileTemplateModel(
+        findReplicationProfileTemplate(userId, code),
+        'latest',
+      );
+      expect(error.reason).to.eq('invalid_model');
+      expect(error.message).to.eq(
+        `Template "${templatePath()}" of replication profile ${code} (latest) does not contain a valid replication profile model.`,
+      );
       expect(error.validationErrors).not.to.be.empty;
       expect(error.toResponse().errors).to.deep.eq({ template: error.validationErrors });
     });
 
-    it('should reject a template linked to a file outside its directory', () => {
-      const profile = reference(`custom/fixtures/${codePrefix}link.v1.json`);
-      const file = resolveReplicationProfileTemplatePath(profile);
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.symlinkSync(path.resolve('config', 'test.json'), file);
+    it('should report a version that the template does not keep', () => {
+      const saved = createReplicationProfileTemplate(userId, document());
+
+      const { error } = readReplicationProfileTemplateModel(saved, 'previous');
+      expect(error.reason).to.eq('invalid_template');
+      expect(error.message).to.eq(
+        `Template "${templatePath()}" has no previous version of replication profile ${code}.`,
+      );
+    });
+
+    it('should never read a link in place of a template file, wherever it leads', () => {
+      const target = createReplicationProfileTemplate(
+        userId,
+        document(undefined, { code: `${code}-target` }),
+      );
+      const file = replicationProfileTemplateFile({ userId, code });
+      for (const destination of [
+        replicationProfileTemplateFile({ userId, code: `${code}-target` }),
+        path.resolve('config', 'test.json'),
+      ]) {
+        fs.rmSync(file, { force: true });
+        fs.symlinkSync(destination, file);
+
+        const error = catchTemplateError(() => findReplicationProfileTemplate(userId, code));
+        expect(error.reason, destination).to.eq('invalid_path');
+        expect(error.message).to.eq(`Template "${templatePath()}" is a link, not a template file.`);
+        expect(listReplicationProfileTemplates(userId)).to.deep.eq([target]);
+      }
+    });
+
+    it('should not read the templates of another user through a link to their directory', () => {
+      const other = getUserReplicationProfileTemplatesDirectory(userId + 1);
+      fs.mkdirSync(other, { recursive: true });
+      fs.symlinkSync(other, getUserReplicationProfileTemplatesDirectory(userId));
+      writeRaw(document(), userId + 1);
 
       try {
-        const error = catchTemplateError(() => loadReplicationProfileModel(profile));
-
-        expect(error.reason).to.be.eq('invalid_path');
-        expect(error.message).to.contain('resolves outside its templates directory');
+        const error = catchTemplateError(() => listReplicationProfileTemplates(userId));
+        expect(error.reason).to.eq('invalid_path');
+        expect(error.message).to.eq(
+          `Template "${userId}/" resolves outside its templates directory.`,
+        );
+        expect(listReplicationProfileTemplateOwners()).not.to.include(userId);
       } finally {
-        fs.rmSync(file, { force: true });
+        fs.rmSync(getUserReplicationProfileTemplatesDirectory(userId), { force: true });
+        fs.rmSync(other, { recursive: true, force: true });
+      }
+    });
+
+    it('should list only template files, never former version files or unfinished writes', () => {
+      const saved = createReplicationProfileTemplate(userId, document());
+      const directory = getUserReplicationProfileTemplatesDirectory(userId);
+      for (const fileName of [
+        `${code}.latest.json`,
+        `${code}.previous.json`,
+        `${code}.json.0f7c.tmp`,
+        '.0f7c4e21.tmp',
+        '.hidden.json',
+        'notes.txt',
+      ]) {
+        fs.writeFileSync(path.join(directory, fileName), JSON.stringify(document()));
+      }
+
+      expect(listReplicationProfileTemplates(userId)).to.deep.eq([saved]);
+    });
+  });
+
+  describe('writing', () => {
+    it('should create a template that reads back the same, and never replace one', () => {
+      const saved = createReplicationProfileTemplate(userId, document());
+
+      expect(saved).to.deep.eq({ userId, path: templatePath(), document: document() });
+      expect(findReplicationProfileTemplate(userId, code)).to.deep.eq(saved);
+      expect(fs.readdirSync(getUserReplicationProfileTemplatesDirectory(userId))).to.deep.eq([
+        `${code}.json`,
+      ]);
+      expect(() => createReplicationProfileTemplate(userId, document({ options: {} })))
+        .to.throw('A template file with this code already exists for this user.')
+        .with.property('status', 409);
+      expect(findReplicationProfileTemplate(userId, code)).to.deep.eq(saved);
+    });
+
+    it('should not create a template where a broken file has its name', () => {
+      writeRaw('{ "format": ');
+
+      expect(() => createReplicationProfileTemplate(userId, document()))
+        .to.throw('A template file with this code already exists for this user.')
+        .with.property('status', 409);
+      expect(fs.readFileSync(replicationProfileTemplateFile({ userId, code }), 'utf8')).to.eq(
+        '{ "format": ',
+      );
+    });
+
+    it('should not write a template that would not read back', () => {
+      for (const invalid of [
+        document(undefined, { templateId: 0 }),
+        document(undefined, { versions: { latest: { ...version(), name: '' } } }),
+      ]) {
+        const error = catchTemplateError(() => createReplicationProfileTemplate(userId, invalid));
+        expect(error.reason).to.eq('invalid_template');
+      }
+      expect(fs.existsSync(replicationProfileTemplateFile({ userId, code }))).to.be.false;
+    });
+
+    it('should create a template where hard links are not supported, still never replacing one', () => {
+      const link = sinon
+        .stub(fs, 'linkSync')
+        .throws(Object.assign(new Error('operation not permitted'), { code: 'EPERM' }));
+
+      try {
+        const saved = createReplicationProfileTemplate(userId, document());
+
+        expect(findReplicationProfileTemplate(userId, code)).to.deep.eq(saved);
+        expect(() => createReplicationProfileTemplate(userId, document({ options: {} })))
+          .to.throw('A template file with this code already exists for this user.')
+          .with.property('status', 409);
+        expect(findReplicationProfileTemplate(userId, code)).to.deep.eq(saved);
+        expect(fs.readdirSync(getUserReplicationProfileTemplatesDirectory(userId))).to.deep.eq([
+          `${code}.json`,
+        ]);
+      } finally {
+        link.restore();
+      }
+    });
+
+    it('should not write to the directory of another user through a link', () => {
+      const other = getUserReplicationProfileTemplatesDirectory(userId + 1);
+      fs.mkdirSync(other, { recursive: true });
+      fs.symlinkSync(other, getUserReplicationProfileTemplatesDirectory(userId));
+
+      try {
+        const error = catchTemplateError(() =>
+          createReplicationProfileTemplate(userId, document()),
+        );
+        expect(error.reason).to.eq('invalid_path');
+        expect(error.message).to.eq(
+          `Template "${templatePath()}" resolves outside its templates directory.`,
+        );
+        expect(fs.readdirSync(other)).to.deep.eq([]);
+      } finally {
+        fs.rmSync(getUserReplicationProfileTemplatesDirectory(userId), { force: true });
+        fs.rmSync(other, { recursive: true, force: true });
+      }
+    });
+
+    it('should not write through a user directory linked outside the templates directory', () => {
+      const outside = fs.mkdtempSync(path.join(path.resolve('tests', '.tmp'), 'rp-outside-'));
+      const directory = getUserReplicationProfileTemplatesDirectory(userId);
+      fs.mkdirSync(path.dirname(directory), { recursive: true });
+      fs.symlinkSync(outside, directory);
+
+      try {
+        const error = catchTemplateError(() =>
+          createReplicationProfileTemplate(userId, document()),
+        );
+        expect(error.reason).to.eq('invalid_path');
+        expect(fs.readdirSync(outside)).to.deep.eq([]);
+      } finally {
+        fs.rmSync(directory, { force: true });
+        fs.rmSync(outside, { recursive: true, force: true });
       }
     });
   });
 
-  describe('writeReplicationProfileModel()', () => {
-    it('should write a template that loads back the same model', () => {
-      const profile = reference(`custom/fixtures/${codePrefix}written.v1.json`);
-      const model = { compatibility: { target_kinds: ['firewall'] }, replicate: {}, options: {} };
+  describe('database references', () => {
+    const capturedAt = '2026-01-01T00:00:00.000Z';
+    /** A model as a capture or an older file holds it, with the ids of its database. */
+    const withIds = () => ({
+      replicate: {},
+      options: {},
+      sourceRef: { kind: 'firewall', id: 42, name: 'office-fw', capturedAt },
+      objectReferences: [
+        {
+          referenceId: 'group-office',
+          objectType: 'addressGroup',
+          sourceObjectId: 1234,
+          sourceName: 'office',
+          snapshot: { id: 1234, type: 20, name: 'office', members: [{ id: 7, name: 'lan' }] },
+          locations: ['model.provision.rules[0].source[0]'],
+        },
+      ],
+    });
+    const withoutIds = () => ({
+      replicate: {},
+      options: {},
+      sourceRef: { kind: 'firewall', name: 'office-fw', capturedAt },
+      objectReferences: [
+        {
+          referenceId: 'group-office',
+          objectType: 'addressGroup',
+          sourceName: 'office',
+          snapshot: { type: 20, name: 'office', members: [{ name: 'lan' }] },
+          locations: ['model.provision.rules[0].source[0]'],
+        },
+      ],
+    });
 
-      writeReplicationProfileModel(profile, model);
+    it('should keep no database id in the file of a template, in either version', () => {
+      const saved = createReplicationProfileTemplate(
+        userId,
+        document(withIds(), {
+          versions: { latest: version(withIds()), previous: version(withIds()) },
+        }),
+      );
 
-      expect(loadReplicationProfileModel(profile)).to.deep.eq(model);
+      const stored = JSON.parse(
+        fs.readFileSync(replicationProfileTemplateFile({ userId, code }), 'utf8'),
+      );
+      for (const versions of [saved.document.versions, stored.versions]) {
+        expect(versions.latest.model).to.deep.eq(withoutIds());
+        expect(versions.previous.model).to.deep.eq(withoutIds());
+      }
+    });
+
+    it('should read a template written with database ids without them', () => {
+      writeRaw(document(withIds()));
+
       expect(
-        fs
-          .readdirSync(path.dirname(resolveReplicationProfileTemplatePath(profile)))
-          .filter((fileName) => fileName.startsWith(`${codePrefix}written`)),
-      ).to.deep.eq([`${codePrefix}written.v1.json`]);
+        findReplicationProfileTemplate(userId, code).document.versions.latest.model,
+      ).to.deep.eq(withoutIds());
+    });
+
+    it('should leave the model it is given untouched', () => {
+      const model = withIds();
+
+      expect(withoutDatabaseReferences(model)).to.deep.eq(withoutIds());
+      expect(model).to.deep.eq(withIds());
+    });
+  });
+
+  describe('listCustomReplicationProfileTemplateIds()', () => {
+    it('should keep taken the id of a template file the reader refuses', () => {
+      writeRaw(
+        document(undefined, {
+          templateId: 1_500_007,
+          versions: { latest: { ...version(), name: ' ' } },
+        }),
+      );
+
+      expect(listReplicationProfileTemplates(userId)).to.deep.eq([]);
+      expect(listCustomReplicationProfileTemplateIds()).to.include(1_500_007);
+    });
+
+    it('should leave out a file whose id cannot be read, without failing', () => {
+      createReplicationProfileTemplate(userId, document());
+      writeRaw('{ "format": ', userId, `${code}-broken`);
+
+      expect(listCustomReplicationProfileTemplateIds()).to.include(1_500_000);
     });
   });
 
@@ -345,21 +655,15 @@ describe(describeName('Replication Profile Template Unit Tests'), () => {
       },
     });
 
-    it('should not write a template whose copies describe different policies', () => {
-      const profile = reference(`custom/fixtures/${codePrefix}mismatch.v1.json`);
-
-      expect(() => writeReplicationProfileModel(profile, contradictory())).to.throw(
-        'definition is invalid',
-      );
-      expect(templateExists(profile)).to.be.false;
-    });
-
     it('should flag a stored contradictory template on every read, never repairing it', () => {
-      const content = JSON.stringify(contradictory());
-      const profile = writeRawTemplate(content);
+      writeRaw(document(contradictory()));
+      const content = fs.readFileSync(replicationProfileTemplateFile({ userId, code }), 'utf8');
 
       for (let read = 0; read < 2; read++) {
-        const error = catchTemplateError(() => loadReplicationProfileModel(profile));
+        const { error } = readReplicationProfileTemplateModel(
+          findReplicationProfileTemplate(userId, code),
+          'latest',
+        );
 
         expect(error.reason).to.eq('invalid_model');
         expect(error.validationErrors.map(({ code, path }) => [code, path])).to.deep.eq([
@@ -367,7 +671,7 @@ describe(describeName('Replication Profile Template Unit Tests'), () => {
           [REPLICATION_PROFILE_POLICY_MISMATCH, 'model.policyStructure.rules[0].destination'],
         ]);
       }
-      expect(fs.readFileSync(resolveReplicationProfileTemplatePath(profile), 'utf8')).to.eq(
+      expect(fs.readFileSync(replicationProfileTemplateFile({ userId, code }), 'utf8')).to.eq(
         content,
       );
     });
@@ -380,11 +684,16 @@ describe(describeName('Replication Profile Template Unit Tests'), () => {
           policyStructure: { rules: [{ ...accept, active: true }] },
         },
       ]) {
-        const content = JSON.stringify(model);
-        const profile = writeRawTemplate(content);
+        writeRaw(document(model));
+        const content = fs.readFileSync(replicationProfileTemplateFile({ userId, code }), 'utf8');
 
-        expect(loadReplicationProfileModel(profile)).to.deep.eq(model);
-        expect(fs.readFileSync(resolveReplicationProfileTemplatePath(profile), 'utf8')).to.eq(
+        expect(
+          loadReplicationProfileTemplateModel(
+            findReplicationProfileTemplate(userId, code),
+            'latest',
+          ),
+        ).to.deep.eq(model);
+        expect(fs.readFileSync(replicationProfileTemplateFile({ userId, code }), 'utf8')).to.eq(
           content,
         );
       }
@@ -420,15 +729,77 @@ describe(describeName('Replication Profile Template Unit Tests'), () => {
     });
   });
 
-  describe('removeReplicationProfileModel()', () => {
+  describe('removeReplicationProfileTemplate()', () => {
     it('should remove the template and accept one that is already gone', () => {
-      const profile = reference(`custom/fixtures/${codePrefix}removed.v1.json`);
-      writeReplicationProfileModel(profile, { replicate: {}, options: {} });
+      const saved = createReplicationProfileTemplate(userId, document());
 
-      removeReplicationProfileModel(profile);
+      removeReplicationProfileTemplate(saved);
 
-      expect(templateExists(profile)).to.be.false;
-      expect(() => removeReplicationProfileModel(profile)).not.to.throw();
+      expect(findReplicationProfileTemplate(userId, code)).to.be.null;
+      expect(() => removeReplicationProfileTemplate(saved)).not.to.throw();
+    });
+
+    it('should never remove a link in place of a template, nor what it leads to', () => {
+      const target = createReplicationProfileTemplate(
+        userId,
+        document(undefined, { code: `${code}-target` }),
+      );
+      const file = replicationProfileTemplateFile({ userId, code });
+      fs.symlinkSync(replicationProfileTemplateFile({ userId, code: `${code}-target` }), file);
+
+      removeReplicationProfileTemplate({ ...target, path: templatePath() });
+
+      expect(fs.existsSync(file)).to.be.false;
+      expect(findReplicationProfileTemplate(userId, `${code}-target`)).to.deep.eq(target);
+    });
+
+    it('should never remove a built-in template', () => {
+      const builtin: StoredReplicationProfileTemplate = findReplicationProfileTemplate(
+        null,
+        'default',
+      );
+
+      expect(() => removeReplicationProfileTemplate(builtin))
+        .to.throw('Built-in replication profile templates cannot be removed.')
+        .with.property('status', 403);
+      expect(findReplicationProfileTemplate(null, 'default')).to.deep.eq(builtin);
+    });
+  });
+
+  describe('removeUserReplicationProfileTemplates()', () => {
+    it('should remove every template of a user, and accept a user without any', () => {
+      createReplicationProfileTemplate(userId, document());
+      createReplicationProfileTemplate(
+        userId,
+        document(undefined, { code: `${code}-2`, templateId: 1_500_001 }),
+      );
+
+      removeUserReplicationProfileTemplates(userId);
+
+      expect(fs.existsSync(getUserReplicationProfileTemplatesDirectory(userId))).to.be.false;
+      expect(listReplicationProfileTemplateOwners()).not.to.include(userId);
+      expect(() => removeUserReplicationProfileTemplates(userId)).not.to.throw();
+    });
+
+    it('should remove a link in place of the directory of a user, never what it leads to', () => {
+      const outside = fs.mkdtempSync(path.join(path.resolve('tests', '.tmp'), 'rp-outside-'));
+      fs.writeFileSync(path.join(outside, 'keep.json'), '{}');
+      fs.mkdirSync(getCustomReplicationProfileTemplatesDirectory(), { recursive: true });
+      fs.symlinkSync(outside, getUserReplicationProfileTemplatesDirectory(userId));
+
+      try {
+        removeUserReplicationProfileTemplates(userId);
+
+        expect(
+          fs.lstatSync(getUserReplicationProfileTemplatesDirectory(userId), {
+            throwIfNoEntry: false,
+          }),
+        ).to.be.undefined;
+        expect(fs.readdirSync(outside)).to.deep.eq(['keep.json']);
+      } finally {
+        fs.rmSync(getUserReplicationProfileTemplatesDirectory(userId), { force: true });
+        fs.rmSync(outside, { recursive: true, force: true });
+      }
     });
   });
 });

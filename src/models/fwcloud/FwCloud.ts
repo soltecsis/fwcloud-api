@@ -305,9 +305,8 @@ export class FwCloud extends Model {
         // Users access to this fwcloud.
         `delete from user__fwcloud where fwcloud=${this.id};`,
 
-        // Remove the fwcloud itself. The custom replication profiles created
-        // from it belong to their users and are kept: their fwcloud_id foreign
-        // key (ON DELETE SET NULL) only forgets where they were created.
+        // Remove the fwcloud itself. The custom replication profile templates
+        // created from it belong to their users, not to a FWCloud: they stay.
         `delete from fwcloud where id=${this.id};`,
       ];
 

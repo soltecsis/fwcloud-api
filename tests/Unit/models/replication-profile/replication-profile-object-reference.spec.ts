@@ -1,6 +1,12 @@
 import * as fs from 'fs';
 import sinon from 'sinon';
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
+import {
+  loadStoredReplicationProfileModel,
+  storedReplicationProfileModel,
+  replicationProfileTemplateFile,
+  writeStoredReplicationProfileModel,
+} from '../../../utils/replication-profile-fixtures';
 import { expectRejectedAs } from '../../../utils/assertions';
 import { createUser } from '../../../utils/utils';
 import { FwCloudFactory, FwCloudProduct } from '../../../utils/fwcloud-factory';
@@ -10,7 +16,7 @@ import { Firewall } from '../../../../src/models/firewall/Firewall';
 import { IPObj } from '../../../../src/models/ipobj/IPObj';
 import { IPObjGroup } from '../../../../src/models/ipobj/IPObjGroup';
 import { Interface } from '../../../../src/models/interface/Interface';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
+import type { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
 import { ReplicationProfileService } from '../../../../src/models/replication-profile/replication-profile.service';
 import { ProfileApplicationService } from '../../../../src/models/replication-profile/profile-application.service';
 import type {
@@ -32,11 +38,6 @@ import {
   captureProfileObjectReferences,
   resolveProfileObjectReferences,
 } from '../../../../src/models/replication-profile/replication-profile-object-reference.service';
-import {
-  loadReplicationProfileModel,
-  resolveReplicationProfileTemplatePath,
-  writeReplicationProfileModel,
-} from '../../../../src/models/replication-profile/replication-profile-template';
 
 type Model = Record<string, any>;
 
@@ -252,13 +253,13 @@ describe(describeName('Replication profile external object references'), () => {
 
   function createProfile(model: Model): Promise<ReplicationProfile> {
     return profiles.createCustomProfile(
-      { name: `External objects ${target.id}`, scope: 'fwcloud', model },
+      { name: `External objects ${target.id}`, model },
       { fwCloudId: fwc.fwcloud.id, userId: user.id },
     );
   }
 
   function storedReferences(profile: ReplicationProfile): ReplicationProfileObjectReference[] {
-    return loadReplicationProfileModel(profile)
+    return loadStoredReplicationProfileModel(profile)
       .objectReferences as ReplicationProfileObjectReference[];
   }
 
@@ -310,15 +311,13 @@ describe(describeName('Replication profile external object references'), () => {
       it(`stores a ${objectType} with its snapshot and the locations it is used in`, async () => {
         const object = await createObject(objectType, data);
         const profile = await createProfile(twoRuleModel(objectType, object.id));
-        const template = JSON.parse(
-          fs.readFileSync(resolveReplicationProfileTemplatePath(profile), 'utf8'),
-        );
+        const template = storedReplicationProfileModel(profile);
 
+        // No database id: applying finds the object by its name and configuration.
         expect(template.objectReferences).to.deep.eq([
           {
             referenceId: REFERENCE_ID,
             objectType,
-            sourceObjectId: object.id,
             sourceName: object.name,
             snapshot: {
               type: PROFILE_REFERENCE_OBJECT_TYPES[objectType],
@@ -343,10 +342,8 @@ describe(describeName('Replication profile external object references'), () => {
       const { snapshot } = storedReferences(profile)[0];
 
       expect(snapshot).to.include({ type: 8, name: 'host' });
-      expect((snapshot.interfaces as any[])[0]).to.include({
-        id: interfaceRow.id,
-        name: interfaceRow.name,
-      });
+      expect((snapshot.interfaces as any[])[0]).to.include({ name: interfaceRow.name });
+      expect(JSON.stringify(snapshot)).not.to.match(/"id":/);
     });
 
     it('stores a group with its members, VPN clients and prefixes included', async () => {
@@ -365,23 +362,21 @@ describe(describeName('Replication profile external object references'), () => {
       ] as const;
 
       expect(
-        members.filter((member) => member.type < 300).map((member) => member.id),
+        members.filter((member) => member.type < 300).map((member) => member.name),
       ).to.have.members(
-        ['address', 'addressRange', 'network', 'host'].map((name) => fwc.ipobjs.get(name).id),
+        ['address', 'addressRange', 'network', 'host'].map((name) => fwc.ipobjs.get(name).name),
       );
-      expect(members.find((member) => member.id === fwc.ipobjs.get('address').id)).to.deep.eq({
-        id: fwc.ipobjs.get('address').id,
+      expect(members.find((member) => member.name === 'address')).to.deep.eq({
         type: 5,
         name: 'address',
         address: '10.20.30.40',
       });
       expect(members.filter((member) => member.type > 300)).to.have.deep.members([
         ...vpnClients.map(([client, type]) => ({
-          id: client.id,
           type,
           name: [...fwc.crts.values()].find((crt) => crt.id === client.crtId).cn,
         })),
-        ...prefixes.map(([prefix, type]) => ({ id: prefix.id, type, name: prefix.name })),
+        ...prefixes.map(([prefix, type]) => ({ type, name: prefix.name })),
       ]);
     });
 
@@ -410,7 +405,7 @@ describe(describeName('Replication profile external object references'), () => {
       const object = await createObject('range', VALUE_OBJECTS[2].data);
       const profile = await createProfile(twoRuleModel('range', object.id));
       // What an editor loads and sends back: the stored model with the resolution of each reference.
-      const loaded = loadReplicationProfileModel(profile);
+      const loaded = loadStoredReplicationProfileModel(profile);
       loaded.objectReferences = (
         await resolveProfileObjectReferences(loaded, fwc.fwcloud.id)
       ).objectReferences;
@@ -420,7 +415,7 @@ describe(describeName('Replication profile external object references'), () => {
 
       const next = await profiles.createCustomProfileVersion(
         profile.code,
-        { name: profile.name, scope: 'fwcloud', model: loaded },
+        { name: profile.name, model: loaded },
         options,
       );
       const clone = await profiles.cloneCustomProfile(profile.code, profile.version, {}, options);
@@ -438,18 +433,25 @@ describe(describeName('Replication profile external object references'), () => {
         .manager.getRepository(IPObj)
         .update(object.id, { name: 'Renamed address', address: '198.51.100.99' });
 
+      // The file keeps no id: by its name, the renamed object is not the saved one any more.
+      const model = loadStoredReplicationProfileModel(profile);
+      const loaded = await resolveProfileObjectReferences(model, fwc.fwcloud.id);
+      expect(loaded.objectReferences[0]).to.include({ resolved: false });
+
+      // The editor sends the id of each object it shows, as when the user picks this one again.
+      model.objectReferences = storedReferences(profile).map((reference) => ({
+        ...reference,
+        sourceObjectId: object.id,
+      }));
       const next = await profiles.createCustomProfileVersion(
         profile.code,
-        {
-          name: profile.name,
-          scope: 'fwcloud',
-          model: loadReplicationProfileModel(profile),
-        },
+        { name: profile.name, model },
         { fwCloudId: fwc.fwcloud.id, userId: user.id },
       );
 
       expect(storedReferences(next)[0]).to.include({ sourceName: 'Renamed address' });
       expect(storedReferences(next)[0].snapshot).to.include({ address: '198.51.100.99' });
+      expect(storedReferences(next)[0]).not.to.have.property('sourceObjectId');
     });
 
     it('needs the snapshot of an object that is not available from the FWCloud', async () => {
@@ -553,11 +555,11 @@ describe(describeName('Replication profile external object references'), () => {
     it('resolves an unchanged object and marks it unresolved once deleted', async () => {
       const object = await createObject('address', VALUE_OBJECTS[0].data);
       const profile = await createProfile(twoRuleModel('address', object.id));
-      const templateFile = resolveReplicationProfileTemplatePath(profile);
+      const templateFile = replicationProfileTemplateFile(profile);
       const template = fs.readFileSync(templateFile, 'utf8');
 
       const live = await resolveProfileObjectReferences(
-        loadReplicationProfileModel(profile),
+        loadStoredReplicationProfileModel(profile),
         fwc.fwcloud.id,
       );
 
@@ -572,7 +574,7 @@ describe(describeName('Replication profile external object references'), () => {
 
       await db.getSource().manager.getRepository(IPObj).delete(object.id);
 
-      const model = loadReplicationProfileModel(profile);
+      const model = loadStoredReplicationProfileModel(profile);
       const missing = await resolveProfileObjectReferences(model, fwc.fwcloud.id);
 
       expect(fs.readFileSync(templateFile, 'utf8')).to.eq(template);
@@ -581,7 +583,6 @@ describe(describeName('Replication profile external object references'), () => {
       expect(missing.objectReferences[0]).to.deep.eq({
         referenceId: REFERENCE_ID,
         objectType: 'address',
-        sourceObjectId: object.id,
         sourceName: object.name,
         snapshot: { type: 5, name: object.name, ...VALUE_OBJECTS[0].data },
         locations: twoRuleLocations('address'),
@@ -598,7 +599,7 @@ describe(describeName('Replication profile external object references'), () => {
     it('reports a conflict when the original object no longer matches its saved snapshot', async () => {
       const object = await createObject('address', VALUE_OBJECTS[0].data);
       const profile = await createProfile(twoRuleModel('address', object.id));
-      const templateFile = resolveReplicationProfileTemplatePath(profile);
+      const templateFile = replicationProfileTemplateFile(profile);
       const template = fs.readFileSync(templateFile, 'utf8');
 
       await db
@@ -607,7 +608,7 @@ describe(describeName('Replication profile external object references'), () => {
         .update(object.id, { address: '198.51.100.5' });
 
       const result = await resolveProfileObjectReferences(
-        loadReplicationProfileModel(profile),
+        loadStoredReplicationProfileModel(profile),
         fwc.fwcloud.id,
       );
 
@@ -628,7 +629,7 @@ describe(describeName('Replication profile external object references'), () => {
     it('does not resolve an object of another FWCloud, nor an id now holding another type', async () => {
       const object = await createObject('address', VALUE_OBJECTS[0].data);
       const profile = await createProfile(twoRuleModel('address', object.id));
-      const model = loadReplicationProfileModel(profile);
+      const model = loadStoredReplicationProfileModel(profile);
       const otherCloud = await new FwCloudFactory().make();
 
       expect(
@@ -654,7 +655,7 @@ describe(describeName('Replication profile external object references'), () => {
         ip_version: 4,
       });
       const loaded = await resolveProfileObjectReferences(
-        loadReplicationProfileModel(profile),
+        loadStoredReplicationProfileModel(profile),
         fwc.fwcloud.id,
       );
       expect(loaded.missingObjects).to.have.length(1);
@@ -678,7 +679,7 @@ describe(describeName('Replication profile external object references'), () => {
       it(`binds every usage of an existing ${objectType} to that object`, async () => {
         const object = await createObject(objectType, data);
         const profile = await createProfile(twoRuleModel(objectType, object.id));
-        const template = fs.readFileSync(resolveReplicationProfileTemplatePath(profile), 'utf8');
+        const template = fs.readFileSync(replicationProfileTemplateFile(profile), 'utf8');
 
         const result = await apply(profile);
 
@@ -688,9 +689,7 @@ describe(describeName('Replication profile external object references'), () => {
         expect(result.objectReferences[0]).to.include({ resolved: true });
         expect(result.objectReferences[0].currentObject).to.include({ id: object.id });
         expect(await ruleObjects()).to.deep.eq([object.id, object.id]);
-        expect(fs.readFileSync(resolveReplicationProfileTemplatePath(profile), 'utf8')).to.eq(
-          template,
-        );
+        expect(fs.readFileSync(replicationProfileTemplateFile(profile), 'utf8')).to.eq(template);
       });
     }
 
@@ -698,7 +697,7 @@ describe(describeName('Replication profile external object references'), () => {
       it(`automatically recreates a deleted ${objectType} once from its snapshot after preview`, async () => {
         const object = await createObject(objectType, data);
         const profile = await createProfile(twoRuleModel(objectType, object.id));
-        const templateFile = resolveReplicationProfileTemplatePath(profile);
+        const templateFile = replicationProfileTemplateFile(profile);
         const template = fs.readFileSync(templateFile, 'utf8');
 
         // The creation API may recycle the highest deleted ID. Keep a later row to exercise
@@ -747,7 +746,7 @@ describe(describeName('Replication profile external object references'), () => {
         expect(
           (
             await resolveProfileObjectReferences(
-              loadReplicationProfileModel(profile),
+              loadStoredReplicationProfileModel(profile),
               fwc.fwcloud.id,
             )
           ).missingObjects,
@@ -877,7 +876,7 @@ describe(describeName('Replication profile external object references'), () => {
         const { snapshot } = storedReferences(profile)[0];
 
         expect(snapshot.members).to.deep.eq([
-          { id: member.id, type: member.ipObjTypeId, name: member.name, ...memberType.data },
+          { type: member.ipObjTypeId, name: member.name, ...memberType.data },
         ]);
         expect((await apply(profile, 'dry_run')).errors).to.be.empty;
 
@@ -1123,9 +1122,9 @@ describe(describeName('Replication profile external object references'), () => {
       });
       model.provision.rules[1].destination = [usage('range')];
       const profile = await createProfile(model);
-      const saved = loadReplicationProfileModel(profile) as Model;
+      const saved = loadStoredReplicationProfileModel(profile) as Model;
       delete saved.objectReferences[1].snapshot.range_start;
-      writeReplicationProfileModel(profile, saved);
+      writeStoredReplicationProfileModel(profile, saved);
       const replacements = {
         [REFERENCE_ID]: { data: { name: 'Not created yet', address: '203.0.113.7' } },
       };
@@ -1173,7 +1172,7 @@ describe(describeName('Replication profile external object references'), () => {
       expect(result.applied).to.eq(true);
       expect(result).not.to.have.property('objectReferences');
       expect(result).not.to.have.property('missingObjects');
-      expect(loadReplicationProfileModel(profile)).not.to.have.property('objectReferences');
+      expect(loadStoredReplicationProfileModel(profile)).not.to.have.property('objectReferences');
       expect(await ruleObjects()).to.deep.eq([standard.id]);
     });
   });

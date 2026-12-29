@@ -62,6 +62,24 @@ export class TestSuite {
       );
 
       await this.databaseReset.reset(dbService, options.rebuildSchema);
+      this.resetReplicationProfileTemplates();
+    }
+  }
+
+  /**
+   * Replication profile templates are files kept outside the playground. They
+   * are data a reset restores, as the users that own them: only the shipped
+   * built-in templates remain.
+   */
+  private resetReplicationProfileTemplates(): void {
+    const { builtin_dir, data_dir } = this.app.config.get('replication_profiles');
+    const shipped = path.resolve('config', 'templates');
+    fse.emptyDirSync(data_dir);
+    fse.emptyDirSync(builtin_dir);
+    for (const file of fse.readdirSync(shipped)) {
+      if (file.endsWith('.json')) {
+        fse.copyFileSync(path.join(shipped, file), path.join(builtin_dir, file));
+      }
     }
   }
 
@@ -97,10 +115,6 @@ function _getCallerFile(): string {
 before(async () => {
   await testSuite.runApplication();
   await testSuite.resetDatabaseData({ rebuildSchema: true });
-
-  // Custom replication profile templates are kept outside the playground so
-  // they last as long as the rows pointing to them; start without leftovers.
-  fse.emptyDirSync(testSuite.app.config.get('replication_profiles').data_dir);
 });
 
 async function emptyPlayground(): Promise<void> {

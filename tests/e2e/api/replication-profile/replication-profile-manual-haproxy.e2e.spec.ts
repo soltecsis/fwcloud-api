@@ -8,16 +8,16 @@ import { FwCloud } from '../../../../src/models/fwcloud/FwCloud';
 import { HAProxyRuleService } from '../../../../src/models/system/haproxy/haproxy_r/haproxy_r.service';
 import { HAProxyCompiler } from '../../../../src/compiler/system/haproxy/HAProxyCompiler';
 import { HAProxyRuleItemForCompiler } from '../../../../src/models/system/haproxy/shared';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
 import { PolicyReplicationService } from '../../../../src/models/replication-profile/policy-replication.service';
 import { getProfileProvisioning } from '../../../../src/models/replication-profile/policy-replication.types';
-import {
-  loadReplicationProfileModel,
-  removeReplicationProfileModel,
-  resolveReplicationProfileTemplatePath,
-} from '../../../../src/models/replication-profile/replication-profile-template';
 import { User } from '../../../../src/models/user/User';
 import { expect, testSuite } from '../../../mocha/global-setup';
+import {
+  loadStoredReplicationProfileModel,
+  removeReplicationProfileFixtures,
+  storedReplicationProfileModel,
+  templateExists,
+} from '../../../utils/replication-profile-fixtures';
 import { attachSession, createUser, generateSession } from '../../../utils/utils';
 import { MANUAL_HAPROXY } from '../../../utils/manual-haproxy';
 
@@ -28,7 +28,6 @@ describe('Replication profiles manual HAProxy capture and application E2E', () =
   let clouds: FwCloud[];
   let code: string;
   const manager = () => db.getSource().manager;
-  const profiles = () => manager().getRepository(ReplicationProfile);
   const base = (cloud: FwCloud) => `/fwclouds/${cloud.id}/profiles`;
 
   beforeEach(async () => {
@@ -44,11 +43,12 @@ describe('Replication profiles manual HAProxy capture and application E2E', () =
       ]);
   });
 
+  /** Users other than the owner who saved one of the templates. */
+  let importers: number[] = [];
+
   afterEach(async () => {
-    for (const profile of await profiles().find({ where: { code } })) {
-      removeReplicationProfileModel(profile);
-      await profiles().delete(profile.id);
-    }
+    for (const userId of [owner.id, ...importers]) removeReplicationProfileFixtures(userId);
+    importers = [];
   });
 
   async function target(kind: 'firewall' | 'cluster', cloud: FwCloud) {
@@ -99,13 +99,11 @@ describe('Replication profiles manual HAProxy capture and application E2E', () =
         const capture = await request(app.express)
           .post(`${base(clouds[0])}/from-source`)
           .set('Cookie', [cookie])
-          .send({ source: source.ref, name: 'Manual HAProxy', code, scope: 'generic' })
+          .send({ source: source.ref, name: 'Manual HAProxy', code })
           .expect(201);
         expect(capture.body.data.warnings).to.deep.eq([]);
-        const profile = await profiles().findOneByOrFail({ code, versionSlot: 'latest' });
-        const saved = JSON.parse(
-          fs.readFileSync(resolveReplicationProfileTemplatePath(profile), 'utf8'),
-        );
+        const profile = { userId: owner.id, code };
+        const saved = storedReplicationProfileModel(profile);
         expect(saved.provision.system.haproxy[0]).to.deep.eq({
           rule_type: 2,
           cfg_text: MANUAL_HAPROXY,
@@ -114,7 +112,7 @@ describe('Replication profiles manual HAProxy capture and application E2E', () =
           comment: 'Manual multi-block config',
         });
         expect(saved).not.to.have.property('policyStructure');
-        expect(loadReplicationProfileModel(profile)).to.deep.eq(saved);
+        expect(loadStoredReplicationProfileModel(profile)).to.deep.eq(saved);
         const detail = await request(app.express)
           .get(`${base(clouds[1])}/${code}/latest`)
           .set('Cookie', [cookie])
@@ -127,7 +125,6 @@ describe('Replication profiles manual HAProxy capture and application E2E', () =
           .send({
             name: 'Edited manual HAProxy',
             targetKind: sourceKind,
-            scope: 'generic',
             model: edited,
           })
           .expect(201);
@@ -234,13 +231,15 @@ describe('Replication profiles manual HAProxy capture and application E2E', () =
     await request(app.express)
       .post(`${base(clouds[0])}/from-source`)
       .set('Cookie', [cookie])
-      .send({ source: source.ref, name: 'Portable HAProxy', code, scope: 'generic' })
+      .send({ source: source.ref, name: 'Portable HAProxy', code })
       .expect(201);
     const exported = await request(app.express)
       .get(`${base(clouds[0])}/${code}/export`)
       .set('Cookie', [cookie])
       .expect(200);
-    const importerCookie = attachSession(generateSession(await createUser({ role: 1 })));
+    const importer = await createUser({ role: 1 });
+    importers.push(importer.id);
+    const importerCookie = attachSession(generateSession(importer));
     await request(app.express)
       .post(`${base(clouds[1])}/import`)
       .set('Cookie', [importerCookie])
@@ -286,7 +285,7 @@ describe('Replication profiles manual HAProxy capture and application E2E', () =
       expect(JSON.stringify(response.body))
         .to.include('HAProxy rule 1')
         .and.include(`ID ${rule.id}`);
-      expect(await profiles().count({ where: { code } })).to.eq(0);
+      expect(templateExists({ userId: owner.id, code })).to.eq(false);
     });
   }
 
@@ -306,7 +305,7 @@ describe('Replication profiles manual HAProxy capture and application E2E', () =
     expect(JSON.stringify(response.body))
       .to.include(`configuration ${local.id}`)
       .and.include('node-local');
-    expect(await profiles().count({ where: { code } })).to.eq(0);
+    expect(templateExists({ userId: owner.id, code })).to.eq(false);
   });
 
   it('rejects invalid manual application before creating interfaces or HAProxy entries', async () => {

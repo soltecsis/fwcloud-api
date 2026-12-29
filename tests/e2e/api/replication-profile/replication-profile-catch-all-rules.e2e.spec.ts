@@ -11,17 +11,14 @@ import { PolicyRule, PolicyRuleOptMask } from '../../../../src/models/policy/Pol
 import { PolicyTypesMap } from '../../../../src/models/policy/PolicyType';
 import { getProvisionRulePositions } from '../../../../src/models/replication-profile/policy-replication.service';
 import type { PolicyReplicationCatchAllRuleChange } from '../../../../src/models/replication-profile/policy-replication.types';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
-import {
-  loadReplicationProfileModel,
-  removeReplicationProfileModel,
-  resolveReplicationProfileTemplatePath,
-} from '../../../../src/models/replication-profile/replication-profile-template';
 import { User } from '../../../../src/models/user/User';
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
 import {
+  loadStoredReplicationProfileModel,
   makeReplicationSide,
+  removeReplicationProfileFixtures,
   type ReplicationSide,
+  storedReplicationProfileModel,
 } from '../../../utils/replication-profile-fixtures';
 import { attachSession, createUser, generateSession } from '../../../utils/utils';
 
@@ -84,10 +81,8 @@ describe(describeName('Replication profile catch-all rules E2E Tests'), () => {
   let code: string;
 
   const manager = () => db.getSource().manager;
-  const profiles = () => manager().getRepository(ReplicationProfile);
   const catalog = (cloud: FwCloud) => `/fwclouds/${cloud.id}/profiles`;
-  const latest = (userId: number) =>
-    profiles().findOneByOrFail({ code, userId, versionSlot: 'latest' });
+  const latest = (userId: number) => ({ userId, code });
   const catchAlls = (firewall: Firewall): Promise<CatchAllRow[]> =>
     manager().query(
       'SELECT id, type, action, active, options, mark, run_before, run_after FROM policy_r WHERE firewall = ? AND special = 2 ORDER BY type, id',
@@ -117,12 +112,8 @@ describe(describeName('Replication profile catch-all rules E2E Tests'), () => {
   });
 
   afterEach(async () => {
-    for (const profile of await profiles().find({
-      where: [{ userId: owner.id }, { userId: importer.id }],
-    })) {
-      removeReplicationProfileModel(profile);
-      await profiles().delete(profile.id);
-    }
+    removeReplicationProfileFixtures(owner.id);
+    removeReplicationProfileFixtures(importer.id);
   });
 
   /** A firewall or cluster with FWCloud's default policy, as FWCloud creates it. */
@@ -219,13 +210,10 @@ describe(describeName('Replication profile catch-all rules E2E Tests'), () => {
             source: { kind: sourceKind, id: source.id },
             name: 'Catch-all rules',
             code,
-            scope: 'generic',
           })
           .expect(201);
         expect(captured.body.data.warnings).to.deep.eq([]);
-        const stored = JSON.parse(
-          fs.readFileSync(resolveReplicationProfileTemplatePath(await latest(owner.id)), 'utf8'),
-        );
+        const stored = storedReplicationProfileModel(latest(owner.id));
         expect(stored.provision.catchAllRules).to.deep.eq(EXPECTED);
         expect(stored).not.to.have.property('policyStructure');
         expect(stored.provision.rules.map((rule) => rule.comment)).to.deep.eq(['LAN out']);
@@ -242,12 +230,11 @@ describe(describeName('Replication profile catch-all rules E2E Tests'), () => {
           .send({
             name: 'Catch-all rules',
             targetKind: sourceKind,
-            scope: 'generic',
             category: 'Custom',
             model: detail.body.data.model,
           })
           .expect(201);
-        expect(loadReplicationProfileModel(await latest(owner.id)).provision).to.deep.eq(
+        expect(loadStoredReplicationProfileModel(latest(owner.id)).provision).to.deep.eq(
           stored.provision,
         );
         const exported = await request(app.express)
@@ -259,7 +246,7 @@ describe(describeName('Replication profile catch-all rules E2E Tests'), () => {
           .set('Cookie', [importerCookie])
           .send(exported.body)
           .expect(201);
-        expect(loadReplicationProfileModel(await latest(importer.id)).provision).to.deep.eq(
+        expect(loadStoredReplicationProfileModel(latest(importer.id)).provision).to.deep.eq(
           stored.provision,
         );
 

@@ -30,7 +30,6 @@ function fullPayload(): Record<string, unknown> {
     description: 'Reusable profile for a basic office firewall.',
     code: 'basic-office-firewall',
     version: 'latest',
-    scope: 'custom',
     targetKind: 'firewall',
     category: 'office',
     model: {
@@ -146,7 +145,7 @@ describe(ReplicationProfileStoreDto.name, () => {
   });
 
   describe('required fields', () => {
-    for (const field of ['name', 'scope', 'model'] as const) {
+    for (const field of ['name', 'model'] as const) {
       it(`should reject a payload missing "${field}"`, async () => {
         const payload = minimalPayload();
         delete payload[field];
@@ -404,6 +403,17 @@ describe(ReplicationProfileStoreDto.name, () => {
       expect(failed).to.include('isBuiltin');
       expect(failed).to.include('is_built_in');
       expect(failed).to.include('fwcloud_id');
+    });
+
+    it('should reject the fields templates no longer have', async () => {
+      const failed = await validatePayload({
+        ...minimalPayload(),
+        scope: 'generic',
+        isActive: true,
+        isDeprecated: false,
+      });
+
+      expect(failed).to.include.members(['scope', 'isActive', 'isDeprecated']);
     });
 
     it('should reject unknown keys at the model top level', async () => {

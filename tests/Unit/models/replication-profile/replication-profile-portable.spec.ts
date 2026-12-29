@@ -21,8 +21,28 @@ describe('Replication profile portable format', () => {
       ...document(),
       versions: { ...document().versions, previous: null },
     });
-    expect(parsed.profile).to.include({ scope: 'generic', category: null, description: null });
+    expect(parsed.profile).to.include({ category: null, description: null });
+    expect(parsed.profile).not.to.have.property('scope');
     expect(parsed.versions).not.to.have.property('previous');
+  });
+
+  it('ignores the scope that templates exported before scopes were dropped still carry', () => {
+    for (const scope of ['fwcloud', '', null, 1]) {
+      const input = document();
+      const metadata = { ...input.profile, name: 'Previous Template', scope };
+      const parsed = parseReplicationProfileDocument({
+        ...input,
+        profile: { ...input.profile, scope },
+        versions: { ...input.versions, previous: { metadata, model: input.versions.latest.model } },
+      });
+      expect(parsed.profile).to.deep.eq({ ...input.profile, description: null, category: null });
+      expect(parsed.versions.previous.metadata).to.deep.eq({
+        ...input.profile,
+        name: 'Previous Template',
+        description: null,
+        category: null,
+      });
+    }
   });
 
   for (const name of ['Production Firewall', 'Office_Template', 'Branch-Firewall']) {
@@ -92,12 +112,6 @@ describe('Replication profile portable format', () => {
       'target kind',
       (d: any) => {
         d.profile.targetKind = 'router';
-      },
-    ],
-    [
-      'invalid scope',
-      (d: any) => {
-        d.profile.scope = 1;
       },
     ],
     [
@@ -261,7 +275,6 @@ describe('Replication profile portable format', () => {
   for (const [key, value, message] of [
     ['description', 1, 'description must be a string or null.'],
     ['category', [], 'category must be a string or null.'],
-    ['scope', null, 'scope must be a nonempty string of at most 255 characters.'],
     ['targetKind', 'router', 'targetKind must be firewall or cluster.'],
   ] as const) {
     it(`preserves the validation response for invalid ${key}`, () => {
@@ -338,7 +351,6 @@ describe('Replication profile portable format', () => {
     const metadata = {
       ...input.profile,
       name: 'Previous Template',
-      scope: 'previous-scope',
       targetKind: 'cluster',
       description: null,
       category: null,

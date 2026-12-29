@@ -10,14 +10,14 @@ import { IPObj } from '../../../../src/models/ipobj/IPObj';
 import { PolicyRule } from '../../../../src/models/policy/PolicyRule';
 import { PolicyTypesMap } from '../../../../src/models/policy/PolicyType';
 import { getProvisionRulePositions } from '../../../../src/models/replication-profile/policy-replication.service';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
-import {
-  loadReplicationProfileModel,
-  removeReplicationProfileModel,
-  resolveReplicationProfileTemplatePath,
-} from '../../../../src/models/replication-profile/replication-profile-template';
 import { User } from '../../../../src/models/user/User';
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
+import {
+  loadStoredReplicationProfileModel,
+  removeReplicationProfileFixtures,
+  replicationProfileTemplateFile,
+  storedReplicationProfileModel,
+} from '../../../utils/replication-profile-fixtures';
 import { attachSession, createUser, generateSession } from '../../../utils/utils';
 
 type TargetKind = 'firewall' | 'cluster';
@@ -31,7 +31,6 @@ describe(describeName('Replication profile interface IP rule references E2E Test
   let code: string;
 
   const manager = () => db.getSource().manager;
-  const profiles = () => manager().getRepository(ReplicationProfile);
   const catalog = (cloud: FwCloud) => `/fwclouds/${cloud.id}/profiles`;
   const url = (cloud: FwCloud) => `${catalog(cloud)}/${code}/latest`;
   const start = new Date('2026-10-01T06:15:30Z');
@@ -51,10 +50,7 @@ describe(describeName('Replication profile interface IP rule references E2E Test
   });
 
   afterEach(async () => {
-    for (const profile of await profiles().find({ where: { code, userId: owner.id } })) {
-      removeReplicationProfileModel(profile);
-      await profiles().delete(profile.id);
-    }
+    removeReplicationProfileFixtures(owner.id);
   });
 
   async function makeTarget(kind: TargetKind, cloud: FwCloud, label: string) {
@@ -252,13 +248,11 @@ describe(describeName('Replication profile interface IP rule references E2E Test
     const capture = await request(app.express)
       .post(`${catalog(sourceCloud)}/from-source`)
       .set('Cookie', [cookie])
-      .send({ source: source.ref, name: 'Interface IP policy', code, scope: 'generic' })
+      .send({ source: source.ref, name: 'Interface IP policy', code })
       .expect(201);
     expect(capture.body.data.warnings).to.deep.eq([]);
-    let persisted = await profiles().findOneByOrFail({ code, versionSlot: 'latest' });
-    const model = JSON.parse(
-      fs.readFileSync(resolveReplicationProfileTemplatePath(persisted), 'utf8'),
-    );
+    const persisted = { userId: owner.id, code };
+    const model = storedReplicationProfileModel(persisted);
     // API references include destination-specific resolution information. Only these response
     // fields are transient; every rule, interface and saved reference field must round-trip.
     const storedContent = (responseModel) => {
@@ -304,7 +298,7 @@ describe(describeName('Replication profile interface IP rule references E2E Test
       }
     }
     expect(model).not.to.have.property('policyStructure');
-    expect(loadReplicationProfileModel(persisted)).to.deep.eq(model);
+    expect(loadStoredReplicationProfileModel(persisted)).to.deep.eq(model);
     const detail = await request(app.express)
       .get(url(otherCloud))
       .set('Cookie', [cookie])
@@ -318,7 +312,6 @@ describe(describeName('Replication profile interface IP rule references E2E Test
       .send({
         name: 'Edited interface IP policy',
         targetKind: source.ref.kind,
-        scope: 'generic',
         category: 'Custom',
         model: edited,
       })
@@ -328,8 +321,7 @@ describe(describeName('Replication profile interface IP rule references E2E Test
       .set('Cookie', [cookie])
       .expect(200);
     expect(storedContent(saved.body.data.model)).to.deep.eq(edited);
-    persisted = await profiles().findOneByOrFail({ code, versionSlot: 'latest' });
-    expect(loadReplicationProfileModel(persisted)).to.deep.eq(edited);
+    expect(loadStoredReplicationProfileModel(persisted)).to.deep.eq(edited);
     return { model: edited, persisted };
   }
 
@@ -425,7 +417,7 @@ describe(describeName('Replication profile interface IP rule references E2E Test
             [source.scenarios.map((scenario) => scenario.id)],
           );
           const { persisted } = await captureAndEdit(source);
-          const file = resolveReplicationProfileTemplatePath(persisted);
+          const file = replicationProfileTemplateFile(persisted);
           const jsonBefore = fs.readFileSync(file, 'utf8');
           const applied = await request(app.express)
             .post(`${url(destinationCloud)}/apply`)
@@ -503,8 +495,8 @@ describe(describeName('Replication profile interface IP rule references E2E Test
     expect(applied.body.data.errors).to.deep.eq([]);
     expect(applied.body.data.applied).to.eq(true);
     await verifyPolicy(source, target.firewall, ['ens18', 'ens19'], selected);
-    const persisted = await profiles().findOneByOrFail({ code, versionSlot: 'latest' });
-    expect(loadReplicationProfileModel(persisted)).to.deep.eq(model);
+    const persisted = { userId: owner.id, code };
+    expect(loadStoredReplicationProfileModel(persisted)).to.deep.eq(model);
   });
 
   it('returns a controlled error for an ambiguous legacy interface IP without inserting a broader rule or an In/Out restriction', async () => {
@@ -533,7 +525,6 @@ describe(describeName('Replication profile interface IP rule references E2E Test
       .send({
         name: 'Ambiguous legacy address',
         targetKind: 'firewall',
-        scope: 'generic',
         category: 'Custom',
         model,
       })

@@ -15,14 +15,13 @@ import { IPObj } from '../../../../src/models/ipobj/IPObj';
 import { PolicyRule, PolicyRuleOptMask } from '../../../../src/models/policy/PolicyRule';
 import { PolicyTypesMap } from '../../../../src/models/policy/PolicyType';
 import { getProvisionRulePositions } from '../../../../src/models/replication-profile/policy-replication.service';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
-import {
-  loadReplicationProfileModel,
-  removeReplicationProfileModel,
-  resolveReplicationProfileTemplatePath,
-} from '../../../../src/models/replication-profile/replication-profile-template';
 import { User } from '../../../../src/models/user/User';
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
+import {
+  loadStoredReplicationProfileModel,
+  removeReplicationProfileFixtures,
+  storedReplicationProfileModel,
+} from '../../../utils/replication-profile-fixtures';
 import { attachSession, createUser, generateSession } from '../../../utils/utils';
 
 interface ClusterSide {
@@ -82,7 +81,6 @@ describe(describeName('Replication profile cluster node selection E2E Tests'), (
   let code: string;
 
   const manager = () => db.getSource().manager;
-  const profiles = () => manager().getRepository(ReplicationProfile);
   const catalog = (cloud: FwCloud) => `/fwclouds/${cloud.id}/profiles`;
   const nodeNames = (label: string) => ['a', 'b', 'c'].map((node) => `${code}-${label}-${node}`);
   const nodeRolesOf = (rules: { comment: string; nodeRole?: string }[]) =>
@@ -108,12 +106,8 @@ describe(describeName('Replication profile cluster node selection E2E Tests'), (
   });
 
   afterEach(async () => {
-    for (const profile of await profiles().find({
-      where: [{ userId: owner.id }, { userId: importer.id }],
-    })) {
-      removeReplicationProfileModel(profile);
-      await profiles().delete(profile.id);
-    }
+    removeReplicationProfileFixtures(owner.id);
+    removeReplicationProfileFixtures(importer.id);
   });
 
   async function makeCluster(
@@ -213,16 +207,12 @@ describe(describeName('Replication profile cluster node selection E2E Tests'), (
         source: { kind: 'cluster', id: source.cluster.id },
         name: 'Cluster node selection',
         code,
-        scope: 'generic',
       })
       .expect(201);
     expect(capture.body.data.warnings).to.deep.eq([]);
 
-    const latest = (userId: number) =>
-      profiles().findOneByOrFail({ code, userId, versionSlot: 'latest' });
-    const stored = JSON.parse(
-      fs.readFileSync(resolveReplicationProfileTemplatePath(await latest(owner.id)), 'utf8'),
-    );
+    const latest = (userId: number) => ({ userId, code });
+    const stored = storedReplicationProfileModel(latest(owner.id));
     expect(nodeRolesOf(stored.provision.rules)).to.deep.eq(EXPECTED_NODE_ROLES);
     expect(stored.provision.rules[2]).not.to.have.property('nodeRole');
     expect(stored).not.to.have.property('policyStructure');
@@ -247,12 +237,11 @@ describe(describeName('Replication profile cluster node selection E2E Tests'), (
       .send({
         name: 'Cluster node selection',
         targetKind: 'cluster',
-        scope: 'generic',
         category: 'Custom',
         model: edited,
       })
       .expect(201);
-    const saved = loadReplicationProfileModel(await latest(owner.id));
+    const saved = loadStoredReplicationProfileModel(latest(owner.id));
     expect(saved.provision).to.deep.eq(stored.provision);
     expect(saved).not.to.have.property('policyStructure');
 
@@ -268,7 +257,7 @@ describe(describeName('Replication profile cluster node selection E2E Tests'), (
       .set('Cookie', [importerCookie])
       .send(exported.body)
       .expect(201);
-    const imported = loadReplicationProfileModel(await latest(importer.id));
+    const imported = loadStoredReplicationProfileModel(latest(importer.id));
     expect(imported.provision).to.deep.eq(stored.provision);
     return imported;
   }
@@ -466,7 +455,6 @@ describe(describeName('Replication profile cluster node selection E2E Tests'), (
         source: { kind: 'cluster', id: target.cluster.id },
         name: 'Recaptured cluster node selection',
         code: `${code}-recaptured`,
-        scope: 'generic',
       })
       .expect(201);
     expect(recaptured.body.data.warnings).to.deep.eq([]);

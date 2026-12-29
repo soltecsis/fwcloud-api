@@ -14,17 +14,17 @@ import type {
   ReplicationProfileModel,
   ReplicationProfileVersionSlot,
 } from './replication-profile-template';
+import { withoutDatabaseReferences } from './replication-profile-template';
 import { assertReplicationProfilePayloadIsValid } from './replication-profile-validation.service';
 
 export const REPLICATION_PROFILE_FORMAT = 'fwcloud-replication-profile';
 export const REPLICATION_PROFILE_FORMAT_VERSION = 1;
 
-/** Portable metadata only: no database identities, ownership or template paths. */
+/** Portable metadata only: no template ids, ownership or file paths. */
 export interface ReplicationProfilePortableMetadata {
   code: string;
   name: string;
   description: string | null;
-  scope: string;
   category: string | null;
   targetKind: ReplicationProfileTargetKind;
 }
@@ -52,7 +52,6 @@ export function portableProfileMetadata(
     code: profile.code,
     name: profile.name,
     description: profile.description,
-    scope: profile.scope,
     category: profile.category,
     targetKind: profile.targetKind,
   };
@@ -63,31 +62,17 @@ export function portableProfileMetadata(
  * response-only resolution data. Imported ids can never select objects in another installation.
  */
 export function portableProfileModel(model: ReplicationProfileModel): ReplicationProfileModel {
-  const result: ReplicationProfileModel = JSON.parse(JSON.stringify(model));
+  const result = withoutDatabaseReferences(model);
   if (Array.isArray(result.objectReferences)) {
     result.objectReferences = result.objectReferences.map((reference) => ({
       referenceId: reference.referenceId,
       objectType: reference.objectType,
       sourceName: reference.sourceName,
-      snapshot: withoutSnapshotIds(reference.snapshot),
+      snapshot: reference.snapshot,
       ...(reference.locations === undefined ? {} : { locations: reference.locations }),
     }));
   }
   return result;
-}
-
-function withoutSnapshotIds(value: unknown): unknown {
-  // The model was already cloned. Prune that copy without rebuilding every snapshot again.
-  if (Array.isArray(value)) {
-    value.forEach(withoutSnapshotIds);
-  } else {
-    const record = asReplicationProfileRecord(value);
-    if (record) {
-      delete record.id;
-      Object.values(record).forEach(withoutSnapshotIds);
-    }
-  }
-  return value;
 }
 
 /** Checks the transport contract and delegates all model validation to the domain validator. */
@@ -143,21 +128,20 @@ function parseVersion(
 }
 
 function parseMetadata(value: unknown, field: string): ReplicationProfilePortableMetadata {
+  // Templates exported before scopes were dropped still carry one: it is ignored.
   const metadata = recordWithKeys(
     value,
     ['code', 'name', 'description', 'scope', 'category', 'targetKind'],
     field,
   );
-  const { code, name, scope = 'generic', targetKind } = metadata;
+  const { code, name, targetKind } = metadata;
   assertReplicationProfileName(name);
   assertReplicationProfileCode(code);
   const description = parseNullableMetadataString(metadata.description, field, 'description');
   const category = parseNullableMetadataString(metadata.category, field, 'category');
-  if (typeof scope !== 'string' || !scope.trim() || scope.length > 255)
-    invalid(`${field}.scope`, 'scope must be a nonempty string of at most 255 characters.');
   if (!isReplicationProfileStringValue(targetKind, REPLICATION_PROFILE_TARGET_KINDS))
     invalid(`${field}.targetKind`, 'targetKind must be firewall or cluster.');
-  return { code, name, description, scope, category, targetKind };
+  return { code, name, description, category, targetKind };
 }
 
 function parseNullableMetadataString(

@@ -25,10 +25,10 @@
  * profile.
  *
  * The MVP contract intentionally distinguishes:
- * - built-in/global profiles: seeded by migrations, owned by nobody. The
- *   client can never create one — `isBuiltin`/`isActive`/`isDeprecated`/
- *   `user_id`/`fwcloud_id` are not part of this DTO, so the global whitelist
- *   validation (`forbidNonWhitelisted`) rejects any attempt to set them.
+ * - built-in/global profiles: shipped with FWCloud in `config/templates`,
+ *   owned by nobody. The client can never create one — `isBuiltin` and
+ *   `user_id` are not part of this DTO, so the global whitelist validation
+ *   (`forbidNonWhitelisted`) rejects any attempt to set them.
  * - custom profiles: created through this contract, always owned by the user
  *   of the request, who can use them from every FWCloud they have access to.
  */
@@ -389,11 +389,6 @@ export class ReplicationProfileVersionStoreDto {
   @IsString()
   description?: string;
 
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(255)
-  scope: string;
-
   @IsOptional()
   @IsIn(REPLICATION_PROFILE_TARGET_KINDS)
   targetKind?: string;
@@ -449,12 +444,6 @@ export class ReplicationProfileCloneDto {
   @IsOptional()
   @IsString()
   description?: string;
-
-  @IsOptional()
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(255)
-  scope?: string;
 
   @IsOptional()
   @IsIn(REPLICATION_PROFILE_TARGET_KINDS)

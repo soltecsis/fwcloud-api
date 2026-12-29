@@ -23,7 +23,6 @@
 import { QueryRunner } from 'typeorm';
 import db from '../../database/database-manager';
 import { applicationResources } from './profile-application-resources';
-import type { ProfileObjectBindingKind } from './profile-object-binding.model';
 import {
   PROFILE_APPLICATION_AUDIT_CALL,
   runProfileApplication,
@@ -161,10 +160,6 @@ export interface ProvisionOptions {
   previewFirewallOptions?: number;
   parameters?: ReplicationProfileParameter[];
   parameterValues?: ReplicationProfileParameterValues;
-  /** Identify the profile so its object bindings can be recorded and reused. */
-  templateId?: number;
-  profileCode?: string;
-  profileVersion?: number;
   /**
    * Cluster node role → created node firewall id, used by Keepalived's master node and by the
    * rules restricted to a node.
@@ -383,25 +378,6 @@ interface ProvisionCatchAllPlan {
   rule: ProfileCatchAllRule;
   policyTypeId: number;
   existing?: CatchAllRuleRow;
-}
-
-/** Shared SQL parameters for binding lookups and writes, in unique key order. */
-type ProfileBindingScope = [
-  fwCloudId: number,
-  templateId: number,
-  profileCode: string,
-  profileVersion: number,
-  firewallId: number,
-];
-
-const BINDING_SCOPE_FILTER = `fwcloud = ? AND template_id = ? AND profile_code = ?
-  AND profile_version = ? AND target_firewall = ?`;
-
-interface ProvisionBinding {
-  kind: ProfileObjectBindingKind;
-  key: string;
-  objectId: number;
-  created: boolean;
 }
 
 type ResolveTargetInterface = (iface: PolicyReplicationProvisionInterface) => {
@@ -866,27 +842,10 @@ export class PolicyReplicationService extends Service {
       return result;
     }
 
-    // Only legacy direct callers can reuse bindings whose template identity is unknown.
-    const bindingScope: ProfileBindingScope | null = options.profileCode
-      ? [
-          fwCloudId,
-          options.templateId ?? 0,
-          options.profileCode,
-          options.profileVersion ?? 0,
-          firewallId,
-        ]
-      : null;
-    const previousBindings = bindingScope
-      ? await this.loadProfileBindings(bindingScope)
-      : new Map<string, number>();
-
     // Keep dependency validation and provisioning on the same precedence rules.
     const resolveTargetInterface: ResolveTargetInterface = ({ role, name }) => {
       const mapped = mappedInterfaceIds.get(role);
-      const id =
-        mapped ??
-        previousBindings.get(`interface:${role}`) ??
-        existingInterfaceIdsByName.get(name.toLowerCase());
+      const id = mapped ?? existingInterfaceIdsByName.get(name.toLowerCase());
       return {
         existing: id === undefined ? undefined : existingInterfaces.get(id),
         mapped: mapped !== undefined,
@@ -910,8 +869,6 @@ export class PolicyReplicationService extends Service {
       return result;
     }
 
-    const bindings: ProvisionBinding[] = [];
-
     const interfaceIdByRole = await this.provisionInterfaces(
       provision,
       firewallId,
@@ -919,7 +876,6 @@ export class PolicyReplicationService extends Service {
       fwCloudId,
       parameterValues,
       resolver,
-      bindings,
       result,
       isDryRun,
     );
@@ -980,10 +936,6 @@ export class PolicyReplicationService extends Service {
       );
 
       return result;
-    }
-
-    if (bindingScope) {
-      await this.persistProfileBindings(bindingScope, bindings, previousBindings);
     }
 
     result.applied = true;
@@ -1055,7 +1007,6 @@ export class PolicyReplicationService extends Service {
     fwCloudId: number,
     parameterValues: Map<string, unknown>,
     resolver: ObjectBindingResolver,
-    bindings: ProvisionBinding[],
     result: PolicyReplicationResult,
     isDryRun: boolean,
   ): Promise<Map<string, number>> {
@@ -1099,12 +1050,6 @@ export class PolicyReplicationService extends Service {
       }
 
       interfaceIdByRole.set(iface.role, interfaceId);
-      bindings.push({
-        kind: 'interface',
-        key: iface.role,
-        objectId: interfaceId,
-        created: !existing,
-      });
       result.resolvedReferences.push({
         kind: 'interface',
         role: iface.role,
@@ -1117,7 +1062,6 @@ export class PolicyReplicationService extends Service {
         interfaceId,
         parameterValues,
         resolver,
-        bindings,
         result,
         isDryRun,
       );
@@ -1215,7 +1159,6 @@ export class PolicyReplicationService extends Service {
     interfaceId: number,
     parameterValues: Map<string, unknown>,
     resolver: ObjectBindingResolver,
-    bindings: ProvisionBinding[],
     result: PolicyReplicationResult,
     isDryRun: boolean,
   ): Promise<void> {
@@ -1258,12 +1201,6 @@ export class PolicyReplicationService extends Service {
         resolver.registerParameterAddress(parameter, declarationKey, binding, parsed.ipVersion);
       }
 
-      bindings.push({
-        kind: 'ipobj',
-        key: declarationKey,
-        objectId: binding.id,
-        created: binding.created,
-      });
       result.resolvedReferences.push({
         kind: 'ipobj',
         role: iface.role,
@@ -2538,46 +2475,6 @@ export class PolicyReplicationService extends Service {
       }
     }
     return differences;
-  }
-
-  private async loadProfileBindings(scope: ProfileBindingScope): Promise<Map<string, number>> {
-    const rows = await dbQuery<{ binding_kind: string; binding_key: string; object_id: number }>(
-      `SELECT binding_kind, binding_key, object_id FROM profile_object_binding
-       WHERE ${BINDING_SCOPE_FILTER}`,
-      scope,
-    );
-
-    return new Map(rows.map((row) => [`${row.binding_kind}:${row.binding_key}`, row.object_id]));
-  }
-
-  private async persistProfileBindings(
-    scope: ProfileBindingScope,
-    bindings: ProvisionBinding[],
-    previous: Map<string, number>,
-  ): Promise<void> {
-    for (const { kind, key, objectId, created } of bindings) {
-      if (!objectId) continue;
-      const bindingKey = `${kind}:${key}`;
-      const previousId = previous.get(bindingKey);
-      // Reusing an unchanged binding preserves its original ownership flag.
-      if (previousId === objectId) continue;
-
-      if (previousId === undefined) {
-        await dbQuery(
-          `INSERT INTO profile_object_binding
-           (fwcloud, template_id, profile_code, profile_version, target_firewall, binding_kind, binding_key, object_id, created_by_profile)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [...scope, kind, key, objectId, created ? 1 : 0],
-        );
-      } else {
-        await dbQuery(
-          `UPDATE profile_object_binding SET object_id = ?, created_by_profile = ?
-           WHERE ${BINDING_SCOPE_FILTER} AND binding_kind = ? AND binding_key = ?`,
-          [objectId, created ? 1 : 0, ...scope, kind, key],
-        );
-      }
-      previous.set(bindingKey, objectId);
-    }
   }
 
   /**

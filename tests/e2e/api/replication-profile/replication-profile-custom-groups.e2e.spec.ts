@@ -13,14 +13,16 @@ import { PolicyRule, PolicyRuleOptMask } from '../../../../src/models/policy/Pol
 import { Tree } from '../../../../src/models/tree/Tree';
 import type { ProfileApplicationStatus } from '../../../../src/models/replication-profile/profile-application-resources';
 import { getProvisionRulePositions } from '../../../../src/models/replication-profile/policy-replication.service';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
-import {
-  loadReplicationProfileModel,
-  resolveReplicationProfileTemplatePath,
-  writeReplicationProfileModel,
-} from '../../../../src/models/replication-profile/replication-profile-template';
+import type { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
 import { User } from '../../../../src/models/user/User';
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
+import {
+  loadStoredReplicationProfileModel,
+  removeReplicationProfileFixture,
+  replicationProfileTemplateFile,
+  storedReplicationProfileVersion,
+  writeStoredReplicationProfileModel,
+} from '../../../utils/replication-profile-fixtures';
 import { attachSession, createUser, generateSession } from '../../../utils/utils';
 
 describe(describeName('Replication profile custom group capture E2E Tests'), () => {
@@ -65,9 +67,7 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
   });
 
   afterEach(async () => {
-    for (const profile of profiles) {
-      await manager().getRepository(ReplicationProfile).delete(profile.id);
-    }
+    for (const profile of profiles) removeReplicationProfileFixture(profile);
   });
 
   async function createGroup(
@@ -180,9 +180,7 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
       .send({ source: { kind, id }, name: 'Office group template', code: `${prefix}profile` })
       .expect(201);
     expect(response.body.data.warnings).to.deep.eq([]);
-    const profile = await manager()
-      .getRepository(ReplicationProfile)
-      .findOneByOrFail({ id: response.body.data.id });
+    const profile = storedReplicationProfileVersion(response.body.data);
     profiles.push(profile);
     return profile;
   }
@@ -323,7 +321,7 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
       });
       const originalMembers = await members(addressGroup.id);
       const profile = await capture(kind, sourceCluster?.cluster.id ?? source.id);
-      const model = JSON.parse(JSON.stringify(loadReplicationProfileModel(profile)));
+      const model = JSON.parse(JSON.stringify(loadStoredReplicationProfileModel(profile)));
       expect(model.provision.rules).to.have.length(2);
       expect(model).not.to.have.property('policyStructure');
       expect(model.objectReferences).to.have.length(2);
@@ -332,7 +330,8 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
         [serviceGroup, services, 'serviceGroup'],
       ] as const) {
         const reference = model.objectReferences.find((item) => item.objectType === objectType);
-        expect(reference).to.include({ sourceName: group.name, sourceObjectId: group.id });
+        expect(reference).to.include({ sourceName: group.name });
+        expect(reference).not.to.have.property('sourceObjectId');
         expect(reference.snapshot).to.include({
           name: group.name,
           type: group.type,
@@ -376,8 +375,8 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
         time_end: timeEnd.toISOString(),
         ...(sourceCluster ? { nodeRole: 'backup' } : {}),
       });
-      writeReplicationProfileModel(profile, model);
-      expect(loadReplicationProfileModel(profile)).to.deep.eq(model);
+      writeStoredReplicationProfileModel(profile, model);
+      expect(loadStoredReplicationProfileModel(profile)).to.deep.eq(model);
       const detail = await request(app.express)
         .get(profileUrl(profile, sourceCloud.id))
         .set('Cookie', [attachSession(sessionId)])
@@ -392,7 +391,7 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
           detailReferences.find((item) => item.referenceId === reference.referenceId),
         ).to.deep.include(reference);
       }
-      const file = resolveReplicationProfileTemplatePath(profile);
+      const file = replicationProfileTemplateFile(profile);
       const jsonBeforeApply = fs.readFileSync(file, 'utf8');
       expect(
         await manager().query(

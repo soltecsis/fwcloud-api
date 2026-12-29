@@ -9,11 +9,10 @@ import { FwCloud } from '../../../../src/models/fwcloud/FwCloud';
 import { Interface } from '../../../../src/models/interface/Interface';
 import { IPObj } from '../../../../src/models/ipobj/IPObj';
 import { PROFILE_APPLICATION_AUDIT_CALL } from '../../../../src/models/replication-profile/profile-application.service';
-import { ReplicationProfile } from '../../../../src/models/replication-profile/replication-profile.model';
-import { removeReplicationProfileModel } from '../../../../src/models/replication-profile/replication-profile-template';
 import { KeepalivedRuleService } from '../../../../src/models/system/keepalived/keepalived_r/keepalived_r.service';
 import { User } from '../../../../src/models/user/User';
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
+import { removeReplicationProfileFixtures } from '../../../utils/replication-profile-fixtures';
 import { attachSession, createUser, generateSession } from '../../../utils/utils';
 
 describe(describeName('Replication profile Keepalived dependencies E2E Tests'), () => {
@@ -41,11 +40,7 @@ describe(describeName('Replication profile Keepalived dependencies E2E Tests'), 
 
   afterEach(async () => {
     sinon.restore();
-    const repository = manager().getRepository(ReplicationProfile);
-    for (const profile of await repository.find({ where: { code, userId: owner.id } })) {
-      removeReplicationProfileModel(profile);
-      await repository.delete(profile.id);
-    }
+    removeReplicationProfileFixtures(owner.id);
   });
 
   async function cluster(cloud: FwCloud) {
@@ -123,7 +118,7 @@ describe(describeName('Replication profile Keepalived dependencies E2E Tests'), 
     const response = await request(app.express)
       .post(`${catalog(sourceCloud)}/from-source`)
       .set('Cookie', [cookie])
-      .send({ source: source.ref, name: 'Cluster VRRP', code, scope: 'generic' })
+      .send({ source: source.ref, name: 'Cluster VRRP', code })
       .expect(201);
     expect(response.body.data.warnings).to.deep.eq([]);
     const entries = response.body.data.model.provision.system.keepalived;

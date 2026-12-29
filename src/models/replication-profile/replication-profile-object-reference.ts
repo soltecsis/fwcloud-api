@@ -56,17 +56,17 @@ import type { ReplicationProfileValidationError } from './replication-profile-va
  * `{ "kind": "external", "referenceId": "<referenceId>" }`:
  *
  *   "objectReferences": [{
- *     "referenceId": "wan-ip", "objectType": "address", "sourceObjectId": 1234,
- *     "sourceName": "WAN_PUBLIC_IP",
+ *     "referenceId": "wan-ip", "objectType": "address", "sourceName": "WAN_PUBLIC_IP",
  *     "snapshot": { "type": 5, "name": "WAN_PUBLIC_IP", "ip_version": 4, "address": "203.0.113.5", "netmask": "/32" },
  *     "locations": ["model.provision.rules[0].source[0]"]
  *   }]
  *
- * The referenceId, chosen by the client and kept across edits, is what identifies a reference. The
- * id of the original object only finds that object while it exists; the snapshot keeps what the
- * template needs once it is deleted. Clients send referenceId, objectType and sourceObjectId: the
- * server captures the name, the snapshot and the locations whenever the template is saved (see
- * replication-profile-object-reference.service.ts).
+ * The referenceId, chosen by the client and kept across edits, is what identifies a reference.
+ * Clients send referenceId, objectType and the sourceObjectId of an object of their FWCloud: the
+ * server captures its name, its snapshot and the locations whenever the template is saved (see
+ * replication-profile-object-reference.service.ts). Template files keep no database id, so a
+ * template serves any FWCloud: applying it uses an object of the same name and an equivalent
+ * configuration, and recreates from the snapshot a missing one once the user confirms it.
  */
 
 /**
