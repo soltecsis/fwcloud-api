@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CrowdSec cluster installation can resume after LAPI master preparation, connectivity, or partial Machine installation failures while preserving completed nodes.
 - Cancelling an incomplete CrowdSec cluster installation cleans up started nodes in reverse order and reports cleanup failures.
 - Cluster policy installation uses the correct FWCloud identifier when looking up the CrowdSec Firewall Bouncer backend.
+- Comparing the current compilation with an installed policy over SSH now supports older scripts without compilation or installation date metadata.
 
 ## [3.0.0] - 2026-12-14
 ### Added

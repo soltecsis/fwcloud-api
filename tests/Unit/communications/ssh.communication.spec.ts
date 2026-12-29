@@ -699,6 +699,53 @@ describe(SSHCommunication.name, () => {
       expect(runCommand.firstCall.args[1]).to.contain('head -n 25');
     });
 
+    it('compares a legacy active script while rejecting links and backups without dates', async () => {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fwcloud-policy-compare-'));
+      const active = path.join(directory, 'fwcloud.sh');
+      const temporary = path.join(directory, 'fwcloud-not-installed.sh');
+      const backup = path.join(directory, 'fwcloud-20261118090000.sh');
+      const activePath = '/etc/fwcloud/fwcloud.sh';
+      const temporaryPath = '/etc/fwcloud/fwcloud-not-installed.sh';
+      const backupPath = '/etc/fwcloud/fwcloud-20261118090000.sh';
+      runCommand.callsFake(async (_connection, command: string) => {
+        const result = spawnSync(
+          'sh',
+          [
+            '-c',
+            command
+              .replace(/^sudo\s+/, '')
+              .split('/etc/fwcloud')
+              .join(directory),
+          ],
+          { encoding: 'utf8' },
+        );
+        if (result.status !== 0) throw new Error('Invalid policy file');
+        return result.stdout;
+      });
+
+      try {
+        fs.writeFileSync(active, '#!/bin/sh\n');
+        fs.writeFileSync(backup, '#!/bin/sh\n');
+        fs.writeFileSync(
+          temporary,
+          'FWCLOUD_COMPILATION_DATE="new"\nFWCLOUD_INSTALLATION_DATE="new"\n',
+        );
+        const result = await ssh.compareFirewallPolicyScripts(activePath, temporaryPath);
+        expect(result.diff).to.contain('FWCLOUD_COMPILATION_DATE="new"');
+        expect(result.diff).to.contain('FWCLOUD_INSTALLATION_DATE="new"');
+        await expect(ssh.compareFirewallPolicyScripts(backupPath, temporaryPath)).to.be.rejected;
+
+        fs.unlinkSync(active);
+        fs.symlinkSync(backup, active);
+        await expect(ssh.compareFirewallPolicyScripts(activePath, temporaryPath)).to.be.rejected;
+        await expect(
+          ssh.compareFirewallPolicyScripts('/tmp/fwcloud.sh', temporaryPath),
+        ).to.be.rejectedWith('Invalid policy script path');
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    });
+
     it('rejects paths outside policy script directories before running a command', async () => {
       await expect(ssh.getFirewallPolicyScriptContent('/tmp/fwcloud.sh')).to.be.rejectedWith(
         'Invalid policy script path',
