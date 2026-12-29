@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### Fixed
 - The API now requires 8–64 characters, uppercase and lowercase letters, a digit and a punctuation mark or symbol when setting FWCloud user passwords. Existing passwords still work for login.
+- CrowdSec cluster installation can resume after LAPI master preparation, connectivity, or partial Machine installation failures while preserving completed nodes.
+- Cancelling an incomplete CrowdSec cluster installation cleans up started nodes in reverse order and reports cleanup failures.
+- Cluster policy installation uses the correct FWCloud identifier when looking up the CrowdSec Firewall Bouncer backend.
 
 ## [3.0.0] - 2026-12-14
 ### Added
