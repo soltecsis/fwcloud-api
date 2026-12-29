@@ -77,7 +77,7 @@ describe(describeName('Security: administrator and manager function permissions'
   it('rejects user creation after valid encrypted input has reached the role check', async () => {
     const count = await User.count();
     const encrypted = await new PgpHelper({ public: session.publicKey, private: '' }).encrypt(
-      manager.password,
+      `Aa1!${manager.password}`,
     );
     await expectAdminDenial(
       await request(testSuite.app.express)
@@ -166,8 +166,24 @@ describe(describeName('Security: administrator and manager function permissions'
     });
   }
 
+  it('authenticates an existing six-character password and rejects reusing it as a new password', async () => {
+    manager.password = 'legacy';
+    manager.user.password = await bcrypt.hash(`1${manager.user.username}${manager.password}`, 10);
+    await manager.user.save();
+    const legacy = await securityLogin(manager);
+    const response = await request(testSuite.app.express)
+      .put('/user/changepass')
+      .set('Cookie', legacy.cookie)
+      .set('x-fwc-confirm-token', manager.user.confirmation_token)
+      .send({ password: manager.password })
+      .expect(400);
+    expect(response.body.msg).to.include('Password must');
+    expect(response.text).not.to.include(manager.password);
+    await securityLogin(manager);
+  });
+
   it('allows changing only the current account password', async () => {
-    const password = randomBytes(18).toString('base64url');
+    const password = `Aa1!${randomBytes(18).toString('base64url')}`;
     await request(testSuite.app.express)
       .put('/user/changepass')
       .set('Cookie', session.cookie)
