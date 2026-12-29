@@ -65,7 +65,13 @@ import type {
   ReplicationProfileTargetKind,
 } from './replication-profile.constants';
 
-export const POLICY_REPLICATION_MODES = ['replace_defaults', 'merge', 'dry_run'] as const;
+export const POLICY_REPLICATION_APPLICATION_MODES = ['replace_defaults', 'merge'] as const;
+export type PolicyReplicationApplicationMode =
+  (typeof POLICY_REPLICATION_APPLICATION_MODES)[number];
+export const POLICY_REPLICATION_MODES = [
+  ...POLICY_REPLICATION_APPLICATION_MODES,
+  'dry_run',
+] as const;
 export type PolicyReplicationMode = (typeof POLICY_REPLICATION_MODES)[number];
 
 export function isPolicyReplicationMode(value: string): value is PolicyReplicationMode {
@@ -103,6 +109,8 @@ export interface PolicyReplicationRequest {
   /** Logical role -> target node (cluster member firewall) id. */
   nodeRoleMapping?: Record<string, number>;
   mode: PolicyReplicationMode;
+  /** Policy to preview for declarative templates in dry_run. Defaults to replace_defaults. */
+  previewMode?: PolicyReplicationApplicationMode;
 }
 
 /**
@@ -1054,17 +1062,30 @@ export interface PolicyReplicationCatchAllSettings extends ProfileRuleMarkScript
   comment: string | null;
 }
 
-/** What applying a template does (or would do, in a preview) to one destination catch-all rule. */
-export interface PolicyReplicationCatchAllRuleChange {
+interface PolicyReplicationCatchAllTarget {
   chain: ProfileCatchAllChain;
   ipVersion: 4 | 6;
   policyTypeId: number;
-  /** The destination's catch-all rule; null while a preview plans one for a policy without it. */
+  /** Null when the destination has no catch-all rule, including a planned insertion. */
   targetRuleId: number | null;
+}
+
+/** What replace_defaults does (or would do, in a preview) to one destination catch-all rule. */
+export interface PolicyReplicationCatchAllRuleChange extends PolicyReplicationCatchAllTarget {
   /** Its settings before the template: null when the destination had no catch-all rule there. */
   previous: PolicyReplicationCatchAllSettings | null;
   next: PolicyReplicationCatchAllSettings;
   changed: boolean;
+}
+
+/** A merge keeps the destination rule, even when the template requests different settings. */
+export interface PolicyReplicationEffectiveCatchAllRule extends PolicyReplicationCatchAllTarget {
+  /** Only the settings explicitly supplied by the template, including any clears. */
+  requested: Omit<ProfileCatchAllRule, 'chain' | 'ipVersion'>;
+  /** Null when the destination lacks the rule and merge leaves it absent. */
+  effective: PolicyReplicationCatchAllSettings | null;
+  /** True when this policy reports a different_catch_all_rule conflict. */
+  differs: boolean;
 }
 
 export interface PolicyReplicationResult {
@@ -1085,6 +1106,8 @@ export interface PolicyReplicationResult {
    * catchAllRules. Absent when the template declares none.
    */
   catchAllRules?: PolicyReplicationCatchAllRuleChange[];
+  /** Merge preview and application only. One entry per template catch-all, if any. */
+  effectiveCatchAllRules?: PolicyReplicationEffectiveCatchAllRule[];
   /** Source rule ids not replicated because of broken or unsupported references. */
   skippedRules: number[];
   conflicts: PolicyReplicationConflict[];

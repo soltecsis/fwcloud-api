@@ -115,9 +115,28 @@ FWCloud ends each INPUT, OUTPUT and FORWARD policy of both IP families with one 
 - `chain` (`input`, `output` or `forward`), `ipVersion` (`4` or `6`) and `action` are required. `action` is `accept`, `deny` (compiled as DROP) or `reject`, the actions FWCloud allows on a catch-all rule. Each policy can appear only once. Other fields are rejected, because a catch-all rule matches everything that reaches the end of its policy.
 - `active` (boolean), `options` (the native `policy_r.options` bitmask, such as LOG `4` or STATELESS `2`), `comment`, `mark`, `run_before` and `run_after` are optional. When one is omitted, the destination keeps its own value. A `null` mark or script removes the destination's. See [Replication profile rule marks and scripts](#replication-profile-rule-marks-and-scripts).
 - Capturing a firewall or cluster stores the catch-all rule of every filter policy, whether or not it was changed from FWCloud's default. A catch-all rule the template cannot represent makes the capture fail with HTTP `422` and names its policy. This applies to an action other than ACCEPT, DENY or REJECT, a restriction to one cluster node, a negation or validity period, a reference to interfaces or objects, or a second catch-all rule in the same policy.
-- Applying a template in `replace_defaults` mode updates the destination's catch-all rule of each listed policy in place, so no second catch-all rule is created. A policy without a catch-all rule gets one as its last rule. The result's `catchAllRules` lists every one with its `previous` and `next` settings, `targetRuleId`, and whether it `changed`. Each change also appears in `warnings`, for example `Catch-all rule of OUTPUT IPv4: action ACCEPT -> DENY.`. A `dry_run` preview reports the same entries without writing anything; a rule it would create has `targetRuleId: null`. `merge` mode never changes existing rules. For each catch-all rule that differs, it reports a `different_catch_all_rule` conflict.
+- Applying a template in `replace_defaults` mode updates the destination's catch-all rule of each listed policy in place, so no second catch-all rule is created. A policy without a catch-all rule gets one as its last rule. The result's `catchAllRules` lists every one with its `previous` and `next` settings, `targetRuleId`, and whether it `changed`. Each change also appears in `warnings`, for example `Catch-all rule of OUTPUT IPv4: action ACCEPT -> DENY.`. A `dry_run` preview defaults to `replace_defaults` and reports the same entries without writing any rules. A rule it would create has `targetRuleId: null`.
+- To preview a merge, send `"mode": "dry_run", "previewMode": "merge"` to the template's `/apply` endpoint. Confirm with `"mode": "merge"`. Both responses return `effectiveCatchAllRules` in template order, including matches. The `catchAllRules` change list is omitted. When the template declares no final rules, both lists are omitted.
 - An invalid `catchAllRules` entry is rejected with HTTP `422` when the template is saved, imported or validated. It is also rejected before any write when the template is applied. No action is ever replaced by a default.
 - Applying a template never deletes catch-all rules. This includes templates saved before catch-all rules were captured. When a template has no entry for a policy, the destination keeps its own catch-all rule and action, moved below the provisioned rules. A missing entry is never taken as ACCEPT or DENY.
+
+### Reading a merge result
+
+Each entry identifies one filter policy by `chain`, `ipVersion` and `policyTypeId`. Display `effective` as its final rule. `requested` contains only the settings the template supplied, including explicit clears. In this example OUTPUT IPv4 keeps accepting traffic even though the template requests DENY.
+
+```json
+{
+  "chain": "output",
+  "ipVersion": 4,
+  "policyTypeId": 2,
+  "targetRuleId": 42,
+  "requested": { "action": "deny" },
+  "effective": { "action": "accept", "active": true, "options": 2, "comment": "Catch-all rule." },
+  "differs": true
+}
+```
+
+If the destination has no final rule, `effective` and `targetRuleId` are both `null`. Merge leaves the rule absent. A difference or a missing rule sets `differs` to `true` and adds a `different_catch_all_rule` conflict. These conflicts are informational and allow the merge to proceed. A match has `differs: false` and produces no conflict.
 
 ## Replication profile rule marks and scripts
 

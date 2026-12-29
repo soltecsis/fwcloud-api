@@ -123,10 +123,10 @@ import {
 } from './replication-profile.constants';
 import {
   isPolicyReplicationMode,
+  PolicyReplicationApplicationMode,
   PolicyReplicationConflict,
   PolicyReplicationGroupPreview,
   PolicyReplicationMode,
-  PolicyReplicationCatchAllRuleChange,
   PolicyReplicationCatchAllSettings,
   PolicyReplicationProvision,
   PolicyReplicationProvisionInterface,
@@ -156,6 +156,8 @@ const RULE_ACTION_DENY = 2;
 
 /** Extra context a profile application passes down to provisioning. */
 export interface ProvisionOptions {
+  /** Applies only to dry_run. Confirmed applications always use their own mode. */
+  previewMode?: PolicyReplicationApplicationMode;
   /** During preview the template's firewall settings have not been written yet. */
   previewFirewallOptions?: number;
   parameters?: ReplicationProfileParameter[];
@@ -330,7 +332,7 @@ function getProvisionSettingsErrors(provision: PolicyReplicationProvision): stri
  */
 async function getRuleCompilerErrors(
   provision: PolicyReplicationProvision,
-  mode: PolicyReplicationMode,
+  mode: PolicyReplicationApplicationMode,
   fwCloudId: number,
   firewallId: number,
   plannedOptions?: number,
@@ -762,6 +764,8 @@ export class PolicyReplicationService extends Service {
     options: ProvisionOptions,
   ): Promise<PolicyReplicationResult> {
     const result = createPolicyReplicationResult(mode);
+    const isDryRun = mode === 'dry_run';
+    const applicationMode = isDryRun ? (options.previewMode ?? 'replace_defaults') : mode;
     const extraCount = countProvisionExtras(provision);
     if (extraCount > 0) {
       result.provisioned = {
@@ -778,10 +782,10 @@ export class PolicyReplicationService extends Service {
     result.errors.push(
       ...(await getRuleCompilerErrors(
         provision,
-        mode,
+        applicationMode,
         fwCloudId,
         firewallId,
-        mode === 'dry_run' ? options.previewFirewallOptions : undefined,
+        isDryRun ? options.previewFirewallOptions : undefined,
       )),
     );
     if (result.errors.length) return result;
@@ -809,7 +813,6 @@ export class PolicyReplicationService extends Service {
       return result;
     }
 
-    const isDryRun = mode === 'dry_run';
     let parameterValues: Map<string, unknown>;
 
     try {
@@ -888,14 +891,21 @@ export class PolicyReplicationService extends Service {
       resolver,
       marks,
       result,
-      mode,
+      applicationMode,
       isDryRun,
       options.vpnConfigIds,
       ruleNodeIds,
     );
     // Previews continue through all stages to report every validation error.
     if (result.errors.length && !isDryRun) return result;
-    await this.provisionCatchAllRules(catchAllPlan, firewallId, marks, result, mode, isDryRun);
+    await this.provisionCatchAllRules(
+      catchAllPlan,
+      firewallId,
+      marks,
+      result,
+      applicationMode,
+      isDryRun,
+    );
     if (result.errors.length && !isDryRun) return result;
 
     if (extraCount > 0) {
@@ -1218,7 +1228,7 @@ export class PolicyReplicationService extends Service {
     resolver: ObjectBindingResolver,
     marks: ProfileMarkResolver,
     result: PolicyReplicationResult,
-    mode: PolicyReplicationMode,
+    mode: PolicyReplicationApplicationMode,
     isDryRun: boolean,
     vpnConfigIds: ReadonlyMap<string, ResolvedVpnConfig> | undefined,
     ruleNodeIds: Map<number, number>,
@@ -2301,22 +2311,28 @@ export class PolicyReplicationService extends Service {
   /**
    * Gives each destination catch-all rule the template's settings, updating it in place, or adds
    * it last to a policy that has none. Settings the template leaves out keep the destination's
-   * values. Merge mode changes no existing rule, so it reports a different catch-all instead.
+   * values. Merge reports the rule the destination keeps, including matches and missing rules.
    */
   private async provisionCatchAllRules(
     plan: ProvisionCatchAllPlan[],
     firewallId: number,
     marks: ProfileMarkResolver,
     result: PolicyReplicationResult,
-    mode: PolicyReplicationMode,
+    mode: PolicyReplicationApplicationMode,
     isDryRun: boolean,
   ): Promise<void> {
     if (plan.length === 0 || result.errors.length > 0) {
       return;
     }
 
-    const changes: PolicyReplicationCatchAllRuleChange[] = [];
-    for (const { rule, policyTypeId, existing } of plan) {
+    if (mode === 'merge') {
+      result.effectiveCatchAllRules = [];
+    } else {
+      result.catchAllRules = [];
+    }
+
+    for (const entry of plan) {
+      const { rule, policyTypeId, existing } = entry;
       const label = `Catch-all rule of ${profileCatchAllLabel(rule)}`;
       const previous: PolicyReplicationCatchAllSettings | null = existing
         ? {
@@ -2352,15 +2368,26 @@ export class PolicyReplicationService extends Service {
           ]
         : [`added with action ${this.catchAllValue(next, 'action')}`];
       const changed = differences.length > 0;
+      let targetRuleId = existing?.id ?? null;
 
       if (mode === 'merge') {
+        const { chain, ipVersion, ...requested } = rule;
+        result.effectiveCatchAllRules.push({
+          chain,
+          ipVersion,
+          policyTypeId,
+          targetRuleId,
+          requested,
+          effective: previous,
+          differs: changed,
+        });
         if (changed) {
           result.conflicts.push({
             type: 'different_catch_all_rule',
             message: existing
               ? `${label}: merge mode keeps the destination's catch-all rule; the template sets ${differences.join(', ')}.`
               : `${label}: the destination has none and merge mode does not add one; the template's action is ${this.catchAllValue(next, 'action')}.`,
-            ...(existing ? { targetRuleId: existing.id } : {}),
+            ...(existing ? { targetRuleId } : {}),
           });
         }
         continue;
@@ -2373,7 +2400,6 @@ export class PolicyReplicationService extends Service {
           ? existing.mark
           : null;
       if (markId === undefined) break;
-      let targetRuleId = existing?.id ?? null;
       if (!isDryRun && changed) {
         const values = {
           action: getProfileCatchAllActionCode(rule.action),
@@ -2416,7 +2442,7 @@ export class PolicyReplicationService extends Service {
       if (changed) {
         result.warnings.push(`${label}: ${differences.join(', ')}.`);
       }
-      changes.push({
+      result.catchAllRules.push({
         chain: rule.chain,
         ipVersion: rule.ipVersion,
         policyTypeId,
@@ -2425,9 +2451,6 @@ export class PolicyReplicationService extends Service {
         next,
         changed,
       });
-    }
-    if (mode !== 'merge') {
-      result.catchAllRules = changes;
     }
   }
 

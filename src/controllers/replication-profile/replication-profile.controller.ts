@@ -490,6 +490,7 @@ export class ReplicationProfileController extends Controller {
       },
       nodeRoleMapping: body.nodeRoleMapping,
       mode: body.mode as PolicyReplicationMode,
+      previewMode: body.previewMode,
     };
 
     // Source side is only present for regular (source-based) profiles; provisioning
