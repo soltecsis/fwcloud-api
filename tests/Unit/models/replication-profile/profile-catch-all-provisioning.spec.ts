@@ -9,6 +9,7 @@ import StringHelper from '../../../../src/utils/string.helper';
 import { PolicyReplicationService } from '../../../../src/models/replication-profile/policy-replication.service';
 import {
   getProfileProvisioning,
+  PolicyReplicationApplicationMode,
   PolicyReplicationMode,
 } from '../../../../src/models/replication-profile/policy-replication.types';
 
@@ -79,12 +80,17 @@ describe(describeName('Replication profile catch-all rules provisioning Unit Tes
       .save({ name: StringHelper.randomize(10), fwCloudId: fwc.fwcloud.id });
   });
 
-  const apply = (mode: PolicyReplicationMode, catchAllRules: unknown[] | null = CATCH_ALL_RULES) =>
+  const apply = (
+    mode: PolicyReplicationMode,
+    catchAllRules: unknown[] | null = CATCH_ALL_RULES,
+    previewMode?: PolicyReplicationApplicationMode,
+  ) =>
     service.provisionPolicyFromProfile(
       { kind: 'firewall', id: target.id },
       getProfileProvisioning(JSON.parse(JSON.stringify(model(catchAllRules)))),
       fwc.fwcloud.id,
       mode,
+      { previewMode },
     );
 
   const catchAlls = (): Promise<CatchAllRow[]> =>
@@ -108,6 +114,25 @@ describe(describeName('Replication profile catch-all rules provisioning Unit Tes
   /** FWCloud B's defaults: OUTPUT accepts, INPUT and FORWARD drop. */
   const withDefaultPolicy = () =>
     PolicyRule.insertDefaultPolicy(target.id, null, FireWallOptMask.STATEFUL);
+
+  async function previewAndMerge(rules = CATCH_ALL_RULES) {
+    const before = await catchAlls();
+    const forward = await policy(FORWARD4);
+    const preview = await apply('dry_run', rules, 'merge');
+    expect(preview.errors).to.deep.eq([]);
+    expect(preview.applied).to.be.false;
+    expect(preview).not.to.have.property('catchAllRules');
+    expect(await catchAlls()).to.deep.eq(before);
+    expect(await policy(FORWARD4)).to.deep.eq(forward);
+
+    const result = await apply('merge', rules);
+    expect(result.errors).to.deep.eq([]);
+    expect(result.applied).to.be.true;
+    expect(result).not.to.have.property('catchAllRules');
+    expect(result.effectiveCatchAllRules).to.deep.eq(preview.effectiveCatchAllRules);
+    expect(result.conflicts).to.deep.eq(preview.conflicts);
+    return { before, preview, result };
+  }
 
   describe('a destination with its own default catch-all rules', () => {
     beforeEach(withDefaultPolicy);
@@ -172,6 +197,8 @@ describe(describeName('Replication profile catch-all rules provisioning Unit Tes
       expect(preview.errors).to.deep.eq([]);
       expect(await catchAlls()).to.deep.eq(before);
       const applied = await apply('replace_defaults');
+      expect(preview).not.to.have.property('effectiveCatchAllRules');
+      expect(applied).not.to.have.property('effectiveCatchAllRules');
       expect(preview.catchAllRules).to.deep.eq(applied.catchAllRules);
       expect(preview.warnings.filter((warning) => warning.startsWith('Catch-all'))).to.deep.eq(
         CHANGES,
@@ -234,32 +261,56 @@ describe(describeName('Replication profile catch-all rules provisioning Unit Tes
       ]);
     });
 
-    it('should report every different catch-all rule in merge mode and change none', async () => {
-      const before = await catchAlls();
+    it('should show matching and differing destination rules in both merge responses', async () => {
+      const { before, result } = await previewAndMerge();
+      const byType = new Map(before.map((row) => [row.type, row]));
 
-      const result = await apply('merge');
-
-      expect(result.errors).to.deep.eq([]);
-      expect(result.catchAllRules).to.be.undefined;
-      expect(
-        result.conflicts.filter((conflict) => conflict.type === 'different_catch_all_rule'),
-      ).to.deep.eq([
+      expect(result.effectiveCatchAllRules).to.deep.eq(
+        CATCH_ALL_RULES.map(({ chain, ipVersion, ...requested }) => {
+          const policyTypeId = typeOf({ chain, ipVersion });
+          const row = byType.get(policyTypeId);
+          return {
+            chain,
+            ipVersion,
+            policyTypeId,
+            targetRuleId: row.id,
+            requested,
+            effective: {
+              action: chain === 'output' ? 'accept' : 'deny',
+              active: true,
+              options: row.options,
+              comment: row.comment,
+            },
+            differs: policyTypeId === OUTPUT4 || policyTypeId === FORWARD4,
+          };
+        }),
+      );
+      expect(result.conflicts).to.deep.eq([
         {
           type: 'different_catch_all_rule',
           message:
             "Catch-all rule of OUTPUT IPv4: merge mode keeps the destination's catch-all rule; the template sets action ACCEPT -> DENY, options 2 -> 0.",
-          targetRuleId: before.find((row) => row.type === OUTPUT4).id,
+          targetRuleId: byType.get(OUTPUT4).id,
         },
         {
           type: 'different_catch_all_rule',
           message:
             "Catch-all rule of FORWARD IPv4: merge mode keeps the destination's catch-all rule; the template sets action DENY -> REJECT, options 0 -> 4.",
-          targetRuleId: before.find((row) => row.type === FORWARD4).id,
+          targetRuleId: byType.get(FORWARD4).id,
         },
       ]);
-      expect(
-        (await catchAlls()).map(({ id, action, options }) => [id, action, options]),
-      ).to.deep.eq(before.map(({ id, action, options }) => [id, action, options]));
+      expect(await catchAlls()).to.deep.eq(
+        before.map((row) =>
+          row.type === FORWARD4 ? { ...row, rule_order: row.rule_order + 1 } : row,
+        ),
+      );
+    });
+
+    it('should omit both catch-all lists when merging a template with no final rules', async () => {
+      const { preview, result } = await previewAndMerge([]);
+      expect(result.conflicts).to.deep.eq([]);
+      expect(preview).not.to.have.property('effectiveCatchAllRules');
+      expect(result).not.to.have.property('effectiveCatchAllRules');
     });
 
     it('should refuse a destination policy holding two catch-all rules before writing anything', async () => {
@@ -351,9 +402,19 @@ describe(describeName('Replication profile catch-all rules provisioning Unit Tes
   });
 
   it('should report each missing catch-all rule in merge mode and add none', async () => {
-    const result = await apply('merge');
+    const { result } = await previewAndMerge();
 
-    expect(result.errors).to.deep.eq([]);
+    expect(result.effectiveCatchAllRules).to.deep.eq(
+      CATCH_ALL_RULES.map(({ chain, ipVersion, ...requested }) => ({
+        chain,
+        ipVersion,
+        policyTypeId: typeOf({ chain, ipVersion }),
+        targetRuleId: null,
+        requested,
+        effective: null,
+        differs: true,
+      })),
+    );
     expect(await catchAlls()).to.deep.eq([]);
     expect(
       result.conflicts

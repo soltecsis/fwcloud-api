@@ -15,8 +15,12 @@ import {
   ValidatorConstraintInterface,
   registerDecorator,
 } from 'class-validator';
-import { POLICY_REPLICATION_MODES } from '../../../models/replication-profile/policy-replication.types';
-import type { PolicyReplicationInterfaceAddressOverrides } from '../../../models/replication-profile/policy-replication.types';
+import {
+  POLICY_REPLICATION_APPLICATION_MODES,
+  POLICY_REPLICATION_MODES,
+  type PolicyReplicationApplicationMode,
+  type PolicyReplicationInterfaceAddressOverrides,
+} from '../../../models/replication-profile/policy-replication.types';
 import type { ProfileObjectReplacement } from '../../../models/replication-profile/replication-profile-object-reference';
 import {
   asReplicationProfileNonEmptyString,
@@ -156,6 +160,11 @@ export class ReplicationProfileApplyDto {
 
   @IsIn(POLICY_REPLICATION_MODES)
   mode: string;
+
+  /** Select the provisioning policy for a dry_run without enabling writes. */
+  @IsOptional()
+  @IsIn(POLICY_REPLICATION_APPLICATION_MODES)
+  previewMode?: PolicyReplicationApplicationMode;
 
   /**
    * Values for the profile's declared parameters, keyed by parameter name.

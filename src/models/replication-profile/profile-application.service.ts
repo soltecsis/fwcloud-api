@@ -426,6 +426,7 @@ export class ProfileApplicationService extends Service {
           {
             parameters,
             parameterValues: request.parameters,
+            previewMode: replication.previewMode,
             previewFirewallOptions: settingsPlan?.settings.options,
             interfaceNameMapping: request.interfaceNameMapping,
             nodeRoleMapping: replication.nodeRoleMapping,

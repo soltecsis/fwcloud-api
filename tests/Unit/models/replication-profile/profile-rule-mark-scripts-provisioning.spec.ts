@@ -12,6 +12,7 @@ import StringHelper from '../../../../src/utils/string.helper';
 import { PolicyReplicationService } from '../../../../src/models/replication-profile/policy-replication.service';
 import {
   getProfileProvisioning,
+  PolicyReplicationApplicationMode,
   PolicyReplicationMode,
 } from '../../../../src/models/replication-profile/policy-replication.types';
 
@@ -81,12 +82,17 @@ describe(describeName('Replication profile rule marks and scripts provisioning U
   const query = <T = any>(sql: string, params: unknown[] = []): Promise<T[]> =>
     db.getSource().query(sql, params);
 
-  const apply = (mode: PolicyReplicationMode, template: object = model()) =>
+  const apply = (
+    mode: PolicyReplicationMode,
+    template: object = model(),
+    previewMode?: PolicyReplicationApplicationMode,
+  ) =>
     service.provisionPolicyFromProfile(
       { kind: 'firewall', id: target.id },
       getProfileProvisioning(JSON.parse(JSON.stringify(template))),
       fwc.fwcloud.id,
       mode,
+      { previewMode },
     );
 
   const rules = (special = 0): Promise<RuleRow[]> =>
@@ -554,7 +560,11 @@ describe(describeName('Replication profile rule marks and scripts provisioning U
         ]);
       }
       // Merge mode leaves every catch-all rule as it is and reports the difference instead.
+      const preview = await apply('dry_run', model([], CATCH_ALL_RULES), 'merge');
       const merge = await apply('merge', model([], CATCH_ALL_RULES));
+      expect(preview.errors).to.deep.eq([]);
+      expect(preview.effectiveCatchAllRules).to.deep.eq(merge.effectiveCatchAllRules);
+      expect(preview.conflicts).to.deep.eq(merge.conflicts);
       expect(merge.errors).to.deep.eq([]);
       expect(merge.conflicts.map(({ type }) => type)).to.deep.eq([
         'different_catch_all_rule',
@@ -562,11 +572,47 @@ describe(describeName('Replication profile rule marks and scripts provisioning U
       ]);
     });
 
+    it('should match a catch-all-only template by mark code and keep the destination settings', async () => {
+      const mark = { code: fwc.mark.code, name: 'Template mark' };
+      const template = {
+        provision: {
+          catchAllRules: [{ chain: 'output', ipVersion: 4, action: 'accept', mark, run_after: '' }],
+        },
+      };
+      const before = await catchAll(OUTPUT4);
+      const preview = await apply('dry_run', template, 'merge');
+      const result = await apply('merge', template);
+
+      expect(preview.effectiveCatchAllRules).to.deep.eq(result.effectiveCatchAllRules);
+      for (const response of [preview, result]) {
+        expect(response.errors).to.be.empty;
+        expect(response.conflicts).to.be.empty;
+        expect(response.createdRules).to.be.empty;
+      }
+      const [output] = result.effectiveCatchAllRules;
+      expect(output.differs).to.be.false;
+      expect(output.requested.mark).to.deep.eq(mark);
+      expect(output.effective.mark.name).to.eq(fwc.mark.name);
+      expect(output.effective.run_before).to.eq(BEFORE);
+      expect(output.effective).not.to.have.property('run_after');
+      expect(await catchAll(OUTPUT4)).to.deep.eq(before);
+    });
+
     it('should report the different mark and scripts in merge mode and change nothing', async () => {
       const before = await Promise.all([INPUT4, OUTPUT4, FORWARD4].map(catchAll));
 
       const result = await apply('merge', model([], CATCH_ALL_RULES));
 
+      const [input, output, forward] = result.effectiveCatchAllRules;
+      expect(input.differs).to.be.false;
+      expect(input.requested).to.deep.eq({ action: 'deny' });
+      expect(input.effective.run_after).to.eq(AFTER);
+      expect(output.requested).to.deep.eq({ action: 'accept', mark: null, run_before: '' });
+      expect(output.effective.mark).to.include({ code: fwc.mark.code, name: fwc.mark.name });
+      expect(output.effective.run_before).to.eq(BEFORE);
+      expect(forward.requested).to.deep.include({ mark: MARK, run_after: AFTER });
+      expect(forward.effective).not.to.have.property('mark');
+      expect(forward.effective).not.to.have.property('run_after');
       expect(result.conflicts.map((conflict) => conflict.message)).to.deep.eq([
         `Catch-all rule of OUTPUT IPv4: merge mode keeps the destination's catch-all rule; the template sets mark ${fwc.mark.code} -> none, run_before removed.`,
         `Catch-all rule of FORWARD IPv4: merge mode keeps the destination's catch-all rule; the template sets mark none -> ${MARK.code}, run_after added.`,

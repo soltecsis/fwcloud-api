@@ -117,7 +117,6 @@ describe(describeName('Replication profile catch-all rules E2E Tests'), () => {
   });
 
   /** A firewall or cluster with FWCloud's default policy, as FWCloud creates it. */
-  /** A firewall or cluster with FWCloud's default policy, as FWCloud creates it. */
   async function makeSide(
     cloud: FwCloud,
     kind: 'firewall' | 'cluster',
@@ -195,6 +194,76 @@ describe(describeName('Replication profile catch-all rules E2E Tests'), () => {
       .replace(/RULE ID \d+/g, 'RULE ID <ID>');
   }
 
+  const capture = (kind: 'firewall' | 'cluster', id: number) =>
+    request(app.express)
+      .post(`${catalog(sourceCloud)}/from-source`)
+      .set('Cookie', [ownerCookie])
+      .send({ source: { kind, id }, name: 'Catch-all rules', code })
+      .expect(201);
+
+  it('should preview and confirm the same final rules when merging a captured policy', async () => {
+    const source = await makeSide(sourceCloud, 'firewall', 'source');
+    await makeSourcePolicy(source);
+    await capture('firewall', source.id);
+    const destination = await makeSide(destinationCloud, 'firewall', 'destination');
+    await manager().query('DELETE FROM policy_r WHERE firewall = ? AND type = ? AND special = 2', [
+      destination.id,
+      INPUT6,
+    ]);
+    await manager().query(
+      'UPDATE policy_r SET active = 0, comment = ? WHERE firewall = ? AND type = ? AND special = 2',
+      ['Disabled at destination', destination.id, FORWARD4],
+    );
+    const before = await catchAlls(destination.master);
+    const apply = (body: object) =>
+      request(app.express)
+        .post(`${catalog(destinationCloud)}/${code}/latest/apply`)
+        .set('Cookie', [ownerCookie])
+        .send({ target: { kind: 'firewall', id: destination.id }, ...body });
+
+    await apply({ mode: 'dry_run', previewMode: 'invalid' }).expect(422);
+    const { data: preview } = (await apply({ mode: 'dry_run', previewMode: 'merge' }).expect(200))
+      .body;
+    expect(preview).to.include({ mode: 'dry_run', applied: false });
+    expect(preview).not.to.have.property('catchAllRules');
+    expect(preview.effectiveCatchAllRules).to.have.length(6);
+    const [, output, forward, missing, output6] = preview.effectiveCatchAllRules;
+    expect(output.requested.action).to.eq('deny');
+    expect(output.effective).to.deep.eq({
+      action: 'accept',
+      active: true,
+      options: 2,
+      comment: 'Catch-all rule.',
+    });
+    expect(forward.effective).to.include({ active: false, comment: 'Disabled at destination' });
+    expect(missing).to.include({
+      chain: 'input',
+      ipVersion: 6,
+      effective: null,
+      targetRuleId: null,
+    });
+    expect(output6).to.include({ chain: 'output', ipVersion: 6, differs: false });
+    expect(output6.effective.action).to.eq('accept');
+    expect(await catchAlls(destination.master)).to.deep.eq(before);
+    expect(await forwardPolicy(destination.master)).to.have.length(2);
+
+    const { data: merged } = (
+      await apply({ mode: 'merge', previewHash: preview.previewHash }).expect(200)
+    ).body;
+    expect(merged).to.include({ mode: 'merge', applied: true });
+    expect(merged.effectiveCatchAllRules).to.deep.eq(preview.effectiveCatchAllRules);
+    expect(merged.conflicts).to.deep.eq(preview.conflicts);
+    expect(merged.conflicts.map(({ type }) => type)).to.deep.eq(
+      Array(3).fill('different_catch_all_rule'),
+    );
+    expect(await catchAlls(destination.master)).to.deep.eq(before);
+    expect(await forwardPolicy(destination.master)).to.deep.eq([
+      [1, 'Stateful firewall rule.'],
+      [0, 'LAN out'],
+      [2, 'Disabled at destination'],
+    ]);
+  });
+
   for (const sourceKind of ['firewall', 'cluster'] as const) {
     for (const targetKind of ['firewall', 'cluster'] as const) {
       it(`should reproduce the final actions of a ${sourceKind} of FWCloud A on a ${targetKind} of FWCloud B whose defaults differ`, async () => {
@@ -203,15 +272,7 @@ describe(describeName('Replication profile catch-all rules E2E Tests'), () => {
         const sourceCatchAllsBefore = await catchAlls(source.master);
 
         // Capture: the final action of every filter policy is kept, for each family on its own.
-        const captured = await request(app.express)
-          .post(`${catalog(sourceCloud)}/from-source`)
-          .set('Cookie', [ownerCookie])
-          .send({
-            source: { kind: sourceKind, id: source.id },
-            name: 'Catch-all rules',
-            code,
-          })
-          .expect(201);
+        const captured = await capture(sourceKind, source.id);
         expect(captured.body.data.warnings).to.deep.eq([]);
         const stored = storedReplicationProfileModel(latest(owner.id));
         expect(stored.provision.catchAllRules).to.deep.eq(EXPECTED);
