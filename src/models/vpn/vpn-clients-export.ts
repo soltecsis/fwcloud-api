@@ -102,22 +102,17 @@ function queryVPNClientRows(
 ): Promise<VPNClientQueryRow[]> {
   const isOpenVPN = protocol === 'openvpn';
   const disableOption = isOpenVPN ? 'disable' : '<<disable>>';
-  const historyJoin = isOpenVPN
-    ? `LEFT JOIN (
-         SELECT HISTORY.openvpn_server_id, HISTORY.name,
-                MAX(HISTORY.connected_at_timestamp) AS lastAccess
+  // Order by the full index so MySQL can read the latest matching entry directly.
+  const historySelect = isOpenVPN
+    ? `NULLIF((
+         SELECT HISTORY.connected_at_timestamp
          FROM openvpn_status_history HISTORY
-         WHERE HISTORY.openvpn_server_id = ?
-           AND HISTORY.name IN (
-             SELECT CLIENT_CRT.cn
-             FROM openvpn CLIENT_VPN
-             INNER JOIN crt CLIENT_CRT ON CLIENT_CRT.id = CLIENT_VPN.crt AND CLIENT_CRT.type = 1
-             WHERE CLIENT_VPN.openvpn = ? AND CLIENT_VPN.firewall = ?
-           )
-         GROUP BY HISTORY.openvpn_server_id, HISTORY.name
-       ) LAST_ACCESS ON LAST_ACCESS.openvpn_server_id = VPN.openvpn AND LAST_ACCESS.name = CRT.cn`
-    : '';
-  const historyParameters = isOpenVPN ? [serverId, serverId, firewall] : [];
+         WHERE HISTORY.openvpn_server_id = VPN.openvpn AND HISTORY.name = CRT.cn
+         ORDER BY HISTORY.openvpn_server_id DESC, HISTORY.name DESC,
+                  HISTORY.connected_at_timestamp DESC
+         LIMIT 1
+       ), 0) AS lastAccess`
+    : 'NULL AS lastAccess';
 
   return source.query(
     `SELECT VPN_SERVER.id AS serverId,
@@ -130,7 +125,7 @@ function queryVPNClientRows(
               WHERE BLOCK_OPT.${protocol} = VPN.id AND BLOCK_OPT.name = ?
             ) AS enabled,
             VPN.created_at AS createdAt, VPN.updated_at AS modifiedAt,
-            ${isOpenVPN ? 'NULLIF(LAST_ACCESS.lastAccess, 0)' : 'NULL'} AS lastAccess
+            ${historySelect}
      FROM ${protocol} VPN_SERVER
      INNER JOIN firewall FW ON FW.id = VPN_SERVER.firewall
      INNER JOIN crt SERVER_CRT ON SERVER_CRT.id = VPN_SERVER.crt AND SERVER_CRT.type = 2
@@ -140,10 +135,9 @@ function queryVPNClientRows(
      ) ON VPN.${protocol} = VPN_SERVER.id AND VPN.firewall = FW.id
      LEFT JOIN ${protocol}_opt OPT ON OPT.${protocol} = VPN.id AND OPT.name = ?
      LEFT JOIN ipobj IP ON IP.id = OPT.ipobj AND IP.fwcloud = FW.fwcloud
-     ${historyJoin}
      WHERE VPN_SERVER.id = ? AND VPN_SERVER.${protocol} IS NULL AND FW.id = ? AND FW.fwcloud = ?
      ORDER BY VPN.id, OPT.id`,
-    [disableOption, addressOptions[protocol], ...historyParameters, serverId, firewall, fwcloud],
+    [disableOption, addressOptions[protocol], serverId, firewall, fwcloud],
   );
 }
 

@@ -85,23 +85,27 @@ describe('VPN client list', () => {
       assert.doesNotMatch(sql, /(?:openvpn|wireguard|ipsec)_prefix|ipobj_g|fwc_tree/);
       if (isOpenVPN) {
         assert.match(sql, /VPN\.tfa_enabled AS twoFactorEnabled/);
-        assert.match(sql, /LEFT JOIN \(\s+SELECT HISTORY\.openvpn_server_id, HISTORY\.name/);
-        assert.match(sql, /MAX\(HISTORY\.connected_at_timestamp\) AS lastAccess/);
-        assert.match(sql, /WHERE HISTORY\.openvpn_server_id = \?\s+AND HISTORY\.name IN \(/);
-        assert.match(sql, /CLIENT_CRT\.type = 1/);
-        assert.match(sql, /WHERE CLIENT_VPN\.openvpn = \? AND CLIENT_VPN\.firewall = \?/);
-        assert.match(sql, /GROUP BY HISTORY\.openvpn_server_id, HISTORY\.name/);
-        assert.match(sql, /LAST_ACCESS\.name = CRT\.cn/);
-        assert.match(sql, /NULLIF\(LAST_ACCESS\.lastAccess, 0\) AS lastAccess/);
-        assert.doesNotMatch(sql, /CAST\(/);
+        assert.match(
+          sql,
+          /NULLIF\(\(\s+SELECT HISTORY\.connected_at_timestamp\s+FROM openvpn_status_history HISTORY/,
+        );
+        assert.match(
+          sql,
+          /WHERE HISTORY\.openvpn_server_id = VPN\.openvpn AND HISTORY\.name = CRT\.cn/,
+        );
+        assert.match(
+          sql,
+          /ORDER BY HISTORY\.openvpn_server_id DESC, HISTORY\.name DESC,\s+HISTORY\.connected_at_timestamp DESC\s+LIMIT 1\s+\), 0\) AS lastAccess/,
+        );
+        assert.doesNotMatch(sql, /LAST_ACCESS\b|GROUP BY|CAST\(/);
       } else {
         assert.match(sql, /NULL AS twoFactorEnabled/);
+        assert.match(sql, /NULL AS lastAccess/);
         assert.doesNotMatch(sql, /openvpn_status_history|VPN.tfa_enabled/);
       }
       assert.deepEqual(parameters, [
         isOpenVPN ? 'disable' : '<<disable>>',
         { openvpn: 'ifconfig-push', wireguard: 'Address', ipsec: 'leftsourceip' }[protocol],
-        ...(isOpenVPN ? [10, 10, 2] : []),
         10,
         2,
         1,
