@@ -18,6 +18,33 @@ import {
   VPNProtocol,
 } from '../../models/vpn/vpn-clients-export';
 
+function parseTimeZone(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  // Intl also accepts fixed offsets on newer Node versions; require a named zone.
+  if (typeof value !== 'string' || !/^[A-Za-z]/.test(value)) {
+    throw new HttpException('Invalid timeZone', 400);
+  }
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: value });
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    throw new HttpException('Invalid timeZone', 400);
+  }
+  return value;
+}
+
+function parseClientIds(value: unknown): number[] {
+  if (
+    !Array.isArray(value) ||
+    !value.length ||
+    value.some((id) => !Number.isSafeInteger(id) || id < 1) ||
+    new Set(value).size !== value.length
+  ) {
+    throw new HttpException('clientIds must be a non-empty array of unique positive integers', 400);
+  }
+  return value;
+}
+
 export class VPNClientsController extends Controller {
   private static readonly clientBlock = new VPNClientBlockService();
 
@@ -55,12 +82,32 @@ export class VPNClientsController extends Controller {
 
   @Validate()
   public async download(req: Request): Promise<ResponseBuilder> {
+    return this.buildDownload(req);
+  }
+
+  @Validate()
+  public async downloadOrdered(req: Request): Promise<ResponseBuilder> {
+    return this.buildDownload(req, parseClientIds(req.body?.clientIds));
+  }
+
+  private async buildDownload(req: Request, clientIds?: number[]): Promise<ResponseBuilder> {
+    const timeZone = parseTimeZone(req.query.timeZone);
     const { clients, server, protocol } = await this.loadClients(req);
     const language = req.acceptsLanguages('en', 'es') === 'es' ? 'es' : 'en';
+    let rows = clients;
+    if (clientIds) {
+      // Only export requested clients still present on the authorized server.
+      const clientsById = new Map(clients.map((client) => [client.id, client]));
+      rows = clientIds.flatMap((id) => {
+        const client = clientsById.get(id);
+        return client ? [client] : [];
+      });
+    }
+
     return ResponseBuilder.buildResponse()
       .status(200)
       .downloadContent(
-        vpnClientsToCSV(clients, language),
+        vpnClientsToCSV(rows, language, timeZone),
         `${server.name}-clients(${protocol}).csv`,
         'text/csv; charset=utf-8',
       );

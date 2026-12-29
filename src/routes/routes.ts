@@ -343,6 +343,10 @@ export class Routes extends RouteCollection {
                     .get('/clients/download', VPNClientsController, 'download')
                     .name('fwclouds.firewalls.openvpns.clients.download');
                   router
+                    .post('/clients/download', VPNClientsController, 'downloadOrdered')
+                    .operation(consultationOperation)
+                    .name('fwclouds.firewalls.openvpns.clients.downloadOrdered');
+                  router
                     .get('/statusSampling', OpenVPNStatusSamplingController, 'show')
                     .name('fwclouds.firewalls.openvpns.statusSampling.show');
                   router
@@ -371,6 +375,10 @@ export class Routes extends RouteCollection {
                     .get('/clients/download', VPNClientsController, 'download')
                     .name('fwclouds.firewalls.wireguards.clients.download');
                   router
+                    .post('/clients/download', VPNClientsController, 'downloadOrdered')
+                    .operation(consultationOperation)
+                    .name('fwclouds.firewalls.wireguards.clients.downloadOrdered');
+                  router
                     .post('/installer', FirewallWireGuardController, 'installer')
                     .name('fwclouds.firewalls.wireguards.installer');
                   router
@@ -390,6 +398,10 @@ export class Routes extends RouteCollection {
                   router
                     .get('/clients/download', VPNClientsController, 'download')
                     .name('fwclouds.firewalls.ipsecs.clients.download');
+                  router
+                    .post('/clients/download', VPNClientsController, 'downloadOrdered')
+                    .operation(consultationOperation)
+                    .name('fwclouds.firewalls.ipsecs.clients.downloadOrdered');
                   router
                     .post('/installer', FirewallIPSecController, 'installer')
                     .name('fwclouds.firewalls.ipsecs.installer');
@@ -984,6 +996,9 @@ export class Routes extends RouteCollection {
             router
               .post('/machines/install', CrowdSecClusterController, 'installMachine')
               .name('fwclouds.clusters.system.crowdsec.machines.install');
+            router
+              .post('/machines/cancel', CrowdSecClusterController, 'cancelMachineInstallation')
+              .name('fwclouds.clusters.system.crowdsec.machines.cancel');
             router
               .get('/collections', CrowdSecClusterController, 'collections')
               .name('fwclouds.clusters.system.crowdsec.collections.index');

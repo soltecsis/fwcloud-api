@@ -51,7 +51,10 @@ import { CrowdSecClusterLapiConnectivityDto } from './dto/cluster-lapi-connectiv
 import { CrowdSecClusterLapiTopologyInstallDto } from './dto/cluster-lapi-topology-install.dto';
 import { CrowdSecConsoleEnrollDto } from './dto/console-enroll.dto';
 import { CrowdSecClusterTransitionDto } from './dto/cluster-transition.dto';
-import { CrowdSecUninstallDto } from './dto/uninstall.dto';
+import {
+  CrowdSecClusterMachineCancelDto,
+  CrowdSecClusterTopologyCancelDto,
+} from './dto/cluster-topology-cancel.dto';
 import { CrowdSecCollectionDto } from './dto/collection.dto';
 import {
   CrowdSecClusterCollectionAcquisitionNodeQueryDto,
@@ -105,6 +108,7 @@ type ClusterMachineNodeResult = {
   machine?: Record<string, unknown>;
   status:
     | 'completed'
+    | 'pending'
     | 'connectivity_confirmation_required'
     | 'pending_connectivity'
     | 'recovery_required'
@@ -114,6 +118,7 @@ type ClusterMachineNodeResult = {
     | 'rollback_failed'
     | 'finalization_failed';
   error?: string;
+  installation_started?: boolean;
   central_bouncer_cleanup_required?: boolean;
   central_machine_cleanup_required?: boolean;
   source_machine_removed?: boolean;
@@ -261,6 +266,7 @@ export class CrowdSecClusterController extends Controller {
     const completedAllNodes = await this.runSequentialNodeOperations(nodes, async (node) => {
       const machineName = CrowdSecLapiSharedService.machineNameForFirewall(node);
       let bouncerReplicationStarted = false;
+      let installationStarted = false;
       channel.emit(
         'message',
         new ProgressPayload('info', false, `Installing CrowdSec Machine on node '${node.name}'`),
@@ -268,6 +274,7 @@ export class CrowdSecClusterController extends Controller {
       try {
         await lapiService.assertCanBecomeMachine(node, true);
         const remoteCommunication = await CrowdSecLapiSharedService.agentCommunication(node, false);
+        installationStarted = true;
         const machine = await remoteCommunication.installCrowdSecMachine(
           {
             machineName,
@@ -392,6 +399,7 @@ export class CrowdSecClusterController extends Controller {
           name: node.name,
           machine_name: machineName,
           status: 'failed',
+          installation_started: installationStarted,
           error: error instanceof Error ? error.message : 'CrowdSec Machine installation failed',
           ...(centralMachineCleanupRequired ? { central_machine_cleanup_required: true } : {}),
           ...(centralBouncerCleanupRequired ? { central_bouncer_cleanup_required: true } : {}),
@@ -482,6 +490,27 @@ export class CrowdSecClusterController extends Controller {
         installation: await installationRepository.findByFirewallId(node.id),
       })),
     );
+    const retryNodeIds: number[] | undefined = req.body.retryNodeIds;
+    const retryFailedNodeId: number | undefined = req.body.retryFailedNodeId;
+    if (retryNodeIds !== undefined || retryFailedNodeId !== undefined) {
+      if (
+        !Array.isArray(retryNodeIds) ||
+        retryNodeIds.length === 0 ||
+        new Set(retryNodeIds).size !== retryNodeIds.length ||
+        retryNodeIds.some((id) => !slaves.some((node) => node.id === id)) ||
+        (retryFailedNodeId !== undefined && !retryNodeIds.includes(retryFailedNodeId)) ||
+        existingInstallations[0].installation?.mode !== CrowdSecInstallationMode.Lapi ||
+        existingInstallations
+          .slice(1)
+          .some(
+            ({ node, installation }) =>
+              (retryNodeIds.includes(node.id) && installation !== null) ||
+              (installation === null && !retryNodeIds.includes(node.id)),
+          )
+      ) {
+        throw new HttpException('Invalid CrowdSec Cluster topology retry nodes', 400);
+      }
+    }
     const topologyMode = this.clusterTopologyMode(existingInstallations);
     const existingMasterInstallation = existingInstallations.find(
       ({ node }) => node.id === master.id,
@@ -491,56 +520,109 @@ export class CrowdSecClusterController extends Controller {
       'message',
       new ProgressPayload('start', false, 'Installing CrowdSec LAPI master in cluster'),
     );
-    const communication = await CrowdSecLapiSharedService.agentCommunication(master, true);
-    if (topologyMode === 'new') {
-      channel.emit(
-        'message',
-        new ProgressPayload('info', false, `Installing CrowdSec LAPI on node '${master.name}'`),
-      );
-      const backend =
-        (await Firewall.getCrowdSecFirewallBouncerBackend(master.fwCloudId, master.id)) ??
-        'iptables';
-      const installation = await communication.installCrowdSec(
-        channel,
-        backend,
-        CrowdSecLapiSharedService.managedBouncerNameForCluster(this._cluster),
-      );
-      await new FirewallRepository(db.getSource().manager).setCrowdSecCompatibility(master, true);
-      await installationRepository.saveLapiInstallation(
-        master.id,
-        crowdSecBouncerSetup(true, backend, installation),
-      );
-    } else if (topologyMode === CrowdSecInstallationMode.Machine) {
-      await this.convertTopologyMasterToLapi(
-        master,
-        existingInstallations.find(({ node }) => node.id === master.id)
-          ?.installation as CrowdSecInstallation,
-        channel,
-      );
-    }
-
-    const masterNode: CentralLapiNode = { firewall: master, communication };
+    let communication: AgentCommunication;
+    let masterStarted = false;
     const progress = (message: string) =>
       channel.emit('message', new ProgressPayload('info', false, message));
-    await lapiService.preflight(
-      [masterNode],
-      CrowdSecLapiSharedService.listenerUriForLapiUrl(lapiUrl),
-      progress,
-    );
-    await lapiService.enable([masterNode]);
-    if (topologyMode === CrowdSecInstallationMode.Machine && existingMasterInstallation) {
-      await this.cleanupTopologySourceMachine(
-        existingMasterInstallation,
-        CrowdSecLapiSharedService.machineNameForFirewall(master),
-        masterNode,
+    try {
+      communication = await CrowdSecLapiSharedService.agentCommunication(master, true);
+      if (topologyMode === 'new') {
+        if (req.body.retryMasterPartial === true) {
+          masterStarted = true;
+          await communication.uninstallCrowdSec(true, channel);
+          await new FirewallRepository(db.getSource().manager).setCrowdSecCompatibility(
+            master,
+            false,
+          );
+        }
+        channel.emit(
+          'message',
+          new ProgressPayload('info', false, `Installing CrowdSec LAPI on node '${master.name}'`),
+        );
+        const backend =
+          (await Firewall.getCrowdSecFirewallBouncerBackend(master.fwCloudId, master.id)) ??
+          'iptables';
+        masterStarted = true;
+        const installation = await communication.installCrowdSec(
+          channel,
+          backend,
+          CrowdSecLapiSharedService.managedBouncerNameForCluster(this._cluster),
+        );
+        await new FirewallRepository(db.getSource().manager).setCrowdSecCompatibility(master, true);
+        await installationRepository.saveLapiInstallation(
+          master.id,
+          crowdSecBouncerSetup(true, backend, installation),
+        );
+      } else if (topologyMode === CrowdSecInstallationMode.Machine) {
+        await this.convertTopologyMasterToLapi(
+          master,
+          existingMasterInstallation as CrowdSecInstallation,
+          channel,
+        );
+      }
+
+      const masterNode: CentralLapiNode = { firewall: master, communication };
+      await lapiService.preflight(
+        [masterNode],
+        CrowdSecLapiSharedService.listenerUriForLapiUrl(lapiUrl),
+        progress,
       );
+      await lapiService.enable([masterNode]);
+      if (topologyMode === CrowdSecInstallationMode.Machine && existingMasterInstallation) {
+        await this.cleanupTopologySourceMachine(
+          existingMasterInstallation,
+          CrowdSecLapiSharedService.machineNameForFirewall(master),
+          masterNode,
+        );
+      }
+    } catch (error) {
+      const persisted = await installationRepository.findByFirewallId(master.id);
+      if (
+        topologyMode === CrowdSecInstallationMode.Machine &&
+        persisted?.mode !== CrowdSecInstallationMode.Lapi
+      ) {
+        throw error;
+      }
+      channel.emit(
+        'message',
+        new ProgressPayload(
+          'end',
+          true,
+          'CrowdSec LAPI master preparation requires retry or cancellation',
+        ),
+      );
+      return ResponseBuilder.buildResponse()
+        .status(200)
+        .body({
+          completed: false,
+          master_preparation_failed: true,
+          master_installation_started: masterStarted,
+          master_installation_persisted: persisted?.mode === CrowdSecInstallationMode.Lapi,
+          lapi_master: {
+            firewall_id: master.id,
+            name: master.name,
+            lapi_url: lapiUrl,
+            error:
+              error instanceof Error ? error.message : 'CrowdSec LAPI master preparation failed',
+          },
+          nodes: [],
+        });
     }
+    const masterNode: CentralLapiNode = { firewall: master, communication };
 
     channel.emit(
       'message',
       new ProgressPayload('info', false, 'Checking CrowdSec LAPI connectivity from cluster slaves'),
     );
-    const nodes = await this.checkLapiConnectivityForNodes(slaves, lapiUrl);
+    const selectedSlaves = retryNodeIds
+      ? slaves.filter((node) => retryNodeIds.includes(node.id))
+      : slaves;
+    if (retryFailedNodeId !== undefined) {
+      selectedSlaves.sort((first, second) =>
+        first.id === retryFailedNodeId ? -1 : second.id === retryFailedNodeId ? 1 : 0,
+      );
+    }
+    const nodes = await this.checkLapiConnectivityForNodes(selectedSlaves, lapiUrl);
     const connectivityVerified = nodes.every((node) => node.reachable);
     if (!connectivityVerified) {
       channel.emit(
@@ -557,17 +639,21 @@ export class CrowdSecClusterController extends Controller {
           completed: false,
           connectivity_verified: false,
           lapi_master: { firewall_id: master.id, name: master.name, lapi_url: lapiUrl },
-          nodes,
+          nodes: nodes.map((node) => ({
+            ...node,
+            status: node.reachable ? 'pending' : 'failed',
+          })),
         });
     }
 
     return this.installTopologyMachines(
       masterNode,
-      slaves,
+      selectedSlaves,
       lapiUrl,
       channel,
       enrollmentKey,
       topologyMode !== 'new',
+      retryFailedNodeId,
     );
   }
 
@@ -578,6 +664,7 @@ export class CrowdSecClusterController extends Controller {
     channel: Channel,
     enrollmentKey?: string,
     convertExistingSlaves: boolean = false,
+    retryFailedNodeId?: number,
   ): Promise<ResponseBuilder> {
     const { firewall: master } = masterNode;
     const lapiService = this.lapiService();
@@ -587,6 +674,7 @@ export class CrowdSecClusterController extends Controller {
     const attempts: ClusterTopologyMachineAttempt[] = [];
     const installationRepository = new CrowdSecInstallationRepository(db.getSource().manager);
     let currentSlave: { node: Firewall; machineName: string } | undefined;
+    let currentSlaveStarted = false;
     channel.emit(
       'message',
       new ProgressPayload('info', false, 'Installing CrowdSec Machine slaves in cluster'),
@@ -595,6 +683,7 @@ export class CrowdSecClusterController extends Controller {
       for (const slave of slaves) {
         const machineName = CrowdSecLapiSharedService.machineNameForFirewall(slave);
         currentSlave = { node: slave, machineName };
+        currentSlaveStarted = false;
         const existingInstallation = await installationRepository.findByFirewallId(slave.id);
         if (existingInstallation) {
           if (
@@ -616,6 +705,15 @@ export class CrowdSecClusterController extends Controller {
               409,
             );
           }
+          currentSlaveStarted = true;
+          channel.emit(
+            'message',
+            new ProgressPayload(
+              'info',
+              false,
+              `CrowdSec installation started on firewall ID ${slave.id}`,
+            ),
+          );
           await this.convertTopologySlaveToMachine(
             slave,
             existingInstallation,
@@ -628,6 +726,7 @@ export class CrowdSecClusterController extends Controller {
             name: slave.name,
             machine_name: existingInstallation.machineName ?? machineName,
             status: 'completed',
+            installation_started: true,
           });
           continue;
         }
@@ -645,9 +744,28 @@ export class CrowdSecClusterController extends Controller {
           new ProgressPayload('info', false, `Installing CrowdSec Machine on node '${slave.name}'`),
         );
         await lapiService.assertCanBecomeMachine(slave, true);
+        if (slave.id === retryFailedNodeId) {
+          const bouncers = await masterNode.communication.getCrowdSecBouncers();
+          if (bouncers.bouncers.some((bouncer) => bouncer.name === machineName)) {
+            await masterNode.communication.removeCrowdSecBouncer(machineName);
+          }
+          const machines = await masterNode.communication.getCrowdSecLapiMachines();
+          if (machines.machines.some((machine) => machine.name === machineName)) {
+            await masterNode.communication.removeCrowdSecLapiMachine(machineName);
+          }
+        }
         const backend =
           (await Firewall.getCrowdSecFirewallBouncerBackend(slave.fwCloudId, slave.id)) ??
           'iptables';
+        currentSlaveStarted = true;
+        channel.emit(
+          'message',
+          new ProgressPayload(
+            'info',
+            false,
+            `CrowdSec installation started on firewall ID ${slave.id}`,
+          ),
+        );
         const machine = await communication.installCrowdSecMachine(
           { machineName, lapiUrl },
           channel,
@@ -689,6 +807,7 @@ export class CrowdSecClusterController extends Controller {
           name: slave.name,
           machine_name: machineName,
           status: 'completed',
+          installation_started: true,
         });
       }
     } catch (error) {
@@ -698,8 +817,19 @@ export class CrowdSecClusterController extends Controller {
           name: currentSlave.node.name,
           machine_name: currentSlave.machineName,
           status: 'failed',
+          installation_started: currentSlaveStarted,
           error: error instanceof Error ? error.message : 'CrowdSec Machine installation failed',
         });
+      }
+      for (const slave of slaves) {
+        if (!results.some((result) => result.firewall_id === slave.id)) {
+          results.push({
+            firewall_id: slave.id,
+            name: slave.name,
+            machine_name: CrowdSecLapiSharedService.machineNameForFirewall(slave),
+            status: 'pending',
+          });
+        }
       }
       channel.emit(
         'message',
@@ -754,15 +884,23 @@ export class CrowdSecClusterController extends Controller {
       });
   }
 
-  @Validate(CrowdSecUninstallDto)
+  @Validate(CrowdSecClusterTopologyCancelDto)
   public async cancelLapiMasterTopology(req: Request): Promise<ResponseBuilder> {
     if (!req.body.confirm) {
       throw new HttpException('CrowdSec topology cancellation confirmation is required', 422);
     }
     const { master, slaves } = await this.getTopologyNodes(req);
+    const nodeIds: unknown = req.body.startedNodeIds;
+    if (
+      !Array.isArray(nodeIds) ||
+      new Set(nodeIds).size !== nodeIds.length ||
+      nodeIds.some((id) => !slaves.some((slave) => slave.id === id))
+    ) {
+      throw new HttpException('Invalid CrowdSec topology cancellation nodes', 422);
+    }
     const installationRepository = new CrowdSecInstallationRepository(db.getSource().manager);
     const masterInstallation = await installationRepository.findByFirewallId(master.id);
-    if (masterInstallation?.mode !== CrowdSecInstallationMode.Lapi) {
+    if (masterInstallation && masterInstallation.mode !== CrowdSecInstallationMode.Lapi) {
       throw new HttpException('CrowdSec Cluster LAPI master was not found', 409);
     }
     const channel = await Channel.fromRequest(req);
@@ -770,48 +908,187 @@ export class CrowdSecClusterController extends Controller {
       'message',
       new ProgressPayload('start', false, 'Cancelling CrowdSec Cluster topology installation'),
     );
+    if (!masterInstallation && req.body.masterStarted !== true && nodeIds.length === 0) {
+      channel.emit(
+        'message',
+        new ProgressPayload('end', false, 'CrowdSec installation was not started'),
+      );
+      return ResponseBuilder.buildResponse()
+        .status(200)
+        .body({ completed: true, failed_nodes: [] });
+    }
     const communication = await CrowdSecLapiSharedService.agentCommunication(master, true);
     const masterNode: CentralLapiNode = { firewall: master, communication };
     const lapiService = this.lapiService();
-    for (const slave of slaves) {
-      const installation = await installationRepository.findByFirewallId(slave.id);
-      if (!installation) {
-        const machineName = CrowdSecLapiSharedService.machineNameForFirewall(slave);
-        await lapiService.cleanupBouncer([masterNode], machineName);
-        await lapiService.cleanupMachine([masterNode], machineName);
+    const failedNodes: { firewall_id: number; name: string; error: string }[] = [];
+    for (const nodeId of [...nodeIds].reverse()) {
+      const slave = slaves.find((node) => node.id === nodeId)!;
+      try {
+        const installation = await installationRepository.findByFirewallId(slave.id);
+        if (
+          installation &&
+          (installation.mode !== CrowdSecInstallationMode.Machine ||
+            installation.centralFirewallId !== master.id)
+        ) {
+          throw new Error(
+            'CrowdSec Cluster topology cancellation found an incompatible slave node',
+          );
+        }
+        const machineName =
+          installation?.machineName ?? CrowdSecLapiSharedService.machineNameForFirewall(slave);
+        let centralCleanupFailed = false;
+        try {
+          const bouncers = await communication.getCrowdSecBouncers();
+          if (bouncers.bouncers.some((bouncer) => bouncer.name === machineName)) {
+            centralCleanupFailed = !(await lapiService.cleanupBouncer([masterNode], machineName))
+              .completed;
+          }
+          const machines = await communication.getCrowdSecLapiMachines();
+          if (machines.machines.some((machine) => machine.name === machineName)) {
+            const cleanup = await lapiService.cleanupMachine([masterNode], machineName);
+            centralCleanupFailed = !cleanup.completed || centralCleanupFailed;
+          }
+        } catch {
+          centralCleanupFailed = true;
+        }
         await (
           await CrowdSecLapiSharedService.agentCommunication(slave, false)
         ).uninstallCrowdSec(true, channel);
+        await installationRepository.removeByFirewallId(slave.id);
         await new FirewallRepository(db.getSource().manager).setCrowdSecCompatibility(slave, false);
-        continue;
+        if (centralCleanupFailed) {
+          throw new Error('CrowdSec central registration cleanup failed');
+        }
+      } catch (error) {
+        failedNodes.push({
+          firewall_id: slave.id,
+          name: slave.name,
+          error: error instanceof Error ? error.message : 'CrowdSec cleanup failed',
+        });
       }
-      if (
-        installation.mode !== CrowdSecInstallationMode.Machine ||
-        installation.centralFirewallId !== master.id
-      ) {
-        throw new HttpException(
-          'CrowdSec Cluster topology cancellation found an incompatible slave node',
-          409,
-        );
-      }
-      const machineName =
-        installation.machineName ?? CrowdSecLapiSharedService.machineNameForFirewall(slave);
-      await lapiService.cleanupBouncer([masterNode], machineName);
-      await lapiService.cleanupMachine([masterNode], machineName);
-      await (
-        await CrowdSecLapiSharedService.agentCommunication(slave, false)
-      ).uninstallCrowdSec(true, channel);
-      await installationRepository.removeByFirewallId(slave.id);
-      await new FirewallRepository(db.getSource().manager).setCrowdSecCompatibility(slave, false);
     }
-    await communication.uninstallCrowdSec(true, channel);
-    await installationRepository.removeByFirewallId(master.id);
-    await new FirewallRepository(db.getSource().manager).setCrowdSecCompatibility(master, false);
+    if (masterInstallation || req.body.masterStarted === true) {
+      try {
+        await communication.uninstallCrowdSec(true, channel);
+        await installationRepository.removeByFirewallId(master.id);
+        await new FirewallRepository(db.getSource().manager).setCrowdSecCompatibility(
+          master,
+          false,
+        );
+      } catch (error) {
+        failedNodes.push({
+          firewall_id: master.id,
+          name: master.name,
+          error: error instanceof Error ? error.message : 'CrowdSec cleanup failed',
+        });
+      }
+    }
     channel.emit(
       'message',
-      new ProgressPayload('end', false, 'CrowdSec Cluster LAPI master was removed'),
+      new ProgressPayload(
+        'end',
+        false,
+        failedNodes.length
+          ? 'CrowdSec cancellation cleanup failed'
+          : 'CrowdSec Cluster LAPI master was removed',
+      ),
     );
-    return ResponseBuilder.buildResponse().status(200).body({ completed: true });
+    return ResponseBuilder.buildResponse()
+      .status(200)
+      .body({ completed: failedNodes.length === 0, failed_nodes: failedNodes });
+  }
+
+  @Validate(CrowdSecClusterMachineCancelDto)
+  public async cancelMachineInstallation(req: Request): Promise<ResponseBuilder> {
+    const nodes = await this.getAuthorizedNodes(req, false);
+    const startedNodeIds: number[] = req.body.startedNodeIds;
+    if (
+      !Array.isArray(startedNodeIds) ||
+      new Set(startedNodeIds).size !== startedNodeIds.length ||
+      startedNodeIds.some((id) => !nodes.some((node) => node.id === id))
+    ) {
+      throw new HttpException('Invalid CrowdSec Machine cancellation nodes', 422);
+    }
+    const channel = await Channel.fromRequest(req);
+    channel.emit(
+      'message',
+      new ProgressPayload('start', false, 'Cancelling CrowdSec Machine installation'),
+    );
+    const lapiService = this.lapiService();
+    const repository = new CrowdSecInstallationRepository(db.getSource().manager);
+    let centralNodes: CentralLapiNode[] | undefined;
+    if (startedNodeIds.length && req.body.centralFirewallId !== undefined) {
+      try {
+        centralNodes = (await this.getExternalCentralLapiTarget(req.body.centralFirewallId, nodes))
+          .centralLapiNodes;
+      } catch {
+        centralNodes = undefined;
+      }
+    }
+    const failedNodes: { firewall_id: number; name: string; error: string }[] = [];
+    for (const id of [...startedNodeIds].reverse()) {
+      const node = nodes.find((candidate) => candidate.id === id)!;
+      try {
+        const installation = await repository.findByFirewallId(id);
+        if (
+          installation &&
+          (installation.mode !== CrowdSecInstallationMode.Machine ||
+            installation.centralFirewallId !== (req.body.centralFirewallId ?? null))
+        ) {
+          throw new Error('CrowdSec node has an incompatible existing installation');
+        }
+        const machineName =
+          installation?.machineName ?? CrowdSecLapiSharedService.machineNameForFirewall(node);
+        let centralCleanupFailed = !centralNodes?.length;
+        if (centralNodes?.length) {
+          for (const central of centralNodes) {
+            try {
+              const bouncers = await central.communication.getCrowdSecBouncers();
+              if (bouncers.bouncers.some((bouncer) => bouncer.name === machineName)) {
+                if (!(await lapiService.cleanupBouncer([central], machineName)).completed)
+                  centralCleanupFailed = true;
+              }
+              const machines = await central.communication.getCrowdSecLapiMachines();
+              if (machines.machines.some((machine) => machine.name === machineName)) {
+                if (!(await lapiService.cleanupMachine([central], machineName)).completed)
+                  centralCleanupFailed = true;
+              }
+            } catch {
+              centralCleanupFailed = true;
+            }
+          }
+        }
+        await (
+          await CrowdSecLapiSharedService.agentCommunication(node, false)
+        ).uninstallCrowdSec(true, channel);
+        await repository.removeByFirewallId(id);
+        await new FirewallRepository(db.getSource().manager).setCrowdSecCompatibility(node, false);
+        if (centralCleanupFailed) {
+          throw new Error(
+            'Central CrowdSec Machine and Bouncer cleanup could not be confirmed; check the central LAPI manually',
+          );
+        }
+      } catch (error) {
+        failedNodes.push({
+          firewall_id: id,
+          name: node.name,
+          error: error instanceof Error ? error.message : 'CrowdSec cleanup failed',
+        });
+      }
+    }
+    channel.emit(
+      'message',
+      new ProgressPayload(
+        'end',
+        false,
+        failedNodes.length
+          ? 'CrowdSec cancellation cleanup failed'
+          : 'CrowdSec cancellation finished',
+      ),
+    );
+    return ResponseBuilder.buildResponse()
+      .status(200)
+      .body({ completed: failedNodes.length === 0, failed_nodes: failedNodes });
   }
 
   @Validate(CrowdSecClusterLapiConnectivityDto)
@@ -2811,6 +3088,7 @@ export class CrowdSecClusterController extends Controller {
     const results: ClusterMachineNodeResult[] = [];
     const completedAllNodes = await this.runSequentialNodeOperations(nodes, async (node) => {
       const machineName = CrowdSecLapiSharedService.machineNameForFirewall(node);
+      let installationStarted = false;
       channel.emit(
         'message',
         new ProgressPayload('info', false, `Installing CrowdSec Machine on node '${node.name}'`),
@@ -2820,6 +3098,7 @@ export class CrowdSecClusterController extends Controller {
         const communication = await CrowdSecLapiSharedService.agentCommunication(node, false);
         const backend =
           (await Firewall.getCrowdSecFirewallBouncerBackend(node.fwCloudId, node.id)) ?? 'iptables';
+        installationStarted = true;
         const machine = await communication.installCrowdSecMachine(
           {
             machineName,
@@ -2890,6 +3169,7 @@ export class CrowdSecClusterController extends Controller {
           name: node.name,
           machine_name: machineName,
           status: 'failed',
+          installation_started: installationStarted,
           error: error instanceof Error ? error.message : 'CrowdSec Machine installation failed',
         });
         channel.emit(
@@ -2988,6 +3268,7 @@ export class CrowdSecClusterController extends Controller {
         .slice(1)
         .every(
           ({ installation }) =>
+            installation === null ||
             installation?.mode === CrowdSecInstallationMode.Lapi ||
             installation?.mode === CrowdSecInstallationMode.Machine,
         )
