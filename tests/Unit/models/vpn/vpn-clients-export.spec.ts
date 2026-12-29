@@ -192,4 +192,19 @@ describe('VPN client CSV formatting', () => {
     const csv = vpnClientsToCSV([{ ...client, cn: '=1+1', addresses: [] }]);
     assert.equal(csv, csvHeader + "11,'=1+1,,,Yes,2024-01-01 10:00:00,2024-02-02 11:00:00,\r\n");
   });
+
+  it('formats all dates in the requested zone, including a date change at midnight', () => {
+    const datedClient = {
+      ...client,
+      cn: 'Office',
+      addresses: [],
+      createdAt: '2024-01-15T10:00:00.000Z',
+      modifiedAt: '2024-07-15T10:00:00.123Z',
+      lastAccessAt: '2024-07-15T22:00:00.000Z',
+    };
+    assert.equal(
+      vpnClientsToCSV([datedClient], 'en', 'Europe/Madrid'),
+      csvHeader + '11,Office,,,Yes,15/01/2024 11:00:00,15/07/2024 12:00:00,16/07/2024 00:00:00\r\n',
+    );
+  });
 });
