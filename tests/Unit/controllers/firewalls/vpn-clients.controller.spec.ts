@@ -25,9 +25,11 @@ describe('VPN client list and download', () => {
   afterEach(() => sinon.restore());
 
   function setup(role: number, fwClouds: { id: number }[], clients: ClientRow[] = []) {
-    const query = sinon.stub();
-    query.withArgs(sinon.match('VPN.id = ?')).resolves([{ id: 10, name: 'server' }]);
-    query.withArgs(sinon.match('SELECT VPN.id, CRT.cn')).resolves(clients);
+    const server = { serverId: 10, serverName: 'server' };
+    const rows = clients.length
+      ? clients.map((client) => ({ ...server, ...client }))
+      : [{ ...server, id: null }];
+    const query = sinon.stub().resolves(rows);
     sinon.stub(db, 'getSource').returns({
       query,
       manager: {
@@ -60,12 +62,14 @@ describe('VPN client list and download', () => {
 
   for (const protocol of ['openvpn', 'wireguard', 'ipsec']) {
     it(`${protocol}: allows members to view and download an empty list`, async () => {
-      const { controller, response } = setup(0, [{ id: 1 }]);
+      const { controller, query, response } = setup(0, [{ id: 1 }]);
       await controller.index(request(protocol));
+      sinon.assert.calledOnce(query);
       sinon.assert.calledWithExactly(response.status, 200);
       sinon.assert.calledWithExactly(response.body, []);
 
       await controller.download(request(protocol));
+      sinon.assert.calledTwice(query);
       sinon.assert.calledTwice(response.status);
       const [content, filename, contentType] = response.downloadContent.firstCall.args;
       assert.equal(content, csvHeader);
