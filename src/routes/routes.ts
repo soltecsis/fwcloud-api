@@ -985,6 +985,9 @@ export class Routes extends RouteCollection {
               .post('/machines/install', CrowdSecClusterController, 'installMachine')
               .name('fwclouds.clusters.system.crowdsec.machines.install');
             router
+              .post('/machines/cancel', CrowdSecClusterController, 'cancelMachineInstallation')
+              .name('fwclouds.clusters.system.crowdsec.machines.cancel');
+            router
               .get('/collections', CrowdSecClusterController, 'collections')
               .name('fwclouds.clusters.system.crowdsec.collections.index');
             router
