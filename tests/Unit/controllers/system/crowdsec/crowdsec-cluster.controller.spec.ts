@@ -444,10 +444,356 @@ describe(describeName(CrowdSecClusterController.name + ' Unit Tests'), () => {
         name: secondNode.name,
         lapi_url: lapiUrl,
         reachable: false,
+        status: 'failed',
         error_code: 'CROWDSEC_LAPI_CONNECTION_REFUSED',
         message: 'CrowdSec Local API connection was refused',
       },
     ]);
+  });
+
+  it('should offer recovery when master installation fails before it is saved', async () => {
+    firstNode.fwmaster = 1;
+    sinon
+      .stub(firstCommunication, 'installCrowdSec')
+      .rejects(new Error('Master installation failed'));
+    const installSlave = sinon.stub(secondCommunication, 'installCrowdSecMachine');
+
+    const response = await controller.installLapiMaster(
+      request({ lapiUrl: 'http://192.0.2.11:8080' }),
+    );
+
+    expect(response.toJSON().data).to.deep.include({
+      completed: false,
+      master_preparation_failed: true,
+      master_installation_started: true,
+      master_installation_persisted: false,
+    });
+    expect((response.toJSON().data as any).lapi_master.error).to.equal(
+      'Master installation failed',
+    );
+    expect(installSlave.notCalled).to.be.true;
+  });
+
+  it('should retry a partial master after uninstalling its remains', async () => {
+    firstNode.fwmaster = 1;
+    const uninstall = sinon.stub(firstCommunication, 'uninstallCrowdSec').resolves({});
+    const install = sinon.stub(firstCommunication, 'installCrowdSec').resolves({});
+    sinon.stub(firstCommunication, 'configureCrowdSecCentralLapi').resolves({});
+    sinon
+      .stub(CrowdSecInstallationRepository.prototype, 'saveLapiInstallation')
+      .resolves(lapiInstallation(firstNode.id));
+    sinon.stub(secondCommunication, 'checkCrowdSecLapiConnectivity').resolves({
+      lapi_url: 'http://192.0.2.11:8080',
+      reachable: false,
+      message: 'CrowdSec Local API is unreachable',
+    });
+
+    const response = await controller.installLapiMaster(
+      request({
+        lapiUrl: 'http://192.0.2.11:8080',
+        retryMasterPartial: true,
+      }),
+    );
+
+    expect(uninstall.calledOnce && uninstall.calledBefore(install)).to.be.true;
+    expect(response.toJSON().data).to.include({ completed: false, connectivity_verified: false });
+  });
+
+  it('should offer recovery when preparation fails after saving the master', async () => {
+    firstNode.fwmaster = 1;
+    let masterInstallation: CrowdSecInstallation | null = null;
+    findByFirewallIdStub.withArgs(firstNode.id).callsFake(async () => masterInstallation);
+    sinon.stub(firstCommunication, 'installCrowdSec').resolves({});
+    sinon
+      .stub(CrowdSecInstallationRepository.prototype, 'saveLapiInstallation')
+      .callsFake(async () => {
+        masterInstallation = lapiInstallation(firstNode.id);
+        return masterInstallation;
+      });
+    sinon
+      .stub(firstCommunication, 'configureCrowdSecCentralLapi')
+      .rejects(new Error('Listener failed'));
+    const installSlave = sinon.stub(secondCommunication, 'installCrowdSecMachine');
+
+    const response = await controller.installLapiMaster(
+      request({ lapiUrl: 'http://192.0.2.11:8080' }),
+    );
+
+    expect(response.toJSON().data).to.deep.include({
+      completed: false,
+      master_preparation_failed: true,
+      master_installation_started: true,
+      master_installation_persisted: true,
+    });
+    expect(installSlave.notCalled).to.be.true;
+  });
+
+  it('should retry preparation without reinstalling a saved master', async () => {
+    firstNode.fwmaster = 1;
+    findByFirewallIdStub.withArgs(firstNode.id).resolves(lapiInstallation(firstNode.id));
+    const install = sinon.stub(firstCommunication, 'installCrowdSec');
+    const uninstall = sinon.stub(firstCommunication, 'uninstallCrowdSec');
+    const configure = sinon.stub(firstCommunication, 'configureCrowdSecCentralLapi');
+    configure.onFirstCall().rejects(new Error('Listener failed'));
+    configure.onSecondCall().resolves({});
+    sinon.stub(secondCommunication, 'checkCrowdSecLapiConnectivity').resolves({
+      lapi_url: 'http://192.0.2.11:8080',
+      reachable: false,
+      message: 'CrowdSec Local API is unreachable',
+    });
+
+    const first = await controller.installLapiMaster(
+      request({ lapiUrl: 'http://192.0.2.11:8080' }),
+    );
+    const retry = await controller.installLapiMaster(
+      request({ lapiUrl: 'http://192.0.2.11:8080' }),
+    );
+
+    expect(first.toJSON().data).to.include({
+      master_preparation_failed: true,
+      master_installation_persisted: true,
+    });
+    expect(retry.toJSON().data).to.include({ completed: false, connectivity_verified: false });
+    expect(install.notCalled && uninstall.notCalled).to.be.true;
+  });
+
+  it('should cancel a partially installed master without an installation record', async () => {
+    firstNode.fwmaster = 1;
+    const uninstallMaster = sinon.stub(firstCommunication, 'uninstallCrowdSec').resolves({});
+    const uninstallSlave = sinon.stub(secondCommunication, 'uninstallCrowdSec');
+    sinon.stub(CrowdSecInstallationRepository.prototype, 'removeByFirewallId').resolves();
+
+    const response = await controller.cancelLapiMasterTopology(
+      request({
+        confirm: true,
+        startedNodeIds: [],
+        masterStarted: true,
+      }),
+    );
+
+    expect(uninstallMaster.calledOnce).to.be.true;
+    expect(uninstallSlave.notCalled).to.be.true;
+    expect(response.toJSON().data).to.deep.equal({ completed: true, failed_nodes: [] });
+  });
+
+  it('should not uninstall a master if installation never started', async () => {
+    firstNode.fwmaster = 1;
+    const uninstallMaster = sinon.stub(firstCommunication, 'uninstallCrowdSec');
+    const response = await controller.cancelLapiMasterTopology(
+      request({
+        confirm: true,
+        startedNodeIds: [],
+        masterStarted: false,
+      }),
+    );
+    expect(uninstallMaster.notCalled).to.be.true;
+    expect(response.toJSON().data).to.deep.equal({ completed: true, failed_nodes: [] });
+  });
+
+  for (const reachableOnRetry of [true, false]) {
+    it(`should ${reachableOnRetry ? 'resume installation' : 'remain pending'} when retrying slave connectivity`, async () => {
+      firstNode.fwmaster = 1;
+      const lapiUrl = 'http://192.0.2.11:8080';
+      let masterInstallation: CrowdSecInstallation | null = null;
+      findByFirewallIdStub.withArgs(firstNode.id).callsFake(async () => masterInstallation);
+      const installMaster = sinon.stub(firstCommunication, 'installCrowdSec').resolves({});
+      sinon.stub(firstCommunication, 'configureCrowdSecCentralLapi').resolves({});
+      const saveMaster = sinon
+        .stub(CrowdSecInstallationRepository.prototype, 'saveLapiInstallation')
+        .callsFake(async () => {
+          masterInstallation = lapiInstallation(firstNode.id);
+          return masterInstallation;
+        });
+      const checkConnectivity = sinon.stub(secondCommunication, 'checkCrowdSecLapiConnectivity');
+      checkConnectivity.onFirstCall().resolves({
+        lapi_url: lapiUrl,
+        reachable: false,
+        message: 'CrowdSec Local API connection was refused',
+      });
+      checkConnectivity.onSecondCall().resolves({
+        lapi_url: lapiUrl,
+        reachable: reachableOnRetry,
+        message: reachableOnRetry
+          ? 'CrowdSec Local API is reachable'
+          : 'CrowdSec Local API connection was refused',
+      });
+      const installSlave = sinon.stub(secondCommunication, 'installCrowdSecMachine').resolves({
+        installation_state: 'pending_validation',
+      });
+      const activateSlave = sinon.stub(secondCommunication, 'activateCrowdSecMachine').resolves({});
+
+      const initial = await controller.installLapiMaster(request({ lapiUrl }));
+      expect(initial.toJSON().data).to.include({ completed: false, connectivity_verified: false });
+      expect(installSlave.notCalled).to.be.true;
+
+      const retry = await controller.installLapiMaster(request({ lapiUrl }));
+
+      expect(installMaster.calledOnce).to.be.true;
+      expect(saveMaster.calledOnce).to.be.true;
+      expect(checkConnectivity.calledTwice).to.be.true;
+      expect(retry.toJSON().data).to.include({ completed: reachableOnRetry });
+      if (reachableOnRetry) {
+        expect(installSlave.calledOnce).to.be.true;
+        expect(activateSlave.calledOnce).to.be.true;
+        expect(saveMachineInstallationStub.calledOnce).to.be.true;
+      } else {
+        expect(installSlave.notCalled).to.be.true;
+        expect(activateSlave.notCalled).to.be.true;
+        expect(saveMachineInstallationStub.notCalled).to.be.true;
+        expect(retry.toJSON().data).to.include({ connectivity_verified: false });
+      }
+    });
+  }
+
+  it('should return pending slaves when a Machine installation fails', async () => {
+    firstNode.fwmaster = 1;
+    const pendingNode = firewall(13, 'cluster-pending', 5);
+    (controller as any)._cluster.firewalls.push(pendingNode);
+    sinon.stub(firstCommunication, 'installCrowdSec').resolves({});
+    sinon.stub(firstCommunication, 'configureCrowdSecCentralLapi').resolves({});
+    sinon
+      .stub(CrowdSecInstallationRepository.prototype, 'saveLapiInstallation')
+      .resolves(lapiInstallation(firstNode.id));
+    sinon.stub(controller as any, 'checkLapiConnectivityForNodes').resolves([
+      { firewall_id: secondNode.id, name: secondNode.name, reachable: true },
+      { firewall_id: pendingNode.id, name: pendingNode.name, reachable: true },
+    ]);
+    sinon.stub(secondCommunication, 'installCrowdSecMachine').rejects(new Error('install failed'));
+
+    const response = await controller.installLapiMaster(
+      request({ lapiUrl: 'http://192.0.2.11:8080' }),
+    );
+
+    expect((response.toJSON().data as any).nodes).to.deep.equal([
+      {
+        firewall_id: secondNode.id,
+        name: secondNode.name,
+        machine_name: 'cluster-slave',
+        status: 'failed',
+        installation_started: true,
+        error: 'install failed',
+      },
+      {
+        firewall_id: pendingNode.id,
+        name: pendingNode.name,
+        machine_name: 'cluster-pending',
+        status: 'pending',
+      },
+    ]);
+  });
+
+  it('should retry only incomplete slaves and replace partial registrations on the failed node', async () => {
+    firstNode.fwmaster = 1;
+    const failedNode = firewall(13, 'cluster-failed', 5);
+    const pendingNode = firewall(14, 'cluster-pending', 5);
+    const failedCommunication = communication('https', '192.0.2.13');
+    const pendingCommunication = communication('https', '192.0.2.14');
+    (failedNode as any).getCommunication = async () => failedCommunication;
+    (pendingNode as any).getCommunication = async () => pendingCommunication;
+    (controller as any)._cluster.firewalls.push(failedNode, pendingNode);
+    findByFirewallIdStub.withArgs(firstNode.id).resolves(lapiInstallation(firstNode.id));
+    findByFirewallIdStub.withArgs(secondNode.id).resolves(
+      Object.assign(new CrowdSecInstallation(), {
+        mode: CrowdSecInstallationMode.Machine,
+        centralFirewallId: firstNode.id,
+        localRemediation: true,
+      }),
+    );
+    sinon.stub(firstCommunication, 'configureCrowdSecCentralLapi').resolves({});
+    const check = sinon.stub(controller as any, 'checkLapiConnectivityForNodes').resolves([
+      { firewall_id: failedNode.id, name: failedNode.name, reachable: true },
+      { firewall_id: pendingNode.id, name: pendingNode.name, reachable: true },
+    ]);
+    sinon.stub(firstCommunication, 'getCrowdSecBouncers').resolves({
+      bouncers: [{ name: 'cluster-failed' } as any],
+    });
+    sinon.stub(firstCommunication, 'getCrowdSecLapiMachines').resolves({
+      machines: [{ name: 'cluster-failed', state: 'validated' }],
+    });
+    const removeBouncer = sinon.stub(firstCommunication, 'removeCrowdSecBouncer').resolves({});
+    const removeMachine = sinon.stub(firstCommunication, 'removeCrowdSecLapiMachine').resolves({});
+    const completedInstall = sinon.stub(secondCommunication, 'installCrowdSecMachine');
+    const failedInstall = sinon.stub(failedCommunication, 'installCrowdSecMachine').resolves({});
+    const pendingInstall = sinon.stub(pendingCommunication, 'installCrowdSecMachine').resolves({});
+    sinon.stub(failedCommunication, 'activateCrowdSecMachine').resolves({});
+    sinon.stub(pendingCommunication, 'activateCrowdSecMachine').resolves({});
+
+    const response = await controller.installLapiMaster(
+      request({
+        lapiUrl: 'http://192.0.2.11:8080',
+        retryNodeIds: [failedNode.id, pendingNode.id],
+        retryFailedNodeId: failedNode.id,
+      }),
+    );
+
+    expect(response.toJSON().data).to.include({ completed: true });
+    expect(check.firstCall.args[0].map((node: Firewall) => node.id)).to.deep.equal([
+      failedNode.id,
+      pendingNode.id,
+    ]);
+    expect(completedInstall.notCalled).to.be.true;
+    expect(removeBouncer.calledOnceWithExactly('cluster-failed')).to.be.true;
+    expect(removeMachine.calledOnceWithExactly('cluster-failed')).to.be.true;
+    expect(failedInstall.calledBefore(pendingInstall)).to.be.true;
+    expect(pendingInstall.calledOnce).to.be.true;
+  });
+
+  it('should reject a retry that includes a completed Machine', async () => {
+    firstNode.fwmaster = 1;
+    findByFirewallIdStub.withArgs(firstNode.id).resolves(lapiInstallation(firstNode.id));
+    findByFirewallIdStub.withArgs(secondNode.id).resolves(
+      Object.assign(new CrowdSecInstallation(), {
+        mode: CrowdSecInstallationMode.Machine,
+        centralFirewallId: firstNode.id,
+        localRemediation: true,
+      }),
+    );
+    const install = sinon.stub(secondCommunication, 'installCrowdSecMachine');
+
+    await expect(
+      controller.installLapiMaster(
+        request({
+          lapiUrl: 'http://192.0.2.11:8080',
+          retryNodeIds: [secondNode.id],
+          retryFailedNodeId: secondNode.id,
+        }),
+      ),
+    ).to.be.rejectedWith('Invalid CrowdSec Cluster topology retry nodes');
+    expect(install.notCalled).to.be.true;
+  });
+
+  it('should stop retrying if partial Bouncer cleanup fails', async () => {
+    firstNode.fwmaster = 1;
+    findByFirewallIdStub.withArgs(firstNode.id).resolves(lapiInstallation(firstNode.id));
+    sinon.stub(firstCommunication, 'configureCrowdSecCentralLapi').resolves({});
+    sinon.stub(secondCommunication, 'checkCrowdSecLapiConnectivity').resolves({
+      reachable: true,
+      message: 'CrowdSec Local API is reachable',
+    });
+    sinon.stub(firstCommunication, 'getCrowdSecBouncers').resolves({
+      bouncers: [{ name: 'cluster-slave' } as any],
+    });
+    sinon.stub(firstCommunication, 'removeCrowdSecBouncer').rejects(new Error('cleanup failed'));
+    const install = sinon.stub(secondCommunication, 'installCrowdSecMachine');
+
+    const response = await controller.installLapiMaster(
+      request({
+        lapiUrl: 'http://192.0.2.11:8080',
+        retryNodeIds: [secondNode.id],
+        retryFailedNodeId: secondNode.id,
+      }),
+    );
+
+    expect(response.toJSON().data).to.include({ completed: false });
+    expect((response.toJSON().data as any).nodes).to.deep.include({
+      firewall_id: secondNode.id,
+      name: secondNode.name,
+      machine_name: 'cluster-slave',
+      status: 'failed',
+      installation_started: false,
+      error: 'cleanup failed',
+    });
+    expect(install.notCalled).to.be.true;
   });
 
   it('should reject a topology LAPI URL outside the current Cluster', async () => {
@@ -521,6 +867,7 @@ describe(describeName(CrowdSecClusterController.name + ' Unit Tests'), () => {
       name: secondNode.name,
       machine_name: 'cluster-slave',
       status: 'failed',
+      installation_started: true,
       error: 'Node unavailable',
     });
   });
@@ -552,6 +899,7 @@ describe(describeName(CrowdSecClusterController.name + ' Unit Tests'), () => {
       name: secondNode.name,
       machine_name: 'cluster-slave',
       status: 'failed',
+      installation_started: false,
       error: 'CrowdSec Cluster topology contains an incompatible slave node',
     });
   });
@@ -561,15 +909,128 @@ describe(describeName(CrowdSecClusterController.name + ' Unit Tests'), () => {
     findByFirewallIdStub.withArgs(firstNode.id).resolves(lapiInstallation(firstNode.id));
     const removeMachine = sinon.stub(firstCommunication, 'removeCrowdSecLapiMachine').resolves({});
     const removeBouncer = sinon.stub(firstCommunication, 'removeCrowdSecBouncer').resolves({});
+    sinon
+      .stub(firstCommunication, 'getCrowdSecBouncers')
+      .resolves({ bouncers: [{ name: 'cluster-slave' }] } as any);
+    sinon
+      .stub(firstCommunication, 'getCrowdSecLapiMachines')
+      .resolves({ machines: [{ name: 'cluster-slave' }] } as any);
     const uninstallSlave = sinon.stub(secondCommunication, 'uninstallCrowdSec').resolves({});
     sinon.stub(firstCommunication, 'uninstallCrowdSec').resolves({});
     sinon.stub(CrowdSecInstallationRepository.prototype, 'removeByFirewallId').resolves();
 
-    await controller.cancelLapiMasterTopology(request({ confirm: true }));
+    await controller.cancelLapiMasterTopology(
+      request({ confirm: true, startedNodeIds: [secondNode.id] }),
+    );
 
     expect(removeMachine.calledOnceWithExactly('cluster-slave')).to.equal(true);
     expect(removeBouncer.calledOnceWithExactly('cluster-slave')).to.be.true;
     expect(uninstallSlave.calledOnce).to.be.true;
+  });
+
+  it('should cancel topology nodes in reverse initial installation order', async () => {
+    firstNode.fwmaster = 1;
+    const thirdNode = firewall(13, 'cluster-slave-2', 5);
+    const thirdCommunication = communication('https', '192.0.2.13');
+    (thirdNode as any).getCommunication = async () => thirdCommunication;
+    (controller as any)._cluster.firewalls.push(thirdNode);
+    findByFirewallIdStub.withArgs(firstNode.id).resolves(lapiInstallation(firstNode.id));
+    sinon.stub(firstCommunication, 'removeCrowdSecLapiMachine').resolves({});
+    sinon.stub(firstCommunication, 'removeCrowdSecBouncer').resolves({});
+    sinon.stub(firstCommunication, 'getCrowdSecBouncers').resolves({ bouncers: [] });
+    sinon.stub(firstCommunication, 'getCrowdSecLapiMachines').resolves({ machines: [] });
+    const uninstallFirstSlave = sinon.stub(secondCommunication, 'uninstallCrowdSec').resolves({});
+    const uninstallSecondSlave = sinon.stub(thirdCommunication, 'uninstallCrowdSec').resolves({});
+    const uninstallMaster = sinon.stub(firstCommunication, 'uninstallCrowdSec').resolves({});
+    sinon.stub(CrowdSecInstallationRepository.prototype, 'removeByFirewallId').resolves();
+
+    await controller.cancelLapiMasterTopology(
+      request({ confirm: true, startedNodeIds: [secondNode.id, thirdNode.id] }),
+    );
+
+    expect(uninstallSecondSlave.calledOnce).to.be.true;
+    expect(uninstallFirstSlave.calledOnce).to.be.true;
+    expect(uninstallMaster.calledOnce).to.be.true;
+    expect(uninstallSecondSlave.calledBefore(uninstallFirstSlave)).to.be.true;
+    expect(uninstallFirstSlave.calledBefore(uninstallMaster)).to.be.true;
+  });
+
+  it('should not uninstall topology nodes that did not start', async () => {
+    firstNode.fwmaster = 1;
+    findByFirewallIdStub.withArgs(firstNode.id).resolves(lapiInstallation(firstNode.id));
+    const uninstallSlave = sinon.stub(secondCommunication, 'uninstallCrowdSec').resolves({});
+    const uninstallMaster = sinon.stub(firstCommunication, 'uninstallCrowdSec').resolves({});
+    sinon.stub(CrowdSecInstallationRepository.prototype, 'removeByFirewallId').resolves();
+
+    const response = await controller.cancelLapiMasterTopology(
+      request({ confirm: true, startedNodeIds: [] }),
+    );
+
+    expect(uninstallSlave.called).to.be.false;
+    expect(uninstallMaster.calledOnce).to.be.true;
+    expect(response.toJSON().data).to.deep.equal({ completed: true, failed_nodes: [] });
+  });
+
+  it('should report a failed slave cleanup and continue with the master', async () => {
+    firstNode.fwmaster = 1;
+    findByFirewallIdStub.withArgs(firstNode.id).resolves(lapiInstallation(firstNode.id));
+    sinon.stub(firstCommunication, 'getCrowdSecBouncers').resolves({ bouncers: [] });
+    sinon.stub(firstCommunication, 'getCrowdSecLapiMachines').resolves({ machines: [] });
+    sinon.stub(secondCommunication, 'uninstallCrowdSec').rejects(new Error('Uninstall failed'));
+    const uninstallMaster = sinon.stub(firstCommunication, 'uninstallCrowdSec').resolves({});
+    sinon.stub(CrowdSecInstallationRepository.prototype, 'removeByFirewallId').resolves();
+
+    const response = await controller.cancelLapiMasterTopology(
+      request({ confirm: true, startedNodeIds: [secondNode.id] }),
+    );
+
+    expect(uninstallMaster.calledOnce).to.be.true;
+    expect(response.toJSON().data).to.deep.equal({
+      completed: false,
+      failed_nodes: [
+        { firewall_id: secondNode.id, name: secondNode.name, error: 'Uninstall failed' },
+      ],
+    });
+  });
+
+  it('should cancel selected Machines in reverse order without touching pending nodes', async () => {
+    const pendingNode = firewall(13, 'cluster-pending', 5);
+    const pendingCommunication = communication('https', '192.0.2.13');
+    (pendingNode as any).getCommunication = async () => pendingCommunication;
+    (controller as any)._cluster.firewalls.push(pendingNode);
+    sinon.stub(centralCommunication, 'getCrowdSecBouncers').resolves({ bouncers: [] });
+    sinon.stub(centralCommunication, 'getCrowdSecLapiMachines').resolves({ machines: [] });
+    const first = sinon.stub(firstCommunication, 'uninstallCrowdSec').resolves({});
+    const second = sinon.stub(secondCommunication, 'uninstallCrowdSec').resolves({});
+    const pending = sinon.stub(pendingCommunication, 'uninstallCrowdSec').resolves({});
+    sinon.stub(CrowdSecInstallationRepository.prototype, 'removeByFirewallId').resolves();
+
+    const response = await controller.cancelMachineInstallation(
+      request({
+        confirm: true,
+        startedNodeIds: [firstNode.id, secondNode.id],
+        centralFirewallId: centralFirewall.id,
+      }),
+    );
+
+    expect(second.calledBefore(first)).to.be.true;
+    expect(pending.notCalled).to.be.true;
+    expect(response.toJSON().data).to.deep.equal({ completed: true, failed_nodes: [] });
+  });
+
+  it('should report external LAPI cleanup as unconfirmed while removing the local Machine', async () => {
+    const uninstall = sinon.stub(firstCommunication, 'uninstallCrowdSec').resolves({});
+    sinon.stub(CrowdSecInstallationRepository.prototype, 'removeByFirewallId').resolves();
+    const response = await controller.cancelMachineInstallation(
+      request({
+        confirm: true,
+        startedNodeIds: [firstNode.id],
+      }),
+    );
+
+    expect(uninstall.calledOnce).to.be.true;
+    expect((response.toJSON().data as any).completed).to.be.false;
+    expect((response.toJSON().data as any).failed_nodes[0].firewall_id).to.equal(firstNode.id);
   });
 
   it('should require confirmation before changing cluster nodes without LAPI connectivity', async () => {
@@ -668,6 +1129,7 @@ describe(describeName(CrowdSecClusterController.name + ' Unit Tests'), () => {
           name: secondNode.name,
           machine_name: 'cluster-slave',
           status: 'failed',
+          installation_started: true,
           error: 'Node unavailable',
         },
       ],

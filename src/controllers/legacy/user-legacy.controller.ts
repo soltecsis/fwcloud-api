@@ -179,7 +179,7 @@ export class UserLegacyController {
   /**
    * Create new user.
    * @summary New user.
-   * @example requestBody { "customer": 2, "name": "My Personal Name", "email": "info@fwcloud.net", "username": "fwcusr", "password": "mysecret", "enabled": 1, "role": 1, "allowed_from": "10.99.4.10,192.168.1.1" }
+   * @example requestBody { "customer": 2, "name": "My Personal Name", "email": "info@fwcloud.net", "username": "fwcusr", "password": "Example1!", "enabled": 1, "role": 1, "allowed_from": "10.99.4.10,192.168.1.1" }
    */
   @Post('/')
   @Security({ sessionCookie: [], confirmToken: [] })
@@ -201,7 +201,7 @@ export class UserLegacyController {
   /**
    * Update user's data.
    * @summary Update user.
-   * @example requestBody { "customer": 2, "name": "My Personal Name", "email": "info@fwcloud.net", "username": "fwcloud", "password": "mysecret", "enabled": 1, "role": 1, "allowed_from": "10.99.4.10,192.168.1.1" }
+   * @example requestBody { "customer": 2, "name": "My Personal Name", "email": "info@fwcloud.net", "username": "fwcloud", "password": "Example1!", "enabled": 1, "role": 1, "allowed_from": "10.99.4.10,192.168.1.1" }
    */
   @Put('/')
   @Security({ sessionCookie: [], confirmToken: [] })
@@ -214,7 +214,7 @@ export class UserLegacyController {
   /**
    * Modify the password of the logged user.
    * @summary Modify logged user password.
-   * @example requestBody { "password": "mynewsecrec" }
+   * @example requestBody { "password": "NewExample2!" }
    */
   @Put('changepass')
   @Security({ sessionCookie: [], confirmToken: [] })

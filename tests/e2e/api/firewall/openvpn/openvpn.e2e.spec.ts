@@ -17,6 +17,7 @@ import * as fs from 'fs-extra';
 import { InstallerGenerator } from '../../../../../src/openvpn-installer/installer-generator';
 import { FwCloudFactory, FwCloudProduct } from '../../../../utils/fwcloud-factory';
 import { OpenVPNStatusHistoryService } from '../../../../../src/models/vpn/openvpn/status/openvpn-status-history.service';
+import { OpenVPNStatusHistory } from '../../../../../src/models/vpn/openvpn/status/openvpn-status-history';
 import db from '../../../../../src/database/database-manager';
 
 describe(describeName('OpenVPN E2E Tests'), () => {
@@ -80,6 +81,82 @@ describe(describeName('OpenVPN E2E Tests'), () => {
   });
 
   describe('OpenVPNController', () => {
+    it('uses the latest client access for this server in the list and CSV', async () => {
+      const otherServer = await manager.getRepository(OpenVPN).save({
+        parentId: null,
+        firewallId: firewall.id,
+        crtId: serverOpenVPN.crtId,
+      });
+      const latestAccess = Date.parse('2024-03-03T12:00:00Z') / 1000;
+      const historyEntry = (
+        name: string,
+        connectedAtTimestampInSeconds: number,
+        timestampInSeconds = latestAccess + 20,
+        openVPNServerId = serverOpenVPN.id,
+      ) => ({
+        name,
+        openVPNServerId,
+        connectedAtTimestampInSeconds,
+        timestampInSeconds,
+        address: '1.1.1.1',
+        bytesReceived: '0',
+        bytesSent: '0',
+      });
+      await manager
+        .getRepository(OpenVPNStatusHistory)
+        .insert([
+          historyEntry('OpenVPN-Cli-1', latestAccess, latestAccess + 10),
+          historyEntry('OpenVPN-Cli-1', latestAccess - 1),
+          historyEntry('Retired-OpenVPN-Client', latestAccess + 1),
+          historyEntry('OpenVPN-Cli-1', latestAccess + 1, latestAccess + 20, otherServer.id),
+          historyEntry('OpenVPN-Cli-2', 0),
+        ]);
+
+      const params = { fwcloud: fwCloud.id, firewall: firewall.id, openvpn: serverOpenVPN.id };
+      const list = await request(app.express)
+        .get(_URL().getURL('fwclouds.firewalls.openvpns.clients.index', params))
+        .set('Cookie', [attachSession(adminUserSessionId)])
+        .expect(200);
+      expect(list.body.data.map(({ cn, lastAccessAt }) => [cn, lastAccessAt])).to.deep.equal([
+        ['OpenVPN-Cli-1', '2024-03-03T12:00:00.000Z'],
+        ['OpenVPN-Cli-2', null],
+        ['Other-OpenVPN-Client', null],
+      ]);
+
+      const csv = await request(app.express)
+        .get(_URL().getURL('fwclouds.firewalls.openvpns.clients.download', params))
+        .set('Cookie', [attachSession(adminUserSessionId)])
+        .set('Accept-Language', 'en')
+        .expect(200);
+      const [, ...rows] = csv.text.trimEnd().split('\r\n');
+      expect(rows.map((row) => row.slice(row.lastIndexOf(',') + 1))).to.deep.equal([
+        '2024-03-03 12:00:00',
+        '',
+        '',
+      ]);
+
+      const emptyList = await request(app.express)
+        .get(
+          _URL().getURL('fwclouds.firewalls.openvpns.clients.index', {
+            ...params,
+            openvpn: otherServer.id,
+          }),
+        )
+        .set('Cookie', [attachSession(adminUserSessionId)])
+        .expect(200);
+      expect(emptyList.body.data).to.deep.equal([]);
+
+      await request(app.express)
+        .get(
+          _URL().getURL('fwclouds.firewalls.openvpns.clients.index', {
+            ...params,
+            openvpn: openvpn.id,
+          }),
+        )
+        .set('Cookie', [attachSession(adminUserSessionId)])
+        .expect(404);
+    });
+
     describe('OpenVPNController@installer', () => {
       it('guest user should not generate an installer', async () => {
         return await request(app.express)

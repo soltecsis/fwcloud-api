@@ -38,7 +38,12 @@ sharedSchema.id = Joi.number().integer().min(1);
 sharedSchema.mark_id = Joi.number().integer().min(0);
 
 sharedSchema.username = Joi.string().alphanum().min(3).max(32);
-sharedSchema.password = Joi.string().regex(/^[ -~\x80-\xFE]{6,64}$/);
+sharedSchema.loginPassword = Joi.string().regex(/^[ -~\x80-\xFE]{6,64}$/);
+sharedSchema.password = sharedSchema.loginPassword.min(8)
+	.pattern(/\p{Lu}/u)
+	.pattern(/\p{Ll}/u)
+	.pattern(/[0-9]/)
+	.pattern(/[\p{P}\p{S}]/u);
 
 sharedSchema.days = Joi.number().integer().min(1).max(36500);
 sharedSchema.cn = Joi.string().regex(/^[a-zA-Z0-9\-_\.]{1,64}$/);

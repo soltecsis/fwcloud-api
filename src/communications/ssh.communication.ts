@@ -609,7 +609,9 @@ print_policy_script() {
       const scriptPath1 = this.getValidPolicyScriptPath(file1, true);
       const scriptPath2 = this.getValidPolicyScriptPath(file2, true);
       const validateFile = (file: string): string =>
-        path.posix.basename(file) === TEMPORARY_POLICY_SCRIPT_NAME
+        [TEMPORARY_POLICY_SCRIPT_NAME, config.get('policy').script_name].includes(
+          path.posix.basename(file),
+        )
           ? `safe_policy_file ${shellQuote(file)}`
           : `has_policy_script_dates ${shellQuote(file)}`;
       const comparisonCommand = `
