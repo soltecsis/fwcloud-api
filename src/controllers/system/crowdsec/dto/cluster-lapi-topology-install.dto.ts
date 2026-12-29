@@ -23,6 +23,7 @@
 import {
   ArrayUnique,
   IsArray,
+  IsBoolean,
   IsInt,
   IsOptional,
   IsString,
@@ -54,4 +55,8 @@ export class CrowdSecClusterLapiTopologyInstallDto {
   @IsInt()
   @Min(1)
   retryFailedNodeId?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  retryMasterPartial?: boolean;
 }
