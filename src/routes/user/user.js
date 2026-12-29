@@ -209,7 +209,7 @@ legacyOperation(router, 'post', '/logout', sessionOperation, async (req, res) =>
  *   "name": "My Personal Name",
  *   "email": "info@fwcloud.net",
  *   "username": "fwcusr",
- *   "password": "mysecret",
+ *   "password": "Example1!",
  *   "enabled": 1,
  *   "role": 1,
  *   "allowed_from": "10.99.4.10,192.168.1.1"
@@ -289,7 +289,7 @@ router.post('', async (req, res) => {
  *   "name": "My Personal Name",
  *   "email": "info@fwcloud.net",
  *   "username": "fwcloud",
- *   "password": "mysecret",
+ *   "password": "Example1!",
  *   "enabled": 1,
  *   "role": 1,
  *   "allowed_from": "10.99.4.10,192.168.1.1"
@@ -358,7 +358,7 @@ router.put('', async (req, res) => {
  * 
  * @apiParamExample {json} Request-Example:
  * {
- *   "password": "mynewsecrec"
+ *   "password": "NewExample2!"
  * }
  *
  * @apiSuccessExample {json} Success-Response:
