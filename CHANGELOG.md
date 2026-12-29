@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [Unreleased]
+### Fixed
+- The API now requires 8–64 characters, uppercase and lowercase letters, a digit and a punctuation mark or symbol when setting FWCloud user passwords. Existing passwords still work for login.
+
 ## [3.0.0] - 2026-12-14
 ### Added
 - CI workflows for SonarQube code analysis, Trivy dependency vulnerability scanning, and Gitleaks secret scanning.
