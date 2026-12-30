@@ -3509,6 +3509,144 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
     });
   });
 
+  describe('DNS and custom host dependencies', () => {
+    const captureSource = () => ({ kind: 'firewall' as const, id: source.firewall.id });
+    const options = () => ({ fwCloudId: fwc.fwcloud.id, userId: ownerId });
+
+    const makeDns = (name: string, fwCloudId = fwc.fwcloud.id) =>
+      db.getSource().getRepository(IPObj).save({ name, ipObjTypeId: 9, fwCloudId });
+    const previewCapture = (name: string) =>
+      service.previewProfileFromSource({ source: captureSource(), name }, options());
+
+    it('uses the same DNS reference in the original and translated NAT positions', async () => {
+      const dns = await makeDns('unresolved.invalid');
+      const rule = await PolicyRule.insertPolicy_r({
+        firewall: source.firewall.id,
+        type: PolicyTypesMap.get('IPv4:DNAT')!,
+        rule_order: 1,
+        action: 1,
+        active: 1,
+        options: 0,
+        special: 0,
+      });
+      const positions = getProvisionRulePositions(4, 'dnat');
+      await attachIpObj(rule, dns.id, positions.source);
+      await attachIpObj(rule, dns.id, positions.translatedDestination);
+
+      const preview = await previewCapture('DNS translation');
+      expect(preview.errors).to.deep.eq([]);
+      expect(preview.complete).to.eq(true);
+      const { objectReferences, provision } = preview.model as Record<string, any>;
+      expect(objectReferences).to.have.length(1);
+      const [reference] = objectReferences;
+      expect(reference.snapshot).to.deep.eq({ name: dns.name, type: 9 });
+      expect(reference.locations).to.deep.eq([
+        'model.provision.rules[0].source[0]',
+        'model.provision.rules[0].translatedDestination[0]',
+      ]);
+      const usage = [{ kind: 'external', referenceId: reference.referenceId }];
+      expect(provision.rules[0]).to.deep.include({ source: usage, translatedDestination: usage });
+      service.cancelCapture(preview.captureId, options());
+    });
+
+    it('keeps only the DNS usages that survive a skipped rule', async () => {
+      const skipped = await makeDns('skipped.invalid');
+      const shared = await makeDns('shared.invalid');
+      const positions = getProvisionRulePositions(4, 'forward');
+      const invalid = await insertForwardRule(source.firewall.id, 100);
+      await attachIpObj(invalid, skipped.id, positions.source);
+      await attachIpObj(invalid, shared.id, positions.destination);
+      await attachIpObj(invalid, fwc.ipobjs.get('host').id, positions.service);
+      const valid = await insertForwardRule(source.firewall.id, 101);
+      await attachIpObj(valid, shared.id, positions.source);
+
+      const preview = await previewCapture('Skipped rule');
+      expect(preview.errors.map(({ code }) => code)).to.deep.eq(['unsupported_service']);
+      const { objectReferences, provision } = preview.model as Record<string, any>;
+      expect(objectReferences).to.have.length(1);
+      const [reference] = objectReferences;
+      expect(reference.sourceName).to.eq(shared.name);
+      expect(reference.locations).to.deep.eq(['model.provision.rules[0].source[0]']);
+      expect(provision.rules[0].source[0].referenceId).to.eq(reference.referenceId);
+    });
+
+    it('warns about a host without addresses and identifies every affected rule', async () => {
+      const host = await db.getSource().getRepository(IPObj).save({
+        name: 'Empty host',
+        ipObjTypeId: 8,
+        fwCloudId: fwc.fwcloud.id,
+      });
+      for (const order of [100, 101]) {
+        await attachIpObj(await insertForwardRule(source.firewall.id, order), host.id, 7);
+      }
+      const preview = await previewCapture('Empty host capture');
+      expect(preview).to.include({ valid: true, complete: false });
+      expect(preview.warnings).to.have.length(1);
+      const [warning] = preview.warnings;
+      expect(warning.code).to.eq('empty_host');
+      expect(warning.message).to.include(host.name).and.include('rule 100').and.include('rule 101');
+      await expect(service.confirmCapture(preview.captureId, false, options())).to.be.rejectedWith(
+        'warnings',
+      );
+      service.cancelCapture(preview.captureId, options());
+    });
+
+    it('blocks malformed DNS and host snapshots with the affected direct and grouped rule labels', async () => {
+      const dns = await makeDns('bad name.invalid');
+      const host = fwc.ipobjs.get('host');
+      const broken = fwc.ipobjs.get('host-eth2-addr1');
+      await db.getSource().getRepository(IPObj).update(broken.id, { ip_version: 6 });
+      const direct = await insertForwardRule(source.firewall.id, 100, {
+        comment: 'Direct traffic',
+      });
+      await attachIpObj(direct, dns.id, 7);
+      await attachIpObj(direct, host.id, 8);
+      const group = await makeGroup('Broken servers', 20, [host.id]);
+      await attachGroup(
+        await insertForwardRule(source.firewall.id, 101, { comment: 'Grouped traffic' }),
+        group,
+        7,
+      );
+
+      await expectCaptureFailure(captureSource(), [
+        'Direct traffic',
+        'Grouped traffic',
+        `dns "${dns.name}"`,
+        `host "${host.name}"`,
+        'Broken servers',
+        broken.name,
+        'interfaces[1]',
+        'addresses[0]',
+      ]);
+    });
+
+    it('does not expose foreign DNS members or host interface addresses in the capture', async () => {
+      const foreign = await db
+        .getSource()
+        .getRepository(FwCloud)
+        .save({ name: StringHelper.randomize(10), locked: false });
+      const dns = await makeDns('foreign.invalid', foreign.id);
+      const host = fwc.ipobjs.get('host');
+      const address = fwc.ipobjs.get('host-eth2-addr1');
+      await db
+        .getSource()
+        .getRepository(IPObj)
+        .update(address.id, { fwCloudId: foreign.id, ip_version: 4 });
+      const rule = await insertForwardRule(source.firewall.id, 100);
+      await attachIpObj(rule, host.id, 7);
+      await attachGroup(rule, await makeGroup('Foreign DNS', 20, [dns.id]), 8);
+      const preview = await previewCapture('Inaccessible objects');
+      expect(preview.captureId).to.eq(null);
+      expect(
+        preview.errors.filter(({ code }) => code === 'invalid_object_dependency'),
+      ).to.have.length(2);
+      const json = JSON.stringify(preview);
+      for (const value of [dns.name, address.name, address.address]) {
+        expect(json).not.to.include(value);
+      }
+    });
+  });
+
   describe('several interfaces per rule', () => {
     it('should capture every inbound interface of a rule as a list of roles', async () => {
       const ruleId = await insertForwardRule(source.firewall.id, 130, { comment: 'Two inbound' });

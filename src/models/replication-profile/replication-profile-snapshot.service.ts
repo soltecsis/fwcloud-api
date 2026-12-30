@@ -80,6 +80,7 @@ import {
 import {
   normalizeProfileObjectOptions,
   REPLICATION_PROFILE_IPOBJ_TYPE_ADDRESS,
+  REPLICATION_PROFILE_IPOBJ_TYPE_HOST,
   REPLICATION_PROFILE_IPOBJ_TYPE_NETWORK,
   REPLICATION_PROFILE_IPOBJ_TYPE_RANGE,
   type ReplicationProfileExternalObjectUsage,
@@ -420,14 +421,12 @@ interface SourceSnapshot extends Pick<CaptureDiagnostics, 'warnings' | 'errors'>
 
 /**
  * Collects reusable profile values: address parameters default to the captured values,
- * while custom groups and services retain their complete configuration through external snapshots.
+ * while DNS objects, hosts, groups and services retain their configuration as external snapshots.
  */
 class SnapshotValueCollector {
   private readonly byIdentity = new Map<string, ReplicationProfileParameter>();
   private readonly usedNames = new Set<string>();
-  private readonly objectReferences = new Map<string, SnapshotObjectReference>();
-  /** The reference of each source object: their ids never reach the template. */
-  private readonly referenceIdBySource = new Map<string, string>();
+  private readonly referencesBySource = new Map<string, SnapshotObjectReference>();
   private readonly interfaceAddresses = new Map<number, SnapshotProvisionObject>();
 
   registerInterfaceAddress(
@@ -472,33 +471,44 @@ class SnapshotValueCollector {
     return this.defineReference(group, objectType, 'group');
   }
 
+  defineHostOrDns(object: SnapshotIpObjRow): ReplicationProfileExternalObjectUsage | undefined {
+    const objectType = getProfileReferenceObjectType(object.type);
+    return objectType === 'dns' || objectType === 'host'
+      ? this.defineReference(object, objectType)
+      : undefined;
+  }
+
   private defineReference(
     object: Pick<SnapshotIpObjRow, 'type' | 'id'>,
     objectType: SnapshotObjectReference['objectType'],
-    prefix: 'service' | 'group',
+    prefix?: 'service' | 'group',
   ): ReplicationProfileExternalObjectUsage {
-    // Objects and groups number their ids separately.
-    const source = `${prefix}:${object.type}:${object.id}`;
-    let referenceId = this.referenceIdBySource.get(source);
-    if (!referenceId) {
-      referenceId = `${prefix}-${object.type}-${this.objectReferences.size + 1}`;
-      this.referenceIdBySource.set(source, referenceId);
-      // The id lets the save capture the object; the template file keeps no id.
-      this.objectReferences.set(referenceId, {
-        referenceId,
+    // The native type distinguishes ipobj and ipobj_g even when their IDs overlap.
+    const source = `${object.type}:${object.id}`;
+    let reference = this.referencesBySource.get(source);
+    if (!reference) {
+      reference = {
+        referenceId: `${prefix ?? objectType}-${object.type}-${this.referencesBySource.size + 1}`,
         objectType,
         sourceObjectId: object.id,
-      });
+      };
+      this.referencesBySource.set(source, reference);
     }
-    return { kind: 'external', referenceId };
+    return { kind: 'external', referenceId: reference.referenceId };
   }
 
-  /** Discard references belonging only to skipped rules or system entries. */
-  getObjectReferences(model: Record<string, unknown>): SnapshotObjectReference[] {
+  /** Use the same locations to discard skipped entries and to populate the saved references. */
+  async captureReferences(model: Record<string, unknown>, fwCloudId: number) {
+    if (!this.referencesBySource.size) return model;
+
     const locations = getProfileObjectReferenceLocations(model);
-    return Array.from(this.objectReferences.values()).filter((reference) =>
+    const objectReferences = Array.from(this.referencesBySource.values()).filter((reference) =>
       locations.has(reference.referenceId),
     );
+    if (!objectReferences.length) return model;
+
+    model.objectReferences = objectReferences;
+    return captureProfileObjectReferences(model, fwCloudId, locations);
   }
 
   defineInterfaceAddress(
@@ -855,12 +865,7 @@ export class ReplicationProfileSnapshotService extends Service {
       };
     }
 
-    const objectReferences = values.getObjectReferences(model);
-    if (objectReferences.length > 0) {
-      model.objectReferences = objectReferences;
-    }
-
-    const capturedModel = await captureProfileObjectReferences(model, fwCloudId);
+    const capturedModel = await values.captureReferences(model, fwCloudId);
     await this.validateCapturedObjects(
       getProfileObjectReferences(capturedModel),
       objectRuleLabels,
@@ -883,19 +888,45 @@ export class ReplicationProfileSnapshotService extends Service {
     fwCloudId: number,
     diagnostics: CaptureDiagnostics,
   ): Promise<void> {
-    for (const [index, reference] of references.entries()) {
-      const labels = objectRuleLabels.get(reference.referenceId);
+    const usage = (referenceId: string) => {
+      const labels = objectRuleLabels.get(referenceId);
+      return labels ? Array.from(labels).join(', ') : 'Object reference';
+    };
 
-      const type = getProfileReferenceIpObjType(reference.objectType)!;
-      const invalid = await validateProfileObjectSnapshot(reference.snapshot, type, fwCloudId, {
+    for (const [index, reference] of references.entries()) {
+      const { referenceId, snapshot, objectType } = reference;
+      const path = `model.objectReferences[${index}].snapshot`;
+      const type = getProfileReferenceIpObjType(objectType)!;
+      const invalid = await validateProfileObjectSnapshot(snapshot, type, fwCloudId, {
         checkDestination: false,
       });
       if (invalid) {
+        const kind = isProfileReferenceGroupType(type)
+          ? 'group'
+          : PROFILE_SERVICE_REFERENCE_TYPES.has(type)
+            ? 'service'
+            : objectType;
         diagnostics.error(
           'invalid_object_dependency',
-          `model.objectReferences[${index}].snapshot`,
-          `${labels ? Array.from(labels).join(', ') : 'Object reference'} cannot be captured: ${isProfileReferenceGroupType(type) ? 'group' : 'service'} "${reference.sourceName ?? reference.referenceId}" (${reference.referenceId}): ${invalid}`,
+          path,
+          `${usage(referenceId)} cannot be captured: ${kind} "${reference.sourceName ?? referenceId}" (${referenceId}): ${invalid}`,
         );
+        continue;
+      }
+
+      // Validated host interfaces always have an addresses array, possibly empty.
+      const objects = Array.isArray(snapshot.members) ? snapshot.members : [snapshot];
+      for (const object of objects) {
+        if (
+          object.type === REPLICATION_PROFILE_IPOBJ_TYPE_HOST &&
+          object.interfaces.every((iface) => !iface.addresses.length)
+        ) {
+          diagnostics.warn(
+            'empty_host',
+            path,
+            `${usage(referenceId)} references host "${object.name}" without any interface addresses.`,
+          );
+        }
       }
     }
   }
@@ -1471,7 +1502,7 @@ export class ReplicationProfileSnapshotService extends Service {
 
   /**
    * Maps objects into the provision vocabulary. Predefined objects and groups
-   * are referenced by id; custom groups keep external snapshots of their members;
+   * are referenced by id; custom DNS objects, hosts and groups keep external snapshots;
    * an assigned IP keeps its exact address and owner; only
    * an actual interface object becomes a role reference. Other addresses become parameters.
    */
@@ -1532,6 +1563,12 @@ export class ReplicationProfileSnapshotService extends Service {
 
       if (ipobj.fwcloud === null) {
         captured.push({ kind: 'std', id: ipobj.id, name: ipobj.name });
+        continue;
+      }
+
+      const reference = values.defineHostOrDns(ipobj);
+      if (reference) {
+        captured.push(reference);
         continue;
       }
 

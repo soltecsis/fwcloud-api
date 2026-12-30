@@ -11,6 +11,7 @@ import { Interface } from '../../../../src/models/interface/Interface';
 import { IPObj } from '../../../../src/models/ipobj/IPObj';
 import { IPObjGroup } from '../../../../src/models/ipobj/IPObjGroup';
 import { PolicyRule, PolicyRuleOptMask } from '../../../../src/models/policy/PolicyRule';
+import { PolicyTypesMap } from '../../../../src/models/policy/PolicyType';
 import { Tree } from '../../../../src/models/tree/Tree';
 import type { ProfileApplicationStatus } from '../../../../src/models/replication-profile/profile-application-resources';
 import { getProvisionRulePositions } from '../../../../src/models/replication-profile/policy-replication.service';
@@ -37,6 +38,10 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
   let profiles: ReplicationProfile[];
   const positions = getProvisionRulePositions(4, 'forward');
   const manager = () => db.getSource().manager;
+  const cookie = () => [attachSession(sessionId)];
+  // Test authentication starts a separate session for each request.
+  const unlock = (fwCloudId: number) =>
+    manager().update(FwCloud, fwCloudId, { locked: false, locked_by: null, locked_at: null });
   const profileUrl = (profile: ReplicationProfile, cloud = destinationCloud.id) =>
     `/fwclouds/${cloud}/profiles/${profile.code}/${profile.versionSlot}`;
 
@@ -178,7 +183,7 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
     const response = await captureAndConfirmProfile(
       app,
       `/fwclouds/${sourceCloud.id}/profiles/from-source`,
-      [attachSession(sessionId)],
+      cookie(),
       { source: { kind, id }, name: 'Office group template', code: `${prefix}profile` },
     );
     expect(response.body.data.warnings).to.deep.eq([]);
@@ -209,12 +214,345 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
     return { cluster, backup };
   }
 
+  const compilePolicy = async (firewall: Firewall, type: number) =>
+    PolicyCompiler.compile(
+      'IPTables',
+      await PolicyRule.getPolicyData(
+        'compiler',
+        db.getQuery(),
+        firewall.fwCloudId,
+        firewall.id,
+        type,
+        null,
+        null,
+      ),
+    );
+
   async function members(groupId: number) {
     return manager().query(
       'SELECT O.* FROM ipobj__ipobjg R INNER JOIN ipobj O ON O.id = R.ipobj WHERE R.ipobj_g = ? ORDER BY O.name',
       [groupId],
     );
   }
+
+  describe('Direct and grouped DNS and host capture', () => {
+    const dns = {
+      name: 'unresolved.invalid',
+      comment: 'Resolve at runtime',
+      diff_serv: 8,
+      options: '2',
+    };
+    const host = { name: 'Application server', comment: 'Dual stack', options: '1' };
+    const lanAddresses = [
+      { name: 'LAN v4', address: '192.0.2.12', ip_version: 4, netmask: '/24' },
+      { name: 'LAN v6', address: '2001:db8::12', ip_version: 6, netmask: '/64' },
+    ];
+    const managementAddresses = [
+      { name: 'Management', address: '198.51.100.10', ip_version: 4, netmask: '/32' },
+    ];
+    const addresses = [...lanAddresses, ...managementAddresses];
+
+    async function addSourceObjects() {
+      const fwCloudId = sourceCloud.id;
+      const [domain, server] = await manager()
+        .getRepository(IPObj)
+        .save([
+          { ...dns, fwCloudId, ipObjTypeId: 9 },
+          { ...host, fwCloudId, ipObjTypeId: 8 },
+        ]);
+      const [management, lan] = await manager()
+        .getRepository(Interface)
+        .save(
+          ['mgmt0', 'lan0'].map((name, index) => ({
+            name,
+            type: '11',
+            interface_type: '11',
+            labelName: name.toUpperCase(),
+            mac: `02:00:00:00:00:0${index}`,
+            comment: `Interface ${name}`,
+          })),
+        );
+      // Link management first even though LAN comes first in the configured order.
+      for (const [interfaceId, order] of [
+        [management.id, 2],
+        [lan.id, 1],
+      ]) {
+        await manager().query(
+          'INSERT INTO interface__ipobj (interface, ipobj, interface_order) VALUES (?, ?, ?)',
+          [interfaceId, server.id, order],
+        );
+      }
+      const interfaces = [
+        { ...lan, addresses: lanAddresses },
+        { ...management, addresses: managementAddresses },
+      ];
+      await manager()
+        .getRepository(IPObj)
+        .save(
+          interfaces.flatMap(({ id, addresses }) =>
+            addresses.map((address) => ({
+              ...address,
+              ipObjTypeId: 5,
+              fwCloudId,
+              interfaceId: id,
+              comment: 'Host address',
+              options: '0',
+              diff_serv: 4,
+            })),
+          ),
+        );
+      const sites = await createGroup('Sites', 20, [domain]);
+      const servers = await createGroup('Servers', 20, [server]);
+      for (const family of [4, 6] as const) {
+        const side = getProvisionRulePositions(family, 'forward');
+        for (const grouped of [true, false]) {
+          const rule = await PolicyRule.insertPolicy_r({
+            firewall: source.id,
+            type: PolicyTypesMap.get(`IPv${family}:FORWARD`)!,
+            rule_order: grouped ? 1 : 2,
+            comment: grouped ? 'Groups' : 'Direct',
+            action: 1,
+            active: 1,
+            special: 0,
+            options: 0,
+          });
+          for (const [position, object, group] of [
+            [side.source, server, servers],
+            [side.destination, domain, sites],
+          ] as const) {
+            await manager().query(
+              'INSERT INTO policy_r__ipobj (rule, ipobj, ipobj_g, interface, position, position_order) VALUES (?, ?, ?, -1, ?, 1)',
+              [rule, grouped ? -1 : object.id, grouped ? group.id : -1, position],
+            );
+          }
+        }
+      }
+      return { domain, server, interfaces };
+    }
+
+    it('keeps both reviewed versions in one portable file, including the original rule links', async () => {
+      const { domain, server } = await addSourceObjects();
+      const profile = await capture();
+      const catalog = `/fwclouds/${sourceCloud.id}/profiles`;
+      await manager().update(IPObj, domain.id, { options: '3' });
+      await manager().update(IPObj, server.id, { comment: 'Updated host' });
+      const update = await request(app.express)
+        .post(`${catalog}/from-source`)
+        .set('Cookie', cookie())
+        .query({ templateId: profile.id })
+        .send({
+          source: { kind: 'firewall', id: source.id },
+          name: profile.name,
+          code: profile.code,
+        })
+        .expect(200);
+      expect(update.body.data.complete).to.eq(true);
+      await unlock(sourceCloud.id);
+      await request(app.express)
+        .post(`${catalog}/from-source/confirm`)
+        .set('Cookie', cookie())
+        .send({ captureId: update.body.data.captureId })
+        .expect(201);
+      const { versions } = JSON.parse(
+        fs.readFileSync(replicationProfileTemplateFile(profile), 'utf8'),
+      );
+      expect(versions).to.have.keys('latest', 'previous');
+      expect(versions.latest.model).to.deep.eq(update.body.data.model);
+      const exported = await request(app.express)
+        .get(`${catalog}/${profile.code}/export`)
+        .set('Cookie', cookie())
+        .expect(200);
+      const importer = await createUser({ role: 1 });
+      const imported = await request(app.express)
+        .post(`/fwclouds/${destinationCloud.id}/profiles/import`)
+        .set('Cookie', [attachSession(generateSession(importer))])
+        .send(exported.body)
+        .expect(201);
+      const copy = storedReplicationProfileVersion(imported.body.data);
+      profiles.push(copy);
+      const importedFile = JSON.parse(
+        fs.readFileSync(replicationProfileTemplateFile(copy), 'utf8'),
+      );
+      for (const slot of ['previous', 'latest']) {
+        const { model } = versions[slot];
+        expect(JSON.stringify(model)).not.to.match(
+          /"(?:id|sourceObjectId|fwcloud|interface|host_id|interface_id)":/,
+        );
+        expect(exported.body.versions[slot].model).to.deep.eq(model);
+        expect(importedFile.versions[slot].model).to.deep.eq(model);
+        const reopened = await request(app.express)
+          .get(`${catalog}/${profile.code}/${slot}`)
+          .set('Cookie', cookie())
+          .expect(200);
+        expect(reopened.body.data.model.provision).to.deep.eq(model.provision);
+        expect(model.objectReferences).to.have.length(4);
+        for (const ref of model.objectReferences) {
+          expect(ref.locations).to.have.length(2);
+          expect(
+            reopened.body.data.model.objectReferences.find(
+              (r) => r.referenceId === ref.referenceId,
+            ),
+          ).to.deep.include(ref);
+        }
+        const byName = (name: string) =>
+          model.objectReferences.find((ref) => ref.sourceName === name);
+        const domainRef = byName(dns.name);
+        const hostRef = byName(host.name);
+        expect(domainRef.objectType).to.eq('dns');
+        expect(domainRef.snapshot).to.deep.eq({
+          ...dns,
+          type: 9,
+          options: slot === 'previous' ? 2 : 3,
+        });
+        expect(hostRef.objectType).to.eq('host');
+        expect(hostRef.snapshot).to.include({
+          ...host,
+          type: 8,
+          options: 1,
+          comment: slot === 'previous' ? host.comment : 'Updated host',
+        });
+        const [lan, mgmt] = hostRef.snapshot.interfaces;
+        expect(lan).to.include({
+          name: 'lan0',
+          interface_order: 1,
+          mac: '02:00:00:00:00:01',
+          labelName: 'LAN0',
+          comment: 'Interface lan0',
+        });
+        expect(mgmt).to.include({ name: 'mgmt0', interface_order: 2 });
+        expect([...lan.addresses, ...mgmt.addresses]).to.deep.eq(
+          addresses.map((ip) => ({
+            ...ip,
+            type: 5,
+            options: 0,
+            comment: 'Host address',
+            diff_serv: 4,
+          })),
+        );
+        expect(byName('Sites').snapshot.members).to.deep.eq([domainRef.snapshot]);
+        expect(byName('Servers').snapshot.members).to.deep.eq([hostRef.snapshot]);
+        for (const rule of model.provision.rules) {
+          const grouped = rule.comment === 'Groups';
+          expect(rule.source).to.deep.eq([
+            { kind: 'external', referenceId: (grouped ? byName('Servers') : hostRef).referenceId },
+          ]);
+          expect(rule.destination).to.deep.eq([
+            { kind: 'external', referenceId: (grouped ? byName('Sites') : domainRef).referenceId },
+          ]);
+        }
+      }
+    });
+
+    for (const kind of ['firewall', 'cluster'] as const) {
+      it(`previews and recreates shared DNS and host dependencies once on a ${kind} in another FWCloud`, async () => {
+        const { server, domain, interfaces } = await addSourceObjects();
+        const profile = await capture();
+        const cluster = kind === 'cluster' ? await clusterFor(destination) : undefined;
+        const fwCloudId = destinationCloud.id;
+        const apply = async (mode: string, status = 200) => {
+          await unlock(fwCloudId);
+          const response = await request(app.express)
+            .post(`${profileUrl(profile)}/apply`)
+            .set('Cookie', cookie())
+            .send({ target: { kind, id: cluster?.cluster.id ?? destination.id }, mode });
+          expect(response.status, JSON.stringify(response.body.data?.errors)).to.eq(status);
+          return response.body.data;
+        };
+        const preview = await apply('dry_run');
+        expect(preview.applied).to.eq(false);
+        expect(preview.missingObjects.map((ref) => ref.sourceName)).to.have.members([
+          host.name,
+          dns.name,
+          'Sites',
+          'Servers',
+        ]);
+        expect(
+          preview.missingObjects.find((ref) => ref.objectType === 'host').snapshot.interfaces,
+        ).to.have.length(2);
+        expect(await manager().countBy(IPObj, { fwCloudId })).to.eq(0);
+        expect(await manager().countBy(IPObjGroup, { fwCloudId })).to.eq(0);
+        expect(await manager().countBy(PolicyRule, { firewallId: destination.id })).to.eq(0);
+
+        const first = await apply('merge');
+        expect(first.applied).to.eq(true);
+        expect(first.missingObjects).to.be.empty;
+        const reused = await apply('dry_run');
+        expect(reused.missingObjects).to.be.empty;
+        const second = await apply('merge');
+        expect(second.applied).to.eq(true);
+        const ids = (result) => result.objectReferences.map((ref) => ref.currentObject.id);
+        expect(ids(second)).to.deep.eq(ids(first));
+        const objects = await manager().findBy(IPObj, { fwCloudId });
+        expect(objects).to.have.length(5);
+        const copiedHost = objects.find((object) => object.ipObjTypeId === 8)!;
+        const copiedDns = objects.find((object) => object.ipObjTypeId === 9)!;
+        expect(copiedHost).to.include(host);
+        expect(copiedDns).to.include({ ...dns, address: null, ip_version: null });
+        expect(copiedHost.id).not.to.eq(server.id);
+        expect(copiedDns.id).not.to.eq(domain.id);
+        const links = await manager().query(
+          `SELECT I.id, I.name, I.labelName, I.mac, I.comment, H.interface_order FROM interface__ipobj H
+           JOIN interface I ON I.id = H.interface WHERE H.ipobj = ? ORDER BY H.interface_order`,
+          [copiedHost.id],
+        );
+        expect(links).to.have.length(2);
+        for (const [index, link] of links.entries()) {
+          const { id, name, labelName, mac, comment, addresses: expected } = interfaces[index];
+          expect(link.id).not.to.eq(id);
+          expect(link).to.include({ name, labelName, mac, comment });
+          const ips = objects.filter((object) => object.interfaceId === link.id);
+          expect(ips).to.have.length(expected.length);
+          for (const ip of expected)
+            expect(ips.find((object) => object.name === ip.name)).to.include(ip);
+        }
+        const groups = await manager().findBy(IPObjGroup, { fwCloudId });
+        expect(groups).to.have.length(2);
+        const groupId = (name: string) => groups.find((group) => group.name === name)!.id;
+        expect((await members(groupId('Servers'))).map(({ id }) => id)).to.deep.eq([copiedHost.id]);
+        expect((await members(groupId('Sites'))).map(({ id }) => id)).to.deep.eq([copiedDns.id]);
+        const policyLinks = await manager().query(
+          `SELECT R.type, O.position, O.ipobj, O.ipobj_g FROM policy_r R JOIN policy_r__ipobj O ON R.id = O.rule
+           WHERE R.firewall = ? AND R.special = 0`,
+          [destination.id],
+        );
+        for (const family of [4, 6] as const) {
+          const type = PolicyTypesMap.get(`IPv${family}:FORWARD`)!;
+          const side = getProvisionRulePositions(family, 'forward');
+          expect(policyLinks.filter((link) => link.type === type)).to.have.deep.members([
+            { type, position: side.source, ipobj: copiedHost.id, ipobj_g: -1 },
+            { type, position: side.destination, ipobj: copiedDns.id, ipobj_g: -1 },
+            { type, position: side.source, ipobj: -1, ipobj_g: groupId('Servers') },
+            { type, position: side.destination, ipobj: -1, ipobj_g: groupId('Sites') },
+          ]);
+          const compiled = await compilePolicy(destination, type);
+          for (const comment of ['Direct', 'Groups']) {
+            const rule = compiled.find((item) => item.comment === comment)!;
+            const commands = JSON.stringify(rule.cs);
+            expect(commands).to.include(dns.name);
+            for (const ip of addresses) {
+              if (ip.ip_version === family) expect(commands).to.include(ip.address);
+              else expect(commands).not.to.include(ip.address);
+            }
+          }
+        }
+
+        await manager().update(IPObj, copiedDns.id, { options: '0' });
+        await manager().update(IPObj, objects.find((object) => object.name === 'LAN v6')!.id, {
+          address: '2001:db8::99',
+        });
+        for (const mode of ['dry_run', 'merge']) {
+          const conflict = await apply(mode, 422);
+          expect(conflict.applied).to.eq(false);
+          for (const object of [copiedHost, copiedDns]) {
+            const ref = conflict.objectReferences.find((item) => item.sourceName === object.name);
+            expect(ref.snapshotConflict).to.include('conflict');
+            expect(ref.conflictingObjects[0].id).to.eq(object.id);
+          }
+        }
+        expect(await manager().countBy(IPObj, { fwCloudId })).to.eq(5);
+      });
+    }
+  });
 
   for (const kind of ['firewall', 'cluster'] as const) {
     it(`does not orphan shared groups after a failed rule write and wizard ${kind} deletion`, async () => {
@@ -237,7 +575,7 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
       try {
         const response = await request(app.express)
           .post(`${profileUrl(profile)}/apply`)
-          .set('Cookie', [attachSession(sessionId)])
+          .set('Cookie', cookie())
           .send({ target: { kind, id }, mode: 'merge' })
           .expect(422);
         expect(response.body.data.errors.join(' ')).to.include('could not save the policy rule');
@@ -269,15 +607,15 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
       } finally {
         await manager().query('DROP TRIGGER fail_profile_rule');
       }
-      await manager().update(FwCloud, cloud, { locked: false, locked_by: null, locked_at: null });
+      await unlock(cloud);
       await request(app.express)
         .put(`/${kind}/del`)
-        .set('Cookie', [attachSession(sessionId)])
+        .set('Cookie', cookie())
         .send({ fwcloud: cloud, [kind]: id })
         .expect(204);
       const status = await request(app.express)
         .get(`/fwclouds/${cloud}/profile-applications/${operation.operationId}`)
-        .set('Cookie', [attachSession(sessionId)])
+        .set('Cookie', cookie())
         .expect(200);
       expect(status.body.data).to.deep.equal(operation);
       expect(await manager().countBy(Firewall, { fwCloudId: cloud })).to.eq(0);
@@ -381,7 +719,7 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
       expect(loadStoredReplicationProfileModel(profile)).to.deep.eq(model);
       const detail = await request(app.express)
         .get(profileUrl(profile, sourceCloud.id))
-        .set('Cookie', [attachSession(sessionId)])
+        .set('Cookie', cookie())
         .expect(200);
       const { objectReferences: detailReferences, ...detailBlocks } = detail.body.data.model;
       const { objectReferences: savedReferences, ...savedBlocks } = model;
@@ -403,7 +741,7 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
       ).to.deep.eq([]);
       const applied = await request(app.express)
         .post(`${profileUrl(profile)}/apply`)
-        .set('Cookie', [attachSession(sessionId)])
+        .set('Cookie', cookie())
         .send({
           target: { kind, id: destinationCluster?.cluster.id ?? destination.id },
           mode: 'merge',
@@ -478,21 +816,8 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
       const expressions = (value: unknown) =>
         JSON.stringify(value).match(/(?:\d{1,3}\.){3}\d{1,3}(?:\/\d+)?|--(?:s|d)port [\d:]+/g) ??
         [];
-      const compile = async (firewall: Firewall) =>
-        PolicyCompiler.compile(
-          'IPTables',
-          await PolicyRule.getPolicyData(
-            'compiler',
-            db.getQuery(),
-            firewall.fwCloudId,
-            firewall.id,
-            3,
-            null,
-            null,
-          ),
-        );
-      const originalPolicy = await compile(source);
-      const recreatedPolicy = await compile(destination);
+      const originalPolicy = await compilePolicy(source, 3);
+      const recreatedPolicy = await compilePolicy(destination, 3);
       expect(recreatedPolicy).to.have.length(originalPolicy.length);
       for (const rule of recreatedPolicy) {
         const original = originalPolicy.find((item) => item.comment === rule.comment)!;
@@ -545,7 +870,7 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
     try {
       const failed = await request(app.express)
         .post(`${profileUrl(profile)}/apply`)
-        .set('Cookie', [attachSession(sessionId)])
+        .set('Cookie', cookie())
         .send({ target: { kind: 'firewall', id: destination.id }, mode: 'merge' })
         .expect(422);
       const operation = failed.body.data.application;
@@ -567,14 +892,10 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
     } finally {
       await manager().query('DROP TRIGGER fail_existing_group_reference');
     }
-    await manager().update(FwCloud, destinationCloud.id, {
-      locked: false,
-      locked_by: null,
-      locked_at: null,
-    });
+    await unlock(destinationCloud.id);
     await request(app.express)
       .post(`${profileUrl(profile)}/apply`)
-      .set('Cookie', [attachSession(sessionId)])
+      .set('Cookie', cookie())
       .send({ target: { kind: 'firewall', id: destination.id }, mode: 'merge' })
       .expect(200);
     expect(await manager().getRepository(IPObj).countBy({ fwCloudId: destinationCloud.id })).to.eq(
@@ -606,7 +927,7 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
       .findOneByOrFail({ id: incompatible.id });
     const response = await request(app.express)
       .post(`${profileUrl(profile)}/apply`)
-      .set('Cookie', [attachSession(sessionId)])
+      .set('Cookie', cookie())
       .send({ target: { kind: 'firewall', id: destination.id }, mode: 'merge' })
       .expect(422);
     expect(JSON.stringify(response.body)).to.include(addressGroup.name);

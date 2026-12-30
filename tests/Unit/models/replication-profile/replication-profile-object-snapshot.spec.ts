@@ -357,6 +357,8 @@ describe('Replication profile saved object snapshots', () => {
       'members[0]',
     ],
     ['missing host interfaces', { type: 8, name: 'Host' }, 8, 'interfaces'],
+    ['invalid DNS name', { type: 9, name: 'bad name.invalid' }, 9, 'bad name.invalid'],
+    ['static DNS address', { type: 9, name: 'name.invalid', address: '203.0.113.1' }, 9, 'address'],
     [
       'invalid host interface order',
       { type: 8, name: 'Host', interfaces: [{ ...hostInterface, interface_order: 1.5 }] },
