@@ -744,6 +744,11 @@ export function profileSnapshotHasIpVersion(
   snapshot: ReplicationProfileRecord,
   ipVersion: 4 | 6,
 ): boolean {
+  // The compiler uses the DNS name in either family, without resolving it during capture.
+  if (snapshot.type === REPLICATION_PROFILE_IPOBJ_TYPE_DNS) {
+    return true;
+  }
+
   if (REPLICATION_PROFILE_FAMILY_TYPES.includes(Number(snapshot.type))) {
     return Number(snapshot.ip_version) === ipVersion;
   }

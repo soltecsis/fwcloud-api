@@ -4,6 +4,7 @@ import db from '../../../../src/database/database-manager';
 import {
   findExistingProfileSnapshot,
   loadProfileObjects,
+  profileSnapshotHasIpVersion,
   ProfileSnapshotSelectionPlan,
   validateProfileObjectSnapshot,
 } from '../../../../src/models/replication-profile/replication-profile-object-snapshot';
@@ -66,6 +67,14 @@ describe('Replication profile saved object snapshots', () => {
       expect(call.args[0]).to.match(/^\s*SELECT\b/i);
     }
   }
+
+  it('accepts a DNS-only group in both families without resolved addresses', () => {
+    const dns = { type: 9, name: 'unresolved.invalid' };
+    const group = { type: 20, name: 'Remote sites', members: [dns] };
+    expect(profileSnapshotHasIpVersion(group, 4)).to.eq(true);
+    expect(profileSnapshotHasIpVersion(group, 6)).to.eq(true);
+    expect(queries.called || legacyQueries.called).to.eq(false);
+  });
 
   for (const [type, protocol, objectType] of [
     [2, 6, 'tcp'],

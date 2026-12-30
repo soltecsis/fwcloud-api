@@ -1987,20 +1987,22 @@ export class PolicyReplicationService extends Service {
     groupFamilies: Map<number, ReturnType<typeof IPObjGroup.groupIPVersion>>,
   ): Promise<string | null> {
     if (binding.type === REPLICATION_PROFILE_IPOBJ_TYPE_GROUP) {
-      // A missing group has no database relationships yet; its snapshot is the preflight view.
-      if (binding.id === undefined) {
-        return profileSnapshotHasIpVersion(binding.data, ipVersion)
-          ? null
-          : `group "${referenceId}" holds nothing of IPv${ipVersion}.`;
+      // Both new and reused groups can contain DNS names without a stored IP family.
+      if (profileSnapshotHasIpVersion(binding.data, ipVersion)) {
+        return null;
       }
 
-      if (!groupFamilies.has(binding.id)) {
-        groupFamilies.set(binding.id, IPObjGroup.groupIPVersion(db.getQuery(), binding.id));
+      // Only an existing group can have additional native dependencies such as VPN clients.
+      if (binding.id !== undefined) {
+        let families = groupFamilies.get(binding.id);
+        if (!families) {
+          families = IPObjGroup.groupIPVersion(db.getQuery(), binding.id);
+          groupFamilies.set(binding.id, families);
+        }
+        if ((await families)[`ipv${ipVersion}`]) return null;
       }
 
-      return (await groupFamilies.get(binding.id))[`ipv${ipVersion}`]
-        ? null
-        : `group "${referenceId}" holds nothing of IPv${ipVersion}.`;
+      return `group "${referenceId}" holds nothing of IPv${ipVersion}.`;
     }
 
     const family = Number(binding.data.ip_version);
