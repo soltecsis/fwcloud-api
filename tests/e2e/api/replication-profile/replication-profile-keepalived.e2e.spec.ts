@@ -1,3 +1,4 @@
+import { captureAndConfirmProfile } from '../../../utils/replication-profile-capture';
 import request = require('supertest');
 import * as sinon from 'sinon';
 import { Application } from '../../../../src/Application';
@@ -115,11 +116,12 @@ describe(describeName('Replication profile Keepalived dependencies E2E Tests'), 
       comment: 'WAN VRRP failover',
       virtualIpsIds: [{ id: vip.id, order: 1 }],
     });
-    const response = await request(app.express)
-      .post(`${catalog(sourceCloud)}/from-source`)
-      .set('Cookie', [cookie])
-      .send({ source: source.ref, name: 'Cluster VRRP', code })
-      .expect(201);
+    const response = await captureAndConfirmProfile(
+      app,
+      `${catalog(sourceCloud)}/from-source`,
+      [cookie],
+      { source: source.ref, name: 'Cluster VRRP', code },
+    );
     expect(response.body.data.warnings).to.deep.eq([]);
     const entries = response.body.data.model.provision.system.keepalived;
     expect(entries).to.have.length(1);

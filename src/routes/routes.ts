@@ -71,7 +71,11 @@ import { CrowdSecClusterController } from '../controllers/system/crowdsec/crowds
 import { PolicyScriptRetentionConfigController } from '../controllers/firewalls/policy-script-retention-config.controller';
 import { ReplicationProfileController } from '../controllers/replication-profile/replication-profile.controller';
 
-import { consultationOperation, sessionOperation } from '../authorization/operation-policy';
+import {
+  confirmedOperationWithoutLock,
+  consultationOperation,
+  sessionOperation,
+} from '../authorization/operation-policy';
 
 export class Routes extends RouteCollection {
   public routes(router: RouterParser): void {
@@ -304,8 +308,16 @@ export class Routes extends RouteCollection {
             .post('/profiles/validate', ReplicationProfileController, 'validateDefinition')
             .name('fwclouds.profiles.validate');
           router
-            .post('/profiles/from-source', ReplicationProfileController, 'storeFromSource')
+            .post('/profiles/from-source', ReplicationProfileController, 'previewFromSource')
+            .operation(confirmedOperationWithoutLock)
             .name('fwclouds.profiles.fromSource');
+          router
+            .post('/profiles/from-source/confirm', ReplicationProfileController, 'confirmCapture')
+            .name('fwclouds.profiles.fromSource.confirm');
+          router
+            .post('/profiles/from-source/cancel', ReplicationProfileController, 'cancelCapture')
+            .operation(confirmedOperationWithoutLock)
+            .name('fwclouds.profiles.fromSource.cancel');
           router
             .post('/assistant/profiles/import', ReplicationProfileController, 'import')
             .name('fwclouds.assistant.profiles.import');

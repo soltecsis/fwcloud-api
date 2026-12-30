@@ -207,6 +207,56 @@ function assignNodeSettings(
   return assignments;
 }
 
+/** These settings can be preserved verbatim but would prevent application. */
+export function unsupportedFirewallSettings(settings: ReplicationProfileFirewallSettings) {
+  const issues: Array<{ code: string; path: string; message: string }> = [];
+  const check = ({ options, plugins }: ReplicationProfileFirewallMasks, path: string) => {
+    if (options !== undefined) {
+      for (const issue of unsupportedOptions(options)) {
+        issues.push({ ...issue, path: `${path}.options` });
+      }
+    }
+    const unknown = plugins & ~PLUGINS_MASK;
+    if (unknown)
+      issues.push({
+        code: 'unsupported_plugins',
+        path: `${path}.plugins`,
+        message: `Unsupported plugin flags ${hex(unknown)}.`,
+      });
+  };
+  check(settings, 'model.firewallSettings');
+  for (const [role, masks] of Object.entries(settings.nodes ?? {})) {
+    check(masks, `model.firewallSettings.nodes.${role}`);
+  }
+  return issues;
+}
+
+function unsupportedOptions(options: number) {
+  const issues: Array<{ code: string; message: string }> = [];
+  const unknown = options & ~OPTIONS_MASK;
+  if (unknown)
+    issues.push({
+      code: 'unsupported_firewall_options',
+      message: `unsupported firewall options ${hex(unknown)}.`,
+    });
+  const compiler = Firewall.getCompilerFromOptions(options);
+  if (!compiler) {
+    issues.push({
+      code: 'unsupported_firewall_compiler',
+      message: `unsupported firewall compiler ${hex(options & Firewall.COMPILER_OPTIONS_MASK)}.`,
+    });
+  } else if (
+    compiler === 'VyOS' &&
+    Firewall.getPolicyCompilationModeFromOptions(options) === 'optimized'
+  ) {
+    issues.push({
+      code: 'unsupported_compilation_mode',
+      message: 'the VyOS firewall compiler does not support optimized compilation.',
+    });
+  }
+  return issues;
+}
+
 function planFirewallOptions(
   row: FirewallSettingsRow,
   options: number | undefined,
@@ -215,22 +265,12 @@ function planFirewallOptions(
   plan: FirewallSettingsPlan,
 ): void {
   if (options === undefined) return;
-  const unknown = options & ~OPTIONS_MASK;
-  if (unknown) plan.errors.push(`${label}: unsupported firewall options ${hex(unknown)}.`);
-  const compiler = Firewall.getCompilerFromOptions(options);
-  if (!compiler) {
-    plan.errors.push(
-      `${label}: unsupported firewall compiler ${hex(options & Firewall.COMPILER_OPTIONS_MASK)}.`,
-    );
-  } else if (compiler === 'VyOS') {
-    if (row.install_communication !== FirewallInstallCommunication.SSH) {
-      plan.errors.push(`${label}: the VyOS firewall compiler requires SSH communication.`);
-    }
-    if (Firewall.getPolicyCompilationModeFromOptions(options) === 'optimized') {
-      plan.errors.push(
-        `${label}: the VyOS firewall compiler does not support optimized compilation.`,
-      );
-    }
+  for (const issue of unsupportedOptions(options)) plan.errors.push(`${label}: ${issue.message}`);
+  if (
+    Firewall.getCompilerFromOptions(options) === 'VyOS' &&
+    row.install_communication !== FirewallInstallCommunication.SSH
+  ) {
+    plan.errors.push(`${label}: the VyOS firewall compiler requires SSH communication.`);
   }
   if (row.options !== options) {
     plan.changes.push({ id: row.id, previous: row.options, options, ownsPolicy });

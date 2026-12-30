@@ -1,3 +1,4 @@
+import { captureAndConfirmProfile } from '../../../utils/replication-profile-capture';
 import * as fs from 'fs';
 import request = require('supertest');
 import { Application } from '../../../../src/Application';
@@ -152,11 +153,12 @@ describe(describeName('Replication profile external object automatic recreation 
     name: string,
     code?: string,
   ): Promise<ReplicationProfile> {
-    const response = await request(app.express)
-      .post(`/fwclouds/${fwCloud.id}/profiles/from-source`)
-      .set('Cookie', [attachSession(sessionId)])
-      .send({ source, name, code })
-      .expect(201);
+    const response = await captureAndConfirmProfile(
+      app,
+      `/fwclouds/${fwCloud.id}/profiles/from-source`,
+      [attachSession(sessionId)],
+      { source, name, code },
+    );
     expect(response.body.data.warnings).to.deep.eq([]);
     return trackProfile(response.body.data);
   }

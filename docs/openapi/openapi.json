@@ -165,6 +165,481 @@
         "type": "object",
         "additionalProperties": false
       },
+      "Record_string.string-Array_": {
+        "properties": {},
+        "additionalProperties": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "type": "object",
+        "description": "Construct a type with a set of properties K of type T"
+      },
+      "CaptureRequestError": {
+        "properties": {
+          "status": {
+            "type": "number",
+            "format": "double"
+          },
+          "response": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "errors": {
+            "$ref": "#/components/schemas/Record_string.string-Array_"
+          },
+          "stack": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "response",
+          "message"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "ValidationSeverity": {
+        "type": "string",
+        "enum": [
+          "error",
+          "warning"
+        ]
+      },
+      "ReplicationProfileValidationError": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/ValidationSeverity"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "severity"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "ReplicationProfileTargetKind": {
+        "type": "string",
+        "enum": [
+          "firewall",
+          "cluster"
+        ]
+      },
+      "ReplicationProfileFirewallMasks": {
+        "description": "Portable configuration using the native firewall bitmasks. Omitted fields retain\nthe destination's behavior for templates saved before global settings were captured.",
+        "properties": {
+          "options": {
+            "type": "number",
+            "format": "double"
+          },
+          "plugins": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "Record_string.ReplicationProfileFirewallMasks_": {
+        "properties": {},
+        "additionalProperties": {
+          "$ref": "#/components/schemas/ReplicationProfileFirewallMasks"
+        },
+        "type": "object",
+        "description": "Construct a type with a set of properties K of type T"
+      },
+      "ReplicationProfileFirewallSettings": {
+        "properties": {
+          "options": {
+            "type": "number",
+            "format": "double"
+          },
+          "plugins": {
+            "type": "number",
+            "format": "double"
+          },
+          "nodes": {
+            "$ref": "#/components/schemas/Record_string.ReplicationProfileFirewallMasks_",
+            "description": "A cluster stores plugins on the cluster itself and both masks on each node."
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "ReplicationProfileModel": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Record_string.unknown_"
+          },
+          {
+            "properties": {
+              "firewallSettings": {
+                "$ref": "#/components/schemas/ReplicationProfileFirewallSettings"
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "description": "Replication profile templates are JSON files: no database table lists them.\nEach file holds one template, with the metadata and model of its latest\nversion and of the previous one, so every change rewrites one file at once.\n\nBuilt-in templates are version-controlled in `replication_profiles.builtin_dir`\n(`config/templates`). The custom templates of each user are stored in the\nuser's own directory, `<user>/`, below `replication_profiles.data_dir`\n(`DATA/templates` by default), which backups include. A file is named after\nthe code of its template.\n\nA template holds no database reference, such as the id of an object it was\ntaken from: the same file serves every FWCloud. Every read, write and\nremoval of a template goes through this module."
+      },
+      "ReplicationProfileCaptureResult": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string",
+            "nullable": true
+          },
+          "targetKind": {
+            "$ref": "#/components/schemas/ReplicationProfileTargetKind"
+          },
+          "model": {
+            "$ref": "#/components/schemas/ReplicationProfileModel"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "create",
+              "update"
+            ]
+          },
+          "templateId": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "captureId": {
+            "type": "string",
+            "nullable": true,
+            "format": "uuid"
+          },
+          "expiresAt": {
+            "type": "string",
+            "nullable": true,
+            "format": "date-time"
+          },
+          "valid": {
+            "type": "boolean"
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ReplicationProfileValidationError"
+            },
+            "type": "array"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/ReplicationProfileValidationError"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "code",
+          "name",
+          "description",
+          "category",
+          "targetKind",
+          "model",
+          "operation",
+          "templateId",
+          "captureId",
+          "expiresAt",
+          "valid",
+          "complete",
+          "warnings",
+          "errors"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "CapturePreviewResponse": {
+        "properties": {
+          "status": {
+            "type": "number",
+            "format": "double"
+          },
+          "response": {
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ReplicationProfileCaptureResult"
+          }
+        },
+        "required": [
+          "status",
+          "response",
+          "data"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "ReplicationProfileSourceDto": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "firewall",
+              "cluster"
+            ]
+          },
+          "id": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "ReplicationProfileFromSourceDto": {
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/ReplicationProfileSourceDto"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "description": "Defaults to a stable slug generated from `name` when omitted."
+          },
+          "category": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "name"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "ReplicationProfileOrigin": {
+        "type": "string",
+        "enum": [
+          "built-in",
+          "custom"
+        ],
+        "description": "Origin reported for a template; `builtin` is only accepted as a catalog filter."
+      },
+      "ReplicationProfileVersionSlot": {
+        "type": "string",
+        "enum": [
+          "latest",
+          "previous"
+        ]
+      },
+      "ReplicationProfileTemplateErrorDto": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "message"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "ConfirmedProfile": {
+        "properties": {
+          "templateId": {
+            "type": "number",
+            "format": "double",
+            "description": "Stable across both slots. Pass as the templateId query parameter on profile routes."
+          },
+          "origin": {
+            "$ref": "#/components/schemas/ReplicationProfileOrigin"
+          },
+          "id": {
+            "type": "number",
+            "format": "double",
+            "description": "The template id again: both versions share it."
+          },
+          "code": {
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/ReplicationProfileVersionSlot"
+          },
+          "hasPrevious": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string",
+            "nullable": true
+          },
+          "category": {
+            "type": "string",
+            "nullable": true
+          },
+          "targetKind": {
+            "type": "string"
+          },
+          "model": {
+            "$ref": "#/components/schemas/ReplicationProfileModel",
+            "description": "Confirmed templates always have a valid stored configuration."
+          },
+          "templateError": {
+            "type": "number",
+            "enum": [
+              null
+            ],
+            "nullable": true,
+            "description": "Always null after a successful confirmation."
+          },
+          "isBuiltin": {
+            "type": "boolean"
+          },
+          "isCustom": {
+            "type": "boolean"
+          },
+          "userId": {
+            "type": "number",
+            "format": "double",
+            "nullable": true,
+            "description": "Owner of a custom profile, who can use it from any of their FWClouds; null for built-in ones."
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "When the template was created."
+          },
+          "updatedAt": {
+            "type": "string",
+            "description": "When this version was saved."
+          },
+          "is_built_in": {
+            "type": "boolean"
+          },
+          "user_id": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ReplicationProfileValidationError"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "templateId",
+          "origin",
+          "id",
+          "code",
+          "version",
+          "hasPrevious",
+          "name",
+          "description",
+          "category",
+          "targetKind",
+          "model",
+          "templateError",
+          "isBuiltin",
+          "isCustom",
+          "userId",
+          "createdAt",
+          "updatedAt",
+          "is_built_in",
+          "user_id",
+          "warnings"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "ConfirmedCaptureResponse": {
+        "properties": {
+          "status": {
+            "type": "number",
+            "format": "double"
+          },
+          "response": {
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ConfirmedProfile"
+          }
+        },
+        "required": [
+          "status",
+          "response",
+          "data"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "ReplicationProfileConfirmCaptureDto": {
+        "properties": {
+          "captureId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "acceptWarnings": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "captureId"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "ReplicationProfileCaptureDto": {
+        "properties": {
+          "captureId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "captureId"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
       "PolicyScriptCredentialsDto": {
         "properties": {
           "sshuser": {
@@ -1951,7 +2426,7 @@
   },
   "info": {
     "title": "FWCloud API",
-    "version": "2.5.7",
+    "version": "3.0.0",
     "description": "# FWCloud-API\n\nThis documentation describes the FWCloud REST API, the backend module responsible for executing management operations on firewalls, policies, IP objects, VPNs, and other platform resources.\n\n## What you can do with the API\n\n- Operate FWCloud without depending on `FWCloud-UI`.\n- Integrate automations (for example, dynamic blocking rules).\n- Query operational status (for example, connectivity or service information).\n- Manage resources programmatically (FWClouds, firewalls, clusters, etc.).\n\n## Usage requirements\n\nTo call the API, you need:\n\n1. API base URL (IP/DNS + listening port).\n2. Secure communication over HTTPS.\n3. A valid `Origin` header (it must be allowed in the server's CORS configuration).\n4. Valid credentials (`customer`, `username`, `password`).\n\n## Recommended authentication flow\n\n1. **Login**  \n   Send `POST /user/login` with JSON credentials.\n\n2. **Session**  \n   The API returns a session cookie; you must reuse it in subsequent calls.\n\n3. **Mutating Operations**  \n   In operations that modify data, the API may require additional confirmation through the `X-FWC-Confirm-Token` header.\n\n## General request structure\n\nA request is composed of:\n\n- **METHOD**: `POST`, `GET`, `PUT`, `DELETE`, etc.\n- **URL**: resource endpoint.\n- **JSON BODY**: operation parameters (especially on legacy endpoints).\n- **HEADERS**: `Content-Type`, `Origin`, session cookie, and confirmation token when applicable.\n\n## Audit log filtering, sorting and pagination\n\n`GET /auditlogs` and `PUT /auditlogs` accept these optional query parameters:\n\n| Parameter | Accepted values | Default | Meaning |\n| --- | --- | --- | --- |\n| `sort_by` | `start`, `end` | `start` | Order by the operation start time or its calculated end time. |\n| `sort_order` | `asc`, `desc` | `desc` | Earliest first or latest first. |\n| `exclude_confirmation_token_requests` | `true`, `false` | `false` | Exclude requests explicitly identified by the confirmation token middleware as confirmation challenges. |\n\nFor example, `/auditlogs?exclude_confirmation_token_requests=true` hides confirmation token challenges while retaining unrelated HTTP 403 responses, HTTP 401 responses, and other errors. Omitting the parameter or setting it to `false` includes challenges. Values other than `true` and `false` are rejected.\n\nAudit summaries and details expose `confirmationTokenChallenge`: `true` for a challenge generated by the confirmation token middleware, `false` for a completed request without that marker, or `null` for historical or unclassified records. Historical records remain visible when exclusion is enabled; their classification is never inferred from the status or description. The marker contains no confirmation token value, and existing sensitive-data redaction still applies.\n\nChallenge exclusion runs in the database before pagination and result counts. It can be combined with the existing date, user, session, FWCloud, firewall, cluster, IP, and event-type filters and sorting options. The filter preserves stored audit events and existing authorization restrictions. Authorized users can still retrieve challenge details or include them in an unfiltered listing.\n\nUnsupported sorting values are rejected. For example, `/auditlogs?sort_by=end&sort_order=asc` returns the earliest finished operations first. Omitting both parameters preserves the existing order: most recently started operations first.\n\nSorting uses database timestamps across the complete filtered dataset before `page`/`pageSize` or `limit` pagination. Audit log IDs break timestamp ties in the selected direction. All existing access restrictions and filters continue to apply.\n\nAn operation's end time is its start time plus its known, nonnegative `duration_ms` value. Records without a known end time are placed after records with known end times in both directions, with IDs ordered in the selected direction. A zero duration is valid; a missing or invalid duration does not establish a completion time. The duration backfill migration copies valid historical `durationMs` or `duration_ms` payload values into the structured column, so list queries do not need to parse serialized audit data.\n\nStart-time sorting can use the existing timestamp index. End-time sorting calculates the end time for matching records and requires a database sort; it does not have a dedicated end-time index.\n\nFor cursor pagination, pass `cursor=<timestamp>:<id>` using the last returned record's `startedAt` when sorting by `start`, or `finishedAt` when sorting by `end`. For a record without a known end time, use `cursor=null:<id>`. URL-encode cursor values and retain the same sorting parameters and filters for subsequent requests. The existing start-time cursor format remains supported. With a cursor, `total` retains its existing meaning: the number of matching records remaining after the cursor, before the page limit.\n\n\n## Security and best practices\n\n- Always use HTTPS in real environments.\n- Properly restrict allowed CORS origins.\n- Do not reuse default credentials in production.\n- Manage session expiration/rotation and protect cookie/token storage.\n\n## Official reference\n\nThis introduction is aligned with the official FWCloud-API usage guide:\n\n- https://fwcloud.net/en/documentation/fwcloud-api/",
     "contact": {}
   },
@@ -2593,6 +3068,271 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ClusterPolicyInstallDto"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/fwclouds/{fwcloud}/profiles/from-source": {
+      "post": {
+        "operationId": "PreviewFromSource",
+        "responses": {
+          "200": {
+            "description": "Review the model and warnings before confirming",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapturePreviewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid templateId",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureRequestError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Access denied or confirmation token required"
+          },
+          "404": {
+            "description": "Source or template not found"
+          },
+          "409": {
+            "description": "Profile name or code already in use",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureRequestError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request or blocking capture errors",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CapturePreviewResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CaptureRequestError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many outstanding captures",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureRequestError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Capture storage full",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureRequestError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Preview a capture without saving it. Send templateId and the matching code to update.\nOnly a valid preview receives a single-use captureId, available for ten minutes.",
+        "tags": [
+          "fwclouds"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fwcloud",
+            "required": true,
+            "schema": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          {
+            "in": "query",
+            "name": "templateId",
+            "required": false,
+            "schema": {
+              "format": "double",
+              "type": "number"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplicationProfileFromSourceDto"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/fwclouds/{fwcloud}/profiles/from-source/confirm": {
+      "post": {
+        "operationId": "ConfirmCapture",
+        "responses": {
+          "201": {
+            "description": "Template or new version saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmedCaptureResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Access denied or confirmation token required"
+          },
+          "404": {
+            "description": "Capture unavailable, expired or already used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureRequestError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Template changed since capture",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureRequestError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request or warnings not accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureRequestError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Save the reviewed model. Set acceptWarnings to true when the preview returned warnings.",
+        "tags": [
+          "fwclouds"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fwcloud",
+            "required": true,
+            "schema": {
+              "format": "double",
+              "type": "number"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplicationProfileConfirmCaptureDto"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/fwclouds/{fwcloud}/profiles/from-source/cancel": {
+      "post": {
+        "operationId": "CancelCapture",
+        "responses": {
+          "204": {
+            "description": "Capture discarded"
+          },
+          "403": {
+            "description": "Access denied or confirmation token required"
+          },
+          "404": {
+            "description": "Capture unavailable, expired or already used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureRequestError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureRequestError"
+                }
+              }
+            }
+          }
+        },
+        "description": "Discard a pending capture without changing the catalog or either template version.",
+        "tags": [
+          "fwclouds"
+        ],
+        "security": [
+          {
+            "sessionCookie": [],
+            "confirmToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fwcloud",
+            "required": true,
+            "schema": {
+              "format": "double",
+              "type": "number"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplicationProfileCaptureDto"
               }
             }
           }

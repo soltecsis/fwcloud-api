@@ -1,3 +1,4 @@
+import { captureAndConfirmProfile } from '../../../utils/replication-profile-capture';
 import { Application } from '../../../../src/Application';
 import db from '../../../../src/database/database-manager';
 import { AuditLog } from '../../../../src/models/audit/AuditLog';
@@ -336,47 +337,42 @@ describe(describeName('Replication Profile E2E Tests'), () => {
       const firewall = await makeSourceFirewall();
       const code = `${codePrefix}from-source`;
 
-      await request(app.express)
-        .post(fromSourceUrl())
-        .set('Cookie', [attachSession(adminUserSessionId)])
-        .send({
-          source: { kind: 'firewall', id: firewall.id },
-          name: 'Edge firewall snapshot',
+      await captureAndConfirmProfile(app, fromSourceUrl(), [attachSession(adminUserSessionId)], {
+        source: { kind: 'firewall', id: firewall.id },
+        name: 'Edge firewall snapshot',
+        code,
+      }).then(async (response) => {
+        const result = response.body.data;
+
+        expect(result).to.include({
           code,
-        })
-        .expect(201)
-        .then(async (response) => {
-          const result = response.body.data;
-
-          expect(result).to.include({
-            code,
-            version: 'latest',
-            name: 'Edge firewall snapshot',
-            targetKind: 'firewall',
-            is_built_in: false,
-            user_id: adminUser.id,
-          });
-          expect(result.warnings).to.deep.eq([]);
-          expect(result.model.sourceRef).to.include({ kind: 'firewall', name: firewall.name });
-          expect(result.model.sourceRef).not.to.have.property('id');
-          expect(result.model.provision.interfaces).to.deep.eq([
-            { name: 'eth0', role: 'wan', addresses: [] },
-          ]);
-          expect(result.model.provision.rules).to.deep.eq([
-            {
-              chain: 'forward',
-              ipVersion: 4,
-              action: 'accept',
-              active: true,
-              options: 0,
-              inRole: 'wan',
-              comment: 'Allow forwarded traffic from WAN.',
-            },
-          ]);
-
-          const persisted = storedProfile(code);
-          expect(persisted).to.include({ id: result.id, version: 1, userId: adminUser.id });
+          version: 'latest',
+          name: 'Edge firewall snapshot',
+          targetKind: 'firewall',
+          is_built_in: false,
+          user_id: adminUser.id,
         });
+        expect(result.warnings).to.deep.eq([]);
+        expect(result.model.sourceRef).to.include({ kind: 'firewall', name: firewall.name });
+        expect(result.model.sourceRef).not.to.have.property('id');
+        expect(result.model.provision.interfaces).to.deep.eq([
+          { name: 'eth0', role: 'wan', addresses: [] },
+        ]);
+        expect(result.model.provision.rules).to.deep.eq([
+          {
+            chain: 'forward',
+            ipVersion: 4,
+            action: 'accept',
+            active: true,
+            options: 0,
+            inRole: 'wan',
+            comment: 'Allow forwarded traffic from WAN.',
+          },
+        ]);
+
+        const persisted = storedProfile(code);
+        expect(persisted).to.include({ id: result.id, version: 1, userId: adminUser.id });
+      });
     });
 
     it('preserves global firewall settings through capture, versioning, preview and cross-cloud application', async () => {
@@ -401,11 +397,11 @@ describe(describeName('Replication Profile E2E Tests'), () => {
       const code = `${codePrefix}global-settings`;
       const cookie = [attachSession(adminUserSessionId)];
       const profileUrl = `/fwclouds/${fwCloud.id}/profiles/${code}`;
-      const capture = await request(app.express)
-        .post(fromSourceUrl())
-        .set('Cookie', cookie)
-        .send({ source: { kind: 'firewall', id: source.id }, name: 'Firewall settings', code })
-        .expect(201);
+      const capture = await captureAndConfirmProfile(app, fromSourceUrl(), cookie, {
+        source: { kind: 'firewall', id: source.id },
+        name: 'Firewall settings',
+        code,
+      });
       expect(capture.body.data.model.firewallSettings).to.deep.eq(capturedSettings);
       const persisted = loadStoredReplicationProfileModel(storedProfile(code));
       expect(persisted.firewallSettings).to.deep.eq(capturedSettings);
@@ -543,15 +539,11 @@ describe(describeName('Replication Profile E2E Tests'), () => {
       });
       const code = `${codePrefix}unsupported-firewall-options`;
       const cookie = [attachSession(adminUserSessionId)];
-      const captured = await request(app.express)
-        .post(fromSourceUrl())
-        .set('Cookie', cookie)
-        .send({
-          source: { kind: 'firewall', id: source.id },
-          name: 'Reserved firewall option',
-          code,
-        })
-        .expect(201);
+      const captured = await captureAndConfirmProfile(app, fromSourceUrl(), cookie, {
+        source: { kind: 'firewall', id: source.id },
+        name: 'Reserved firewall option',
+        code,
+      });
       expect(captured.body.data.model.firewallSettings.options).to.eq(options);
       expect(loadStoredReplicationProfileModel(storedProfile(code)).firewallSettings.options).to.eq(
         options,
@@ -598,15 +590,16 @@ describe(describeName('Replication Profile E2E Tests'), () => {
       const code = `${codePrefix}negation-round-trip`;
       const profileUrl = `/fwclouds/${fwCloud.id}/profiles/${code}`;
 
-      const captured = await request(app.express)
-        .post(fromSourceUrl())
-        .set('Cookie', [attachSession(adminUserSessionId)])
-        .send({
+      const captured = await captureAndConfirmProfile(
+        app,
+        fromSourceUrl(),
+        [attachSession(adminUserSessionId)],
+        {
           source: { kind: 'firewall', id: source.id },
           name: 'Captured negated policy',
           code,
-        })
-        .expect(201);
+        },
+      );
       expect(captured.body.data.warnings).to.deep.eq([]);
       expect(captured.body.data.model.provision.rules[0].negate).to.eq('22');
       expect(captured.body.data.model.provision.rules[0].options).to.eq(6);
@@ -740,15 +733,16 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         [ruleId, client.id],
       );
 
-      const response = await request(app.express)
-        .post(fromSourceUrl())
-        .set('Cookie', [attachSession(adminUserSessionId)])
-        .send({
+      const response = await captureAndConfirmProfile(
+        app,
+        fromSourceUrl(),
+        [attachSession(adminUserSessionId)],
+        {
           source: { kind: 'firewall', id: firewall.id },
           name: 'Firewall with VPN',
           code: `${codePrefix}vpn-source`,
-        })
-        .expect(201);
+        },
+      );
       const result = response.body.data;
       const vpn = result.model.vpnTemplate;
       expect(vpn.connections).to.have.length(2);
@@ -806,13 +800,20 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         const confirmationToken = tokenResponse.body.fwc_confirm_token;
         expect(confirmationToken).to.be.a('string');
 
-        // Second call, with the token attached: the profile is created.
-        await request(app.express)
+        const preview = await request(app.express)
           .post(fromSourceUrl())
           .set('Cookie', [attachSession(adminUserSessionId)])
           .set('x-fwc-confirm-token', confirmationToken)
           .send(payload)
-          .expect(201);
+          .expect(200);
+        const confirm = () =>
+          request(app.express)
+            .post(`${fromSourceUrl()}/confirm`)
+            .set('Cookie', [attachSession(adminUserSessionId)])
+            .send({ captureId: preview.body.data.captureId });
+        const challenge = await confirm().expect(403);
+        expect(storedReplicationProfileCodes(adminUser.id)).to.be.empty;
+        await confirm().set('x-fwc-confirm-token', challenge.body.fwc_confirm_token).expect(201);
       } finally {
         app.config.set('confirmation_token', previousConfirmationTokenSetting);
       }

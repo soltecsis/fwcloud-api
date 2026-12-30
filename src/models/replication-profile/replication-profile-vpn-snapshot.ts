@@ -1,4 +1,5 @@
 import * as ipaddr from 'ipaddr.js';
+import type { CaptureDiagnostics } from './replication-profile-capture';
 import type {
   ProfileVpnConnectionTemplate,
   ProfileVpnOptionTemplate,
@@ -7,7 +8,7 @@ import type {
   ProfileVpnCaTemplate,
   ProfileVpnCertificateTemplate,
 } from './profile-vpn-pki-provisioning.service';
-import { dbQuery, sqlPlaceholders } from './replication-sql.helpers';
+import { addToList, dbQuery, sqlPlaceholders } from './replication-sql.helpers';
 import {
   isSecretVpnOptionName,
   isValidVpnHost,
@@ -106,7 +107,7 @@ const DISABLE_OPTION = '<<disable>>';
 export async function captureVpnSnapshot(
   firewallId: number,
   fwCloudId: number,
-  warnings: string[],
+  diagnostics: CaptureDiagnostics,
 ): Promise<{
   vpnTemplate?: SnapshotVpnTemplate;
   clients: Map<string, ProfileVpnConnectionTemplate>;
@@ -152,78 +153,73 @@ export async function captureVpnSnapshot(
       [fwCloudId, ...rows.map((row) => row.id)],
     );
     const byOwner = new Map<number, VpnOptionRow[]>();
+    const disabled = new Set<number>();
     for (const option of options) {
-      const list = byOwner.get(Number(option.owner)) ?? [];
-      list.push(option);
-      byOwner.set(Number(option.owner), list);
+      addToList(byOwner, Number(option.owner), option);
+      // Clients can also be disabled by the peer option on their server.
+      if (option.name === DISABLE_OPTION) disabled.add(Number(option.peerId || option.owner));
     }
-    // Disabled by its own option or, for a client, by the peer option its server keeps for it.
-    const disabled = new Set(
-      options
-        .filter((option) => option.name === DISABLE_OPTION)
-        .map((option) => Number(option.peerId || option.owner)),
-    );
 
     // Parents must already be captured before accepting any client reference.
     const ordered = [...rows].sort((a, b) => Number(!!a.parentId) - Number(!!b.parentId));
     for (const row of ordered) {
+      const label = `${protocol.toUpperCase()} connection ${row.id}`;
+      const path = `source.${protocol}[${row.id}]`;
+      const skip = (code: string, reason: string) =>
+        diagnostics.warn(code, path, `${label} was not captured: ${reason}`);
+      const role: VpnRole = row.parentId || Number(row.certificateType) === 1 ? 'client' : 'server';
+      const server = row.parentId ? captured.get(`${protocol}:${row.parentId}`) : undefined;
+
+      if (disabled.has(Number(row.id))) {
+        skip('disabled_vpn', 'the connection is disabled.');
+        continue;
+      }
+      if (protocol === 'ipsec' && !row.certificateId) {
+        skip(
+          'unsupported_ipsec_client',
+          'an external IPsec client requires a pre-shared key that a template cannot store.',
+        );
+        continue;
+      }
+      if (role === 'client' && !server) {
+        skip('missing_vpn_server', 'its server is outside the captured VPN template.');
+        continue;
+      }
+      if (row.certificateId && !row.caId) {
+        skip('missing_vpn_ca', 'its certificate authority is not available in the source FWCloud.');
+        continue;
+      }
+      if (!row.certificateId && protocol !== 'wireguard') {
+        skip('missing_vpn_certificate', 'its certificate is not available.');
+        continue;
+      }
+
+      if (server?.certificateId && row.caId) {
+        const certificate = template.certificates.find((item) => item.id === server.certificateId);
+        if (certificate && certificate.caId !== capturedCas.get(Number(row.caId))) {
+          skip('incompatible_vpn_ca', 'its certificate authority differs from its server.');
+          continue;
+        }
+      }
+
       const sourceOptions = byOwner.get(Number(row.id)) ?? [];
       const connectionNumber = template.connections.length + 1;
+      const certificateName = safeText(row.certificateName);
       const baseName =
-        safeText(row.certificateName) ||
-        safeText(row.installName) ||
-        `${protocol} ${connectionNumber}`;
+        certificateName || safeText(row.installName) || `${protocol} ${connectionNumber}`;
       let name = baseName;
       let suffix = 2;
       while (usedConnectionNames.has(name.toLowerCase())) {
         name = `${baseName.slice(0, 225)} (${protocol} ${suffix++})`;
       }
-      const label = `${protocol.toUpperCase()} connection "${name}"`;
-      const skip = (reason: string) => warnings.push(`${label} was not captured: ${reason}`);
-      const role: VpnRole = row.parentId || Number(row.certificateType) === 1 ? 'client' : 'server';
-      const server = row.parentId ? captured.get(`${protocol}:${row.parentId}`) : undefined;
-
-      if (disabled.has(Number(row.id))) {
-        skip('the connection is disabled.');
-        continue;
-      }
-      if (protocol === 'ipsec' && !row.certificateId) {
-        skip('an external IPsec client requires a pre-shared key that a template cannot store.');
-        continue;
-      }
-      if (role === 'client' && !server) {
-        skip('its server is outside the captured VPN template.');
-        continue;
-      }
-      if (row.certificateId && !row.caId) {
-        skip('its certificate authority is not available in the source FWCloud.');
-        continue;
-      }
-      if (!row.certificateId && protocol !== 'wireguard') {
-        skip('its certificate is not available.');
-        continue;
-      }
-
-      const serverCertificate = template.certificates.find(
-        (item) => item.id === server?.certificateId,
-      );
-      if (
-        serverCertificate &&
-        row.caId &&
-        serverCertificate.caId !== capturedCas.get(Number(row.caId))
-      ) {
-        skip('its certificate authority differs from its server.');
-        continue;
-      }
-
       const connection = captureConnection(
         protocol,
-        row,
+        { label, path },
         role,
         name,
         `${protocol}_${connectionNumber}`,
         sourceOptions,
-        warnings,
+        diagnostics,
       );
       if (server) {
         connection.serverId = server.id;
@@ -248,11 +244,12 @@ export async function captureVpnSnapshot(
         let caLabel = capturedCas.get(caId);
         if (!caLabel) {
           const caNumber = template.cas.length + 1;
+          const caName = safeText(row.caName);
           caLabel = `ca_${caNumber}`;
           template.cas.push({
             id: caLabel,
-            name: safeText(row.caName) || `CA ${caNumber}`,
-            commonName: safeText(row.caName),
+            name: caName || `CA ${caNumber}`,
+            commonName: caName,
             validityDays,
             keyAlgorithm: 'rsa2048',
           });
@@ -263,8 +260,8 @@ export async function captureVpnSnapshot(
           certificateLabel = `crt_${template.certificates.length + 1}`;
           template.certificates.push({
             id: certificateLabel,
-            name: safeText(row.certificateName) || name,
-            commonName: safeText(row.certificateName),
+            name: certificateName || name,
+            commonName: certificateName,
             caId: caLabel,
             kind: role,
             validityDays: Math.min(lifetime(row.certificateDays), validityDays),
@@ -288,12 +285,12 @@ export async function captureVpnSnapshot(
 
 function captureConnection(
   kind: VpnProtocol,
-  row: VpnRow,
+  { label, path }: { label: string; path: string },
   role: VpnRole,
   name: string,
   id: string,
   options: VpnOptionRow[],
-  warnings: string[],
+  diagnostics: CaptureDiagnostics,
 ): ProfileVpnConnectionTemplate {
   const settings = PROTOCOL_SETTINGS[kind];
   const ownOptions = options.filter(
@@ -313,27 +310,27 @@ function captureConnection(
   const port =
     validPort(Number(arg(settings.portOption) || endpointParts.port)) || settings.defaultPort;
   const storedOptions: ProfileVpnOptionTemplate[] = [];
-  const label = `${kind.toUpperCase()} connection "${name}"`;
 
-  for (const source of ownOptions) {
+  for (const [index, source] of ownOptions.entries()) {
     const normalizedName = String(source.name).toLowerCase();
     // Generated keys/certificates have their own lifecycle on the target.
     if (PKI_OPTIONS.has(normalizedName) || normalizedName === 'publickey') continue;
     if (normalizedName === '<<vpn_network>>') continue;
     if (isSecretVpnOptionName(normalizedName)) {
-      warnings.push(
-        `${label}: a credential-bearing option was not captured; configure fresh credentials on the target.`,
+      diagnostics.warn(
+        'omitted_vpn_credential',
+        `${path}.options[${index}]`,
+        `${label} omitted a credential-bearing option. Configure fresh credentials on the target.`,
       );
       continue;
     }
     const value = optionArgument(kind, source);
-    if (
-      !isValidVpnText(source.name, true) ||
-      !isValidVpnText(value) ||
-      (source.ipobj && source.objectType === null)
-    ) {
-      warnings.push(
-        `${label}: an option was not captured because its value cannot be represented by a VPN template.`,
+    const unresolved = source.ipobj && source.objectType === null;
+    if (!isValidVpnText(source.name, true) || !isValidVpnText(value) || unresolved) {
+      diagnostics.warn(
+        unresolved ? 'unresolved_vpn_object' : 'unsupported_vpn_option',
+        `${path}.options[${index}]`,
+        `${label} has an option that could not be resolved or represented by a VPN template.`,
       );
       continue;
     }
@@ -349,8 +346,10 @@ function captureConnection(
   const localNetwork = cidr(settings.localNetworkOption);
   const remoteNetwork = cidr(settings.remoteNetworkOption);
   if (!(kind === 'ipsec' && role === 'server' ? localNetwork : network)) {
-    warnings.push(
-      `${label}: its VPN address/network must be completed in the template before applying it.`,
+    diagnostics.warn(
+      'missing_vpn_network',
+      `${path}.network`,
+      `${label} requires an address or network before applying the template.`,
     );
   }
 

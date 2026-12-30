@@ -1,3 +1,5 @@
+import fs = require('fs');
+import sinon from 'sinon';
 import { describeName, expect, testSuite } from '../../../mocha/global-setup';
 import { Application } from '../../../../src/Application';
 import db from '../../../../src/database/database-manager';
@@ -6,6 +8,9 @@ import {
   ReplicationTargetSide,
   loadStoredReplicationProfileModel,
   makeReplicationTargetFirewall,
+  makeReplicationProfileFixture,
+  replicationProfileTemplateFile,
+  storedReplicationProfile,
   storedReplicationProfileCodes,
   storedReplicationProfileVersion,
   writeStoredReplicationProfileModel,
@@ -31,7 +36,6 @@ import {
 import { PolicyCompiler } from '../../../../src/compiler/policy/PolicyCompiler';
 import { PolicyTypesMap } from '../../../../src/models/policy/PolicyType';
 import { NotFoundException } from '../../../../src/fonaments/exceptions/not-found-exception';
-import { HttpException } from '../../../../src/fonaments/exceptions/http/http-exception';
 import {
   isBuiltinReplicationProfile,
   type ReplicationProfile,
@@ -231,27 +235,126 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
     return cluster.id;
   }
 
+  async function captureAndConfirm(
+    ...[payload, options]: Parameters<ReplicationProfileSnapshotService['previewProfileFromSource']>
+  ) {
+    const preview = await service.previewProfileFromSource(payload, options);
+    expect(preview.errors).to.deep.eq([]);
+    const result = await service.confirmCapture(preview.captureId, true, options);
+    expect(result.warnings).to.deep.eq(preview.warnings);
+    expect(loadStoredReplicationProfileModel(result.profile)).to.deep.eq(preview.model);
+    return result;
+  }
+
   async function expectCaptureFailure(
     captureSource: { kind: 'firewall' | 'cluster'; id: number },
     diagnostics: string[],
-  ): Promise<HttpException> {
-    const error = await service
-      .createProfileFromSource(
-        { source: captureSource, name: 'Incomplete capture must fail' },
-        { fwCloudId: fwc.fwcloud.id, userId: ownerId },
-      )
-      .then(
-        () => null,
-        (error) => error,
-      );
-    expect(error).to.be.instanceOf(HttpException);
-    expect(error.status).to.eq(422);
-    for (const diagnostic of diagnostics) {
-      expect(error.message).to.include(diagnostic);
-    }
-    expect(storedReplicationProfileCodes(ownerId).length).to.eq(0);
-    return error;
+  ) {
+    const preview = await service.previewProfileFromSource(
+      { source: captureSource, name: 'Incomplete capture must fail' },
+      { fwCloudId: fwc.fwcloud.id, userId: ownerId },
+    );
+    expect(preview).to.include({ valid: false, complete: false, captureId: null, expiresAt: null });
+    expect(preview.errors).not.to.be.empty;
+    const messages = preview.errors.map((error) => error.message).join('\n');
+    for (const diagnostic of diagnostics) expect(messages).to.include(diagnostic);
+    expect(storedReplicationProfileCodes(ownerId)).to.be.empty;
+    return messages;
   }
+
+  describe('confirming reviewed captures through the file store', () => {
+    const payload = () => ({
+      name: 'Edge',
+      code: 'edge',
+      source: { kind: 'firewall' as const, id: source.firewall.id },
+    });
+    const options = () => ({ userId: ownerId, fwCloudId: fwc.fwcloud.id });
+    const existing = () =>
+      makeReplicationProfileFixture({
+        code: 'edge',
+        userId: ownerId,
+        previous: { name: 'Old name' },
+      });
+
+    it('saves the reviewed external snapshot even if the source changes, with no database IDs', async () => {
+      const current = await existing();
+      const tcp = await makeTcpService(8080);
+      await attachIpObj(await insertForwardRule(source.firewall.id, 100), tcp.id, 9);
+      const review = await service.previewProfileFromSource(payload(), {
+        ...options(),
+        templateId: current.id,
+      });
+      expect(review.errors).to.deep.eq([]);
+      const reviewed = structuredClone(review.model);
+      expect(reviewed.sourceRef).not.to.have.property('id');
+      const [reference] = reviewed.objectReferences as any[];
+      expect(reference).not.to.have.property('sourceObjectId');
+      expect(reference.snapshot).not.to.have.property('id');
+      expect(reference.snapshot.destination_port_start).to.eq(8080);
+      await db
+        .getSource()
+        .manager.getRepository(IPObj)
+        .update(tcp.id, { destination_port_start: 7070 });
+      review.model.objectReferences = [];
+      await service.confirmCapture(review.captureId, false, options());
+      expect(storedReplicationProfile(current).document.versions.latest.model).to.deep.eq(reviewed);
+    });
+
+    it('never copies a foreign object into an address parameter', async () => {
+      const foreign = await db
+        .getSource()
+        .manager.getRepository(FwCloud)
+        .save({ name: StringHelper.randomize(10), locked: false });
+      const address = await db.getSource().manager.getRepository(IPObj).save({
+        fwCloudId: foreign.id,
+        name: 'Inaccessible object',
+        ipObjTypeId: 5,
+        address: '192.0.2.215',
+        netmask: '/32',
+        ip_version: 4,
+      });
+      const rule = await insertForwardRule(source.firewall.id, 100);
+      await attachIpObj(rule, address.id, 7);
+      const review = await service.previewProfileFromSource(payload(), options());
+      expect(review.captureId).to.eq(null);
+      expect(review.errors[0]).to.include({
+        code: 'unresolved_object',
+        path: `source.policy_r[${rule}]`,
+      });
+      expect(JSON.stringify(review)).not.to.include(address.address);
+      expect(JSON.stringify(review)).not.to.include(address.name);
+    });
+
+    for (const update of [false, true]) {
+      it(`leaves the store intact on a failed ${update ? 'update' : 'create'}`, async () => {
+        const owner = { userId: ownerId, code: 'edge' };
+        const current = update ? await existing() : null;
+        const file = replicationProfileTemplateFile(owner);
+        const before = update ? fs.readFileSync(file) : null;
+        const preview = await service.previewProfileFromSource(payload(), {
+          ...options(),
+          templateId: current?.id,
+        });
+        expect(preview.valid).to.eq(true);
+        const failure = sinon
+          .stub(fs, 'fsyncSync')
+          .throws(Object.assign(new Error('write failure'), { code: 'EIO' }));
+        try {
+          await expect(
+            service.confirmCapture(preview.captureId, false, options()),
+          ).to.be.rejectedWith('could not be written');
+        } finally {
+          failure.restore();
+        }
+        if (update) expect(fs.readFileSync(file)).to.deep.eq(before);
+        else expect(fs.existsSync(file)).to.eq(false);
+        expect(storedReplicationProfileCodes(ownerId)).to.deep.eq(update ? ['edge'] : []);
+        await expect(service.confirmCapture(preview.captureId, true, options())).to.be.rejectedWith(
+          NotFoundException,
+        );
+      });
+    }
+  });
 
   function getProvision(profile: ReplicationProfile): {
     interfaces: Array<{ name: string; role: string; addresses: Array<{ value: unknown }> }>;
@@ -377,7 +480,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         [options, plugins, ...credentials, source.firewall.id],
       );
 
-      const { profile } = await service.createProfileFromSource(
+      const { profile } = await captureAndConfirm(
         { source: { kind: 'firewall', id: source.firewall.id }, name: 'Firewall settings' },
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
@@ -396,7 +499,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         .getSource()
         .query('UPDATE firewall SET options = 0, plugins = 0 WHERE id = ?', [source.firewall.id]);
 
-      const { profile } = await service.createProfileFromSource(
+      const { profile } = await captureAndConfirm(
         {
           source: { kind: 'firewall', id: source.firewall.id },
           name: 'Disabled firewall settings',
@@ -421,7 +524,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         style: 'custom',
         comment: 'Preserve native directives',
       });
-      const { profile, warnings } = await service.createProfileFromSource(
+      const { profile, warnings } = await captureAndConfirm(
         {
           source: { kind: 'firewall', id: source.firewall.id },
           name: 'Manual Keepalived snapshot',
@@ -451,12 +554,12 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         active: true,
         fw_apply_to: source.firewall.id,
       });
-      const { profile, warnings } = await service.createProfileFromSource(
+      const { profile, warnings } = await captureAndConfirm(
         { source: { kind: 'firewall', id: source.firewall.id }, name: 'Former cluster node' },
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
       expect(warnings).to.have.length(1);
-      expect(warnings[0]).to.match(
+      expect(warnings[0].message).to.match(
         /^Keepalived rule .*was not captured: it only applies to this firewall as a node of the cluster it belonged to\.$/,
       );
       expect(
@@ -479,7 +582,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       });
       await attachInterface(denyRuleId, source.wanInterface.id, 22);
 
-      const { profile, warnings } = await service.createProfileFromSource(
+      const { profile, warnings } = await captureAndConfirm(
         {
           source: { kind: 'firewall', id: source.firewall.id },
           name: 'Snapshot of edge firewall',
@@ -634,7 +737,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       expected.set('Only the source is negated', '7');
       await insertForwardRule(source.firewall.id, 102, { comment: 'Legacy rule without negation' });
       expected.set('Legacy rule without negation', null);
-      const { profile, warnings } = await service.createProfileFromSource(
+      const { profile, warnings } = await captureAndConfirm(
         { source: { kind: 'firewall', id: source.firewall.id }, name: 'Negated policies' },
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
@@ -691,7 +794,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         );
       }
 
-      const recaptured = await service.createProfileFromSource(
+      const recaptured = await captureAndConfirm(
         {
           source: { kind: 'firewall', id: target.firewall.id },
           name: 'Recaptured negated policies',
@@ -732,7 +835,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       await attachIpObj(ruleId, source.wanAddress.id, 7);
       await attachIpObj(ruleId, source.wanAddress.id, 8);
 
-      const { profile, warnings } = await service.createProfileFromSource(
+      const { profile, warnings } = await captureAndConfirm(
         { source: { kind: 'firewall', id: source.firewall.id }, name: 'Negated own addresses' },
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
@@ -825,7 +928,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         await attachIpObj(ruleId, freeAddress.id, ownedPosition === 7 ? 8 : 7);
       }
 
-      const { profile, warnings } = await service.createProfileFromSource(
+      const { profile, warnings } = await captureAndConfirm(
         {
           source: { kind: 'firewall', id: source.firewall.id },
           name: 'Distinct assigned and freestanding IPs',
@@ -909,9 +1012,9 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
           ruleId,
         ]);
 
-      await expect(
-        service.buildSourceSnapshot({ kind: 'firewall', id: source.firewall.id }, fwc.fwcloud.id),
-      ).to.be.rejectedWith(HttpException, 'ambiguous IP/interface object reference');
+      await expectCaptureFailure({ kind: 'firewall', id: source.firewall.id }, [
+        'ambiguous IP/interface object reference',
+      ]);
     });
 
     it('should preserve actual source/destination interface objects as interface address sets', async () => {
@@ -923,7 +1026,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
           [ruleId, source.wanInterface.id, ruleId, source.lanInterface.id],
         );
 
-      const { profile, warnings } = await service.createProfileFromSource(
+      const { profile, warnings } = await captureAndConfirm(
         { source: { kind: 'firewall', id: source.firewall.id }, name: 'Actual interface objects' },
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
@@ -936,7 +1039,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
     });
 
     it('should skip the default policy rules generated at firewall creation', async () => {
-      const { profile, warnings } = await service.createProfileFromSource(
+      const { profile, warnings } = await captureAndConfirm(
         {
           source: { kind: 'firewall', id: source.firewall.id },
           name: 'Snapshot without custom rules',
@@ -959,7 +1062,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         interfaceId: source.lanInterface.id,
       });
 
-      const { profile } = await service.createProfileFromSource(
+      const { profile } = await captureAndConfirm(
         {
           source: { kind: 'firewall', id: source.firewall.id },
           name: 'Snapshot with a dotted netmask',
@@ -1029,7 +1132,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
           });
         }
 
-        const { profile, warnings } = await service.createProfileFromSource(
+        const { profile, warnings } = await captureAndConfirm(
           {
             source: { kind: 'firewall', id: source.firewall.id },
             name: `Capture ${description}`,
@@ -1096,25 +1199,12 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
             interfaceId: source.lanInterface.id,
             ...configured,
           });
-        const error = await service
-          .createProfileFromSource(
-            {
-              source: { kind: 'firewall', id: source.firewall.id },
-              name: 'Incomplete capture must fail',
-            },
-            { fwCloudId: fwc.fwcloud.id, userId: ownerId },
-          )
-          .then(
-            () => null,
-            (error) => error,
-          );
-        expect(error).to.be.instanceOf(HttpException);
-        expect(error.status).to.eq(422);
-        expect(error.message).to.include('Interface "ens19" (role "ens19")');
-        expect(error.message).to.include('Uncapturable address');
-        expect(error.message).to.include(configured.address);
-        expect(error.message).to.include(configured.netmask);
-        expect(storedReplicationProfileCodes(ownerId).length).to.eq(0);
+        await expectCaptureFailure({ kind: 'firewall', id: source.firewall.id }, [
+          'Interface "ens19" (role "ens19")',
+          'Uncapturable address',
+          configured.address,
+          configured.netmask,
+        ]);
       });
     }
 
@@ -1143,7 +1233,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       }
 
       function snapshot() {
-        return service.createProfileFromSource(
+        return captureAndConfirm(
           { source: { kind: 'firewall', id: source.firewall.id }, name: 'Default rules snapshot' },
           { fwCloudId: fwc.fwcloud.id, userId: ownerId },
         );
@@ -1181,7 +1271,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
             [backup.id, source.firewall.id, USEFUL_ICMP],
           );
 
-        const { profile, warnings } = await service.createProfileFromSource(
+        const { profile, warnings } = await captureAndConfirm(
           { source: { kind: 'cluster', id: cluster.id }, name: 'Node default rule snapshot' },
           { fwCloudId: fwc.fwcloud.id, userId: ownerId },
         );
@@ -1354,7 +1444,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       });
       await attachIpObj(addressRuleId, fwc.ipobjs.get('address').id, 7);
 
-      const { profile, warnings } = await service.createProfileFromSource(
+      const { profile, warnings } = await captureAndConfirm(
         {
           source: { kind: 'firewall', id: source.firewall.id },
           name: 'Snapshot with a source object',
@@ -1443,14 +1533,13 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       await attachIpObj(natRule, invalidService.id, positions.service);
       await attachIpObj(natRule, invalidService.id, positions.translatedService);
 
-      const error = await expectCaptureFailure({ kind: 'firewall', id: source.firewall.id }, [
+      const messages = await expectCaptureFailure({ kind: 'firewall', id: source.firewall.id }, [
         invalidService.name,
         'Shared forward service',
         'Shared translation service',
       ]);
-      expect(error.message).to.eq(
-        'Policy capture failed:\n' +
-          `FORWARD IPv4 rule 100 ("Shared forward service") [id ${forwardRule}], ` +
+      expect(messages).to.eq(
+        `FORWARD IPv4 rule 100 ("Shared forward service") [id ${forwardRule}], ` +
           `DNAT IPv4 rule 200 ("Shared translation service") [id ${natRule}] cannot be captured: ` +
           // Labelled in capture order: no database id reaches the template.
           `service "${invalidService.name}" (service-2-1): ` +
@@ -1477,12 +1566,11 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         comment: 'Disabled reject rule',
       });
 
-      const error = await expectCaptureFailure({ kind: 'firewall', id: source.firewall.id }, [
+      const messages = await expectCaptureFailure({ kind: 'firewall', id: source.firewall.id }, [
         'only ACCEPT and DENY',
       ]);
-      expect(error.message).to.eq(
-        'Policy capture failed:\n' +
-          `FORWARD IPv4 rule 102 ("Reject rule") [id ${rejectRule}] cannot be captured: only ACCEPT and DENY actions are supported.\n` +
+      expect(messages).to.eq(
+        `FORWARD IPv4 rule 102 ("Reject rule") [id ${rejectRule}] cannot be captured: only ACCEPT and DENY actions are supported.\n` +
           `FORWARD IPv4 rule 103 ("Disabled reject rule") [id ${disabledRejectRule}, disabled] cannot be captured: only ACCEPT and DENY actions are supported.`,
       );
     });
@@ -1505,7 +1593,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
 
     it('should reject a firewall that belongs to another FWCloud', async () => {
       await expect(
-        service.createProfileFromSource(
+        captureAndConfirm(
           {
             source: { kind: 'firewall', id: source.firewall.id },
             name: 'Cross-cloud snapshot',
@@ -1523,7 +1611,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       time_end: options & PolicyRuleOptMask.LOG ? null : new Date('2026-10-31T19:45:59+01:00'),
     });
     it('should save, reload and apply a legacy template without options using the native zero default', async () => {
-      const { profile } = await service.createProfileFromSource(
+      const { profile } = await captureAndConfirm(
         { source: { kind: 'firewall', id: source.firewall.id }, name: 'Legacy rule options' },
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
@@ -1612,7 +1700,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
               }
             }
           }
-          const captured = await service.createProfileFromSource(
+          const captured = await captureAndConfirm(
             {
               source: { kind: sourceKind, id: sourceId },
               name: `Options ${sourceKind} to ${targetKind}`,
@@ -1750,7 +1838,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
               expect(normalizeIds(rule.cs), rule.comment).to.eq(normalizeIds(sourceRule.cs));
             }
           }
-          const recaptured = await service.createProfileFromSource(
+          const recaptured = await captureAndConfirm(
             {
               source: { kind: targetKind, id: targetId },
               name: `Recaptured ${sourceKind} to ${targetKind}`,
@@ -1793,7 +1881,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
     }
 
     function capture(kind: 'firewall' | 'cluster' = 'firewall', id = source.firewall.id) {
-      return service.createProfileFromSource(
+      return captureAndConfirm(
         { source: { kind, id }, name: `Catch-all rules of a ${kind}` },
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
@@ -1900,10 +1988,9 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
           [source.firewall.id, type('IPv6:OUTPUT')],
         );
 
-      const error = await expectCaptureFailure({ kind: 'firewall', id: source.firewall.id }, []);
+      const messages = await expectCaptureFailure({ kind: 'firewall', id: source.firewall.id }, []);
 
-      expect(error.message.split('\n')).to.have.members([
-        'Policy capture failed:',
+      expect(messages.split('\n')).to.have.members([
         `Catch-all INPUT IPv4 rule 4 ("${CATCH_ALL}") [id ${objects}] cannot be captured: it references interfaces or objects.`,
         `Catch-all OUTPUT IPv4 rule 2 ("${CATCH_ALL}") [id ${accounting}] cannot be captured: its action 4 is not one of ACCEPT, DENY or REJECT.`,
         `Catch-all INPUT IPv6 rule 4 ("${CATCH_ALL}") [id ${validity}] cannot be captured: it is negated or limited to a validity period.`,
@@ -1921,7 +2008,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
     const states = (rules: CapturedRule[]) => rules.map((rule) => [rule.comment, rule.active]);
 
     function capture(kind: 'firewall' | 'cluster' = 'firewall', id = source.firewall.id) {
-      return service.createProfileFromSource(
+      return captureAndConfirm(
         { source: { kind, id }, name: `Disabled rules of a ${kind}` },
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
@@ -2167,12 +2254,12 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         { comment: 'Disabled invalid service', active: 0, service: invalidService.id },
       ]);
 
-      const error = await expectCaptureFailure({ kind: 'firewall', id: source.firewall.id }, [
+      const messages = await expectCaptureFailure({ kind: 'firewall', id: source.firewall.id }, [
         `FORWARD IPv4 rule 1 ("Disabled invalid service") [id ${ruleId}, disabled] cannot be captured`,
         invalidService.name,
         'Destination port end must be greater or equal than destination port start',
       ]);
-      expect(error.message).not.to.include('the rule is disabled');
+      expect(messages).not.to.include('the rule is disabled');
     });
 
     for (const sourceKind of ['firewall', 'cluster'] as const) {
@@ -2362,7 +2449,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         [backup.options, backup.plugins, cluster.id],
       );
 
-      const { profile } = await service.createProfileFromSource(
+      const { profile } = await captureAndConfirm(
         { source: { kind: 'cluster', id: cluster.id }, name: 'Cluster settings' },
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
@@ -2388,7 +2475,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
             interfaceId: source.wanInterface.id,
           });
       }
-      const { profile, warnings } = await service.createProfileFromSource(
+      const { profile, warnings } = await captureAndConfirm(
         {
           source: { kind: 'cluster', id: cluster.id },
           name: 'Cluster dual stack snapshot',
@@ -2418,7 +2505,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       });
       await attachInterface(ruleId, source.lanInterface.id, 22);
 
-      const { profile, warnings } = await service.createProfileFromSource(
+      const { profile, warnings } = await captureAndConfirm(
         {
           source: { kind: 'cluster', id: cluster.id },
           name: 'Snapshot of HA cluster',
@@ -2470,7 +2557,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       );
       await insertForwardRule(source.firewall.id, 102, { comment: 'Every node' });
 
-      const { profile, warnings } = await service.createProfileFromSource(
+      const { profile, warnings } = await captureAndConfirm(
         { source: { kind: 'cluster', id: cluster.id }, name: 'Node restricted rules' },
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
@@ -2533,7 +2620,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       );
       await insertForwardRule(source.firewall.id, 102, { comment: 'Every node, enabled' });
 
-      const { profile, warnings } = await service.createProfileFromSource(
+      const { profile, warnings } = await captureAndConfirm(
         { source: { kind: 'cluster', id: cluster.id }, name: 'Disabled node restricted rules' },
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
@@ -2651,7 +2738,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       expect(applied.provisioned).to.include({ routes: 1, routingRules: 1, dhcp: 1, haproxy: 1 });
       expect(applied.provisioned.keepalived).to.eq(1);
       const capture = () =>
-        service.createProfileFromSource(
+        captureAndConfirm(
           { source: { kind: 'cluster', id: cluster.id }, name: StringHelper.randomize(10) },
           { fwCloudId: fwc.fwcloud.id, userId: ownerId },
         );
@@ -2702,7 +2789,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         'DHCP rule',
         'HAProxy rule',
       ].entries()) {
-        expect(restricted.warnings[index]).to.match(
+        expect(restricted.warnings[index].message).to.match(
           new RegExp(
             `^${entry} .*was not captured: it only applies to one cluster node, which templates keep for policy and Keepalived rules only\\.$`,
           ),
@@ -2742,7 +2829,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       }
       const disabled = await capture();
       expect(
-        disabled.warnings.map((warning) => warning.split(' was not captured: ')[1]),
+        disabled.warnings.map((warning) => warning.message.split(' was not captured: ')[1]),
       ).to.deep.eq([
         'the route is disabled.',
         'the rule is disabled.',
@@ -2763,7 +2850,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
           source.firewall.id,
         ]);
       const outside = await capture();
-      expect(outside.warnings[3]).to.match(
+      expect(outside.warnings[3].message).to.match(
         /^Keepalived rule .*was not captured: it only applies to a firewall that is not a node of the source\.$/,
       );
       expect(
@@ -2774,7 +2861,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
 
     it('should reject a cluster that belongs to another FWCloud', async () => {
       await expect(
-        service.createProfileFromSource(
+        captureAndConfirm(
           {
             source: { kind: 'cluster', id: cluster.id },
             name: 'Cross-cloud cluster snapshot',
@@ -2794,7 +2881,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         });
       await makeVpnPair('wireguard', backup.id);
 
-      const { profile, warnings } = await service.createProfileFromSource(
+      const { profile, warnings } = await captureAndConfirm(
         { source: { kind: 'cluster', id: cluster.id }, name: 'Cluster with VPN' },
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
@@ -2828,7 +2915,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
             [ruleId, clientId],
           );
 
-        const { profile, warnings } = await service.createProfileFromSource(
+        const { profile, warnings } = await captureAndConfirm(
           { source: { kind: 'firewall', id: source.firewall.id }, name: `${kind} snapshot` },
           { fwCloudId: fwc.fwcloud.id, userId: ownerId },
         );
@@ -2926,11 +3013,12 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
           wireguard.serverId,
         ]);
 
-      const { profile, warnings } = await service.createProfileFromSource(
+      const { profile, warnings } = await captureAndConfirm(
         { source: { kind: 'firewall', id: source.firewall.id }, name: 'VPN without credentials' },
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
 
+      expect(warnings.map(({ code }) => code)).to.deep.eq(Array(3).fill('omitted_vpn_credential'));
       const vpn = getVpnTemplate(profile);
       expect(vpn.connections).to.have.length(6);
       expect(vpn.cas).to.have.length(1);
@@ -2943,7 +3031,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         'snapshot-stored-private-key',
       ]) {
         expect(serialized).to.not.contain(secret);
-        expect(warnings.join(' ')).to.not.contain(secret);
+        expect(JSON.stringify(warnings)).to.not.contain(secret);
       }
       const optionNames = vpn.connections.flatMap((connection) =>
         connection.options.map((option) => option.name),
@@ -2991,6 +3079,43 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
   });
 
   describe('NAT, predefined objects, routing and system', () => {
+    it('keeps routes in table order and routing rules in their own priority order', async () => {
+      const manager = db.getSource().manager;
+      const addTable = async (number: number) => {
+        const table = await manager.query(
+          'INSERT INTO routing_table (firewall, number, name) VALUES (?, ?, ?)',
+          [source.firewall.id, number, `ISP ${number}`],
+        );
+        return table.insertId;
+      };
+      const first = await addTable(20);
+      const second = await addTable(10);
+      await manager.query(
+        `INSERT INTO route (routing_table, route_order, active, comment)
+         VALUES (?, 2, 1, 'fallback'), (?, 1, 1, 'other'), (?, 1, 1, 'primary')`,
+        [first, second, first],
+      );
+      await manager.query(
+        'INSERT INTO routing_r (routing_table, rule_order, active) VALUES (?, 2, 1), (?, 1, 1)',
+        [second, first],
+      );
+
+      const { model, warnings, errors } = await service.buildSourceSnapshot(
+        { kind: 'firewall', id: source.firewall.id },
+        fwc.fwcloud.id,
+      );
+      expect(errors).to.be.empty;
+      expect(warnings).to.be.empty;
+      const { routing } = getProfileProvisioning(model);
+      expect(
+        routing.tables.map((table) => [table.key, table.routes.map((route) => route.comment)]),
+      ).to.deep.eq([
+        ['table_10', ['other']],
+        ['table_20', ['primary', 'fallback']],
+      ]);
+      expect(routing.rules.map((rule) => rule.table)).to.deep.eq(['table_20', 'table_10']);
+    });
+
     it('should capture what a provisioned firewall holds back into the same vocabulary', async () => {
       const provisioning = await app.getService<PolicyReplicationService>(
         PolicyReplicationService.name,
@@ -3056,7 +3181,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       );
       expect(applied.errors).to.be.empty;
 
-      const { profile, warnings } = await service.createProfileFromSource(
+      const { profile, warnings } = await captureAndConfirm(
         { source: { kind: 'firewall', id: source.firewall.id }, name: 'Round trip' },
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
@@ -3182,7 +3307,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         await attachGroup(secondRule, addressGroup, 7);
         await attachGroup(secondRule, serviceGroup, 9);
 
-        const { profile, warnings } = await service.createProfileFromSource(
+        const { profile, warnings } = await captureAndConfirm(
           { source: { kind, id: sourceId }, name: 'Complete custom group capture' },
           { fwCloudId: fwc.fwcloud.id, userId: ownerId },
         );
@@ -3296,7 +3421,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         await attachIpObj(rule, tcp.id, positions.translatedService);
       }
 
-      const { profile, warnings } = await service.createProfileFromSource(
+      const { profile, warnings } = await captureAndConfirm(
         { source: { kind: 'firewall', id: source.firewall.id }, name: 'NAT custom groups' },
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
@@ -3395,7 +3520,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
           [ruleId, source.wanInterface.id],
         );
 
-      const { profile, warnings } = await service.createProfileFromSource(
+      const { profile, warnings } = await captureAndConfirm(
         { source: { kind: 'firewall', id: source.firewall.id }, name: 'Two inbound snapshot' },
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
@@ -3423,7 +3548,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
     });
 
     function capture(kind: 'firewall' | 'cluster' = 'firewall', id = source.firewall.id) {
-      return service.createProfileFromSource(
+      return captureAndConfirm(
         { source: { kind, id }, name: `Marks and scripts of a ${kind}` },
         { fwCloudId: fwc.fwcloud.id, userId: ownerId },
       );
@@ -3477,7 +3602,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
 
       const { profile, warnings } = await capture();
 
-      expect(warnings).to.be.empty;
+      expect(warnings.map(({ code }) => code)).to.deep.eq(['inactive_ipv6_mark']);
       const model = loadStoredReplicationProfileModel(profile) as Record<string, any>;
       const byComment = (rules: CapturedRule[]) =>
         new Map(rules.map((rule) => [rule.comment, markAndScripts(rule)]));
@@ -3510,7 +3635,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
 
       const { profile, warnings } = await capture('cluster', clusterId);
 
-      expect(warnings).to.be.empty;
+      expect(warnings.map(({ code }) => code)).to.deep.eq(['inactive_ipv6_mark']);
       expect(
         new Map(getProvision(profile).rules.map((rule) => [rule.comment, markAndScripts(rule)])),
       ).to.deep.eq(EXPECTED);
@@ -3606,16 +3731,14 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         ],
       );
 
-      const error = await expectCaptureFailure({ kind: 'firewall', id: source.firewall.id }, [
+      const messages = await expectCaptureFailure({ kind: 'firewall', id: source.firewall.id }, [
         `FORWARD IPv4 rule 1 [id ${forward}]`,
-        `INPUT IPv4 rule 3 ("${DefaultPolicyRuleComments.USEFUL_ICMP}") [id ${icmp}]`,
-        'INPUT IPv6 rule 1 ("Stateful firewall rule.")',
-        'INPUT IPv6 rule 4 ("Catch-all rule.")',
+        `INPUT IPv4 rule 3 [id ${icmp}]`,
+        'INPUT IPv6 rule 1',
+        'INPUT IPv6 rule 4',
       ]);
-      expect(error.message.match(/mark cannot be resolved in the source FWCloud/g)).to.have.length(
-        4,
-      );
-      expect(error.message).not.to.include(foreign.name);
+      expect(messages.match(/mark cannot be resolved in the source FWCloud/g)).to.have.length(4);
+      expect(messages).not.to.include(foreign.name);
     });
 
     it('should fail without persisting and name every rule whose mark or script would be lost', async () => {
@@ -3629,7 +3752,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         special: SpecialPolicyRules.HOOKSCRIPT,
         run_before: BEFORE,
       });
-      const [{ id: stateful, rule_order: statefulOrder, comment: statefulComment }] = await db
+      const [{ id: stateful, rule_order: statefulOrder }] = await db
         .getSource()
         .query(
           'SELECT id, rule_order, comment FROM policy_r WHERE firewall = ? AND special = ? AND type = ?',
@@ -3643,14 +3766,14 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
           stateful,
         ]);
 
-      const error = await expectCaptureFailure({ kind: 'firewall', id: source.firewall.id }, []);
+      const messages = await expectCaptureFailure({ kind: 'firewall', id: source.firewall.id }, []);
 
-      expect(error.message.split('\n')).to.have.members([
-        'Policy capture failed:',
-        `SNAT IPv4 rule 1 ("Marked NAT") [id ${nat}] cannot be captured: mark cannot be set on a NAT rule: FWCloud only marks INPUT, OUTPUT and FORWARD traffic.`,
-        `FORWARD IPv4 rule 1 ("Control character") [id ${control}] cannot be captured: run_before must be null or a script FWCloud accepts: at most 65535 printable ASCII or Latin-1 characters, tabs and line breaks.`,
-        `FORWARD IPv4 rule 2 ("Hook") [id ${hook}] cannot be captured: hook script rules cannot be templated yet, so its run_before script would be lost.`,
-        `INPUT IPv6 rule ${statefulOrder} ("${statefulComment}") [id ${stateful}] cannot be captured: the destination generates this special rule from its firewall options, so its mark ${MARK.code} and run_after script would be lost.`,
+      expect(messages.split('\n')).to.have.members([
+        `SNAT IPv4 rule 1 [id ${nat}] cannot be captured: mark cannot be set on a NAT rule: FWCloud only marks INPUT, OUTPUT and FORWARD traffic.`,
+        `FORWARD IPv4 rule 1 [id ${control}] cannot be captured: run_before must be null or a script FWCloud accepts: at most 65535 printable ASCII or Latin-1 characters, tabs and line breaks.`,
+        `FORWARD IPv4 rule 2 [id ${hook}] cannot be captured: hook script rules cannot be templated yet, so its run_before would be lost.`,
+        `INPUT IPv6 rule ${statefulOrder} [id ${stateful}] cannot be captured: the destination generates this special rule from its firewall options, so its mark would be lost.`,
+        `INPUT IPv6 rule ${statefulOrder} [id ${stateful}] cannot be captured: the destination generates this special rule from its firewall options, so its run_after would be lost.`,
       ]);
     });
   });

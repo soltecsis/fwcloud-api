@@ -1,3 +1,4 @@
+import { captureAndConfirmProfile } from '../../../utils/replication-profile-capture';
 import * as fs from 'fs';
 import request = require('supertest');
 import { Application } from '../../../../src/Application';
@@ -185,11 +186,12 @@ describe(describeName('Replication profile interface address preservation E2E Te
         .getRepository(Interface)
         .find({ where: { firewallId: target.firewall.id }, order: { id: 'ASC' } });
 
-      const captured = await request(app.express)
-        .post(`${catalogUrl(sourceCloud)}/from-source`)
-        .set('Cookie', [cookie])
-        .send({ source: source.ref, name: 'Captured interface addresses', code })
-        .expect(201);
+      const captured = await captureAndConfirmProfile(
+        app,
+        `${catalogUrl(sourceCloud)}/from-source`,
+        [cookie],
+        { source: source.ref, name: 'Captured interface addresses', code },
+      );
       expect(captured.body.data.warnings).to.deep.eq([]);
       const model = captured.body.data.model;
       expect(model.provision.interfaces.map(({ name, role }) => ({ name, role }))).to.deep.eq([
@@ -347,10 +349,10 @@ describe(describeName('Replication profile interface address preservation E2E Te
         .set('Cookie', [cookie])
         .send({ source: source.ref, name: 'Incomplete template', code })
         .expect(422);
-      expect(response.body.message).to.include('eth-bad');
-      expect(response.body.message).to.include('uncapturable-ipv6');
-      expect(response.body.message).to.include(configuration.address);
-      expect(response.body.message).to.include(configuration.netmask);
+      expect(response.body.data.errors[0].message).to.include('eth-bad');
+      expect(response.body.data.errors[0].message).to.include('uncapturable-ipv6');
+      expect(response.body.data.errors[0].message).to.include(configuration.address);
+      expect(response.body.data.errors[0].message).to.include(configuration.netmask);
       expect(templateExists({ userId: owner.id, code })).to.eq(false);
     });
   }

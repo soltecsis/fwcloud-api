@@ -1,4 +1,21 @@
-import { Request } from 'express';
+import type { Request as ExpressRequest } from 'express';
+import {
+  Body,
+  Path,
+  Post,
+  Query,
+  Request,
+  Response,
+  Route,
+  Security,
+  SuccessResponse,
+  Tags,
+} from 'tsoa';
+import type { ReplicationProfileModel } from '../../models/replication-profile/replication-profile-template';
+import {
+  captureOperationFor,
+  type ReplicationProfileCaptureResult,
+} from '../../models/replication-profile/replication-profile-capture';
 import { Validate } from '../../decorators/validate.decorator';
 import { Controller } from '../../fonaments/http/controller';
 import { ResponseBuilder } from '../../fonaments/http/response-builder';
@@ -57,11 +74,12 @@ import {
   ReplicationProfileStoreDto,
   ReplicationProfileVersionStoreDto,
 } from './dtos/replication-profile-store.dto';
-import { ReplicationProfileFromSourceDto } from './dtos/replication-profile-from-source.dto';
 import {
-  ReplicationProfileSnapshotService,
-  type ReplicationProfileSnapshotSource,
-} from '../../models/replication-profile/replication-profile-snapshot.service';
+  ReplicationProfileFromSourceDto,
+  ReplicationProfileCaptureDto,
+  ReplicationProfileConfirmCaptureDto,
+} from './dtos/replication-profile-from-source.dto';
+import { ReplicationProfileSnapshotService } from '../../models/replication-profile/replication-profile-snapshot.service';
 import { resolveProfileObjectReferences } from '../../models/replication-profile/replication-profile-object-reference.service';
 import {
   pendingProfileApplications,
@@ -69,19 +87,50 @@ import {
   retryProfileCleanup,
 } from '../../models/replication-profile/profile-application-operation';
 
+interface CaptureRequestError {
+  status: number;
+  response: string;
+  message: string;
+  errors?: Record<string, string[]>;
+  stack?: string[];
+}
+
+interface CapturePreviewResponse {
+  status: number;
+  response: string;
+  data: ReplicationProfileCaptureResult;
+}
+
+interface ConfirmedProfile extends ReplicationProfileResponseDto {
+  /** Confirmed templates always have a valid stored configuration. */
+  model: ReplicationProfileModel;
+  /** Always null after a successful confirmation. */
+  templateError: null;
+  warnings: ReplicationProfileValidationError[];
+}
+
+interface ConfirmedCaptureResponse {
+  status: number;
+  response: string;
+  data: ConfirmedProfile;
+}
+
+@Route('fwclouds/{fwcloud}/profiles')
+@Tags('fwclouds')
+@Security({ sessionCookie: [], confirmToken: [] })
 export class ReplicationProfileController extends Controller {
   protected _fwCloud: FwCloud;
 
   private static readonly catalogQueryKeys = new Set(['targetKind', 'origin', 'search']);
 
-  public async make(request: Request): Promise<void> {
+  public async make(request: ExpressRequest): Promise<void> {
     this._fwCloud = await FwCloud.findOneOrFail({
       where: { id: parseInt(String(request.params.fwcloud)) },
     });
   }
 
   @Validate()
-  public async index(request: Request): Promise<ResponseBuilder> {
+  public async index(request: ExpressRequest): Promise<ResponseBuilder> {
     (await ReplicationProfilePolicy.index(request.session.user, this._fwCloud)).authorize();
     const replicationProfileService = await this.replicationProfileService();
 
@@ -93,7 +142,7 @@ export class ReplicationProfileController extends Controller {
 
   /** Predefined FWCloud objects and services a profile can reference by id. */
   @Validate()
-  public async standardObjects(request: Request): Promise<ResponseBuilder> {
+  public async standardObjects(request: ExpressRequest): Promise<ResponseBuilder> {
     (await ReplicationProfilePolicy.index(request.session.user, this._fwCloud)).authorize();
 
     return ResponseBuilder.buildResponse()
@@ -102,7 +151,7 @@ export class ReplicationProfileController extends Controller {
   }
 
   @Validate()
-  public async show(request: Request): Promise<ResponseBuilder> {
+  public async show(request: ExpressRequest): Promise<ResponseBuilder> {
     (await ReplicationProfilePolicy.show(request.session.user, this._fwCloud)).authorize();
     const replicationProfileService = await this.replicationProfileService();
 
@@ -126,7 +175,7 @@ export class ReplicationProfileController extends Controller {
   }
 
   @Validate(ReplicationProfileStoreDto)
-  public async store(request: Request): Promise<ResponseBuilder> {
+  public async store(request: ExpressRequest): Promise<ResponseBuilder> {
     const replicationProfileService = await this.replicationProfileService();
     const body = request.body as ReplicationProfileStoreDto;
 
@@ -156,7 +205,7 @@ export class ReplicationProfileController extends Controller {
   }
 
   @Validate()
-  public async export(request: Request): Promise<ResponseBuilder> {
+  public async export(request: ExpressRequest): Promise<ResponseBuilder> {
     (await ReplicationProfilePolicy.show(request.session.user, this._fwCloud)).authorize();
     const service = await this.replicationProfileService();
     const document = await service.exportProfile(
@@ -171,7 +220,7 @@ export class ReplicationProfileController extends Controller {
   }
 
   @Validate()
-  public async import(request: Request): Promise<ResponseBuilder> {
+  public async import(request: ExpressRequest): Promise<ResponseBuilder> {
     (await ReplicationProfilePolicy.create(request.session.user, this._fwCloud)).authorize();
     const service = await this.replicationProfileService();
     const profile = await service.importProfile(request.body, this.profileMutationOptions(request));
@@ -181,42 +230,76 @@ export class ReplicationProfileController extends Controller {
   }
 
   /**
-   * Creates a custom profile by capturing the interfaces and IPv4 FORWARD
-   * policy of an existing firewall or cluster of this FWCloud. Responds with
-   * the created profile plus the warnings for the rules that could not be
-   * expressed in the template vocabulary.
+   * Preview a capture without saving it. Send templateId and the matching code to update.
+   * Only a valid preview receives a single-use captureId, available for ten minutes.
    */
+  @Post('from-source')
+  @SuccessResponse(200, 'Review the model and warnings before confirming')
+  @Response(403, 'Access denied or confirmation token required')
+  @Response(404, 'Source or template not found')
+  @Response<CaptureRequestError>(400, 'Invalid templateId')
+  @Response<CaptureRequestError>(409, 'Profile name or code already in use')
+  @Response<CapturePreviewResponse | CaptureRequestError>(
+    422,
+    'Invalid request or blocking capture errors',
+  )
+  @Response<CaptureRequestError>(429, 'Too many outstanding captures')
+  @Response<CaptureRequestError>(503, 'Capture storage full')
   @Validate(ReplicationProfileFromSourceDto)
-  public async storeFromSource(request: Request): Promise<ResponseBuilder> {
-    const replicationProfileService = await this.replicationProfileService();
-    const body = request.body as ReplicationProfileFromSourceDto;
-
+  public async previewFromSource(
+    @Request() request: ExpressRequest,
+    @Body() input: ReplicationProfileFromSourceDto,
+    @Path('fwcloud') _fwcloud: number,
+    @Query('templateId') _templateId?: number,
+  ): Promise<ResponseBuilder> {
+    const body = this.getBody(request, input);
+    const options = this.selectedProfileOptions(request);
+    const operation = captureOperationFor(options.templateId);
+    const profiles = await this.replicationProfileService();
     await this.assertCanManageProfile(
       request,
-      await ReplicationProfilePolicy.create(request.session.user, this._fwCloud),
-      replicationProfileService,
+      await ReplicationProfilePolicy[operation](request.session.user, this._fwCloud),
+      profiles,
       {
-        operation: 'create',
-        profileCode: this.requestProfileCode(body, replicationProfileService),
-        profileVersion: 1,
+        operation,
+        profileCode: this.requestProfileCode(body, profiles),
         profileName: body.name,
-        targetKind: body.source?.kind ?? null,
+        targetKind: body.source.kind,
         category: body.category ?? null,
       },
     );
+    const service = await this.replicationProfileSnapshotService();
+    const preview = await service.previewProfileFromSource(body, options);
+    return ResponseBuilder.buildResponse()
+      .status(preview.valid ? 200 : 422)
+      .body(preview);
+  }
 
-    const snapshotService = await this.replicationProfileSnapshotService();
-    const { profile, warnings } = await snapshotService.createProfileFromSource(
-      {
-        source: body.source as ReplicationProfileSnapshotSource,
-        name: body.name,
-        description: body.description,
-        code: body.code,
-        category: body.category,
-      },
-      this.profileMutationOptions(request),
+  /** Save the reviewed model. Set acceptWarnings to true when the preview returned warnings. */
+  @Post('from-source/confirm')
+  @SuccessResponse(201, 'Template or new version saved')
+  @Response<ConfirmedCaptureResponse>(201, 'Template or new version saved')
+  @Response(403, 'Access denied or confirmation token required')
+  @Response<CaptureRequestError>(404, 'Capture unavailable, expired or already used')
+  @Response<CaptureRequestError>(409, 'Template changed since capture')
+  @Response<CaptureRequestError>(422, 'Invalid request or warnings not accepted')
+  @Validate(ReplicationProfileConfirmCaptureDto)
+  public async confirmCapture(
+    @Request() request: ExpressRequest,
+    @Body() input: ReplicationProfileConfirmCaptureDto,
+    @Path('fwcloud') _fwcloud: number,
+  ): Promise<ResponseBuilder> {
+    const { captureId, acceptWarnings } = this.getBody(request, input);
+    const service = await this.replicationProfileSnapshotService();
+    const options = this.profileMutationOptions(request);
+    const operation = service.captureOperation(captureId, options);
+    await this.assertCanManageProfile(
+      request,
+      await ReplicationProfilePolicy[operation](request.session.user, this._fwCloud),
+      await this.replicationProfileService(),
+      { operation },
     );
-
+    const { profile, warnings } = await service.confirmCapture(captureId, acceptWarnings, options);
     return ResponseBuilder.buildResponse()
       .status(201)
       .body({
@@ -225,8 +308,29 @@ export class ReplicationProfileController extends Controller {
       });
   }
 
+  /** Discard a pending capture without changing the catalog or either template version. */
+  @Post('from-source/cancel')
+  @SuccessResponse(204, 'Capture discarded')
+  @Response(403, 'Access denied or confirmation token required')
+  @Response<CaptureRequestError>(404, 'Capture unavailable, expired or already used')
+  @Response<CaptureRequestError>(422, 'Invalid request')
+  @Validate(ReplicationProfileCaptureDto)
+  public async cancelCapture(
+    @Request() request: ExpressRequest,
+    @Body() input: ReplicationProfileCaptureDto,
+    @Path('fwcloud') _fwcloud: number,
+  ): Promise<ResponseBuilder> {
+    (await ReplicationProfilePolicy.show(request.session.user, this._fwCloud)).authorize();
+    const service = await this.replicationProfileSnapshotService();
+    service.cancelCapture(
+      this.getBody(request, input).captureId,
+      this.profileMutationOptions(request),
+    );
+    return ResponseBuilder.buildResponse().status(204).body(null);
+  }
+
   @Validate(ReplicationProfileStoreDto)
-  public async validateDefinition(request: Request): Promise<ResponseBuilder> {
+  public async validateDefinition(request: ExpressRequest): Promise<ResponseBuilder> {
     (await ReplicationProfilePolicy.create(request.session.user, this._fwCloud)).authorize();
     const replicationProfileService = await this.replicationProfileService();
     const body = request.body as ReplicationProfileStoreDto;
@@ -242,7 +346,7 @@ export class ReplicationProfileController extends Controller {
   }
 
   @Validate(ReplicationProfileCloneDto)
-  public async clone(request: Request): Promise<ResponseBuilder> {
+  public async clone(request: ExpressRequest): Promise<ResponseBuilder> {
     const code = String(request.params.code);
     const version = this.parseVersionParam(request);
     const body = request.body as ReplicationProfileCloneDto;
@@ -277,7 +381,7 @@ export class ReplicationProfileController extends Controller {
   }
 
   @Validate(ReplicationProfileVersionStoreDto)
-  public async storeVersion(request: Request): Promise<ResponseBuilder> {
+  public async storeVersion(request: ExpressRequest): Promise<ResponseBuilder> {
     const code = String(request.params.code);
     const replicationProfileService = await this.replicationProfileService();
     const body = request.body as ReplicationProfileVersionStoreDto;
@@ -307,7 +411,7 @@ export class ReplicationProfileController extends Controller {
   }
 
   @Validate()
-  public async rollback(request: Request): Promise<ResponseBuilder> {
+  public async rollback(request: ExpressRequest): Promise<ResponseBuilder> {
     const code = String(request.params.code);
     const service = await this.replicationProfileService();
     await this.assertCanManageProfile(
@@ -323,7 +427,7 @@ export class ReplicationProfileController extends Controller {
   }
 
   @Validate()
-  public async destroy(request: Request): Promise<ResponseBuilder> {
+  public async destroy(request: ExpressRequest): Promise<ResponseBuilder> {
     const code = String(request.params.code);
     const replicationProfileService = await this.replicationProfileService();
     const version = this.parseVersionParam(request);
@@ -350,7 +454,7 @@ export class ReplicationProfileController extends Controller {
   }
 
   @Validate()
-  public async pendingApplications(request: Request): Promise<ResponseBuilder> {
+  public async pendingApplications(request: ExpressRequest): Promise<ResponseBuilder> {
     (await ReplicationProfilePolicy.apply(request.session.user, this._fwCloud)).authorize();
     return ResponseBuilder.buildResponse()
       .status(200)
@@ -358,7 +462,7 @@ export class ReplicationProfileController extends Controller {
   }
 
   @Validate()
-  public async applicationStatus(request: Request): Promise<ResponseBuilder> {
+  public async applicationStatus(request: ExpressRequest): Promise<ResponseBuilder> {
     (await ReplicationProfilePolicy.apply(request.session.user, this._fwCloud)).authorize();
     return ResponseBuilder.buildResponse()
       .status(200)
@@ -366,7 +470,7 @@ export class ReplicationProfileController extends Controller {
   }
 
   @Validate()
-  public async retryCleanup(request: Request): Promise<ResponseBuilder> {
+  public async retryCleanup(request: ExpressRequest): Promise<ResponseBuilder> {
     (await ReplicationProfilePolicy.apply(request.session.user, this._fwCloud)).authorize();
     const operation = await retryProfileCleanup(this._fwCloud.id, this.operationId(request));
     return ResponseBuilder.buildResponse()
@@ -374,7 +478,7 @@ export class ReplicationProfileController extends Controller {
       .body(operation);
   }
 
-  private operationId(request: Request): number {
+  private operationId(request: ExpressRequest): number {
     const id = Number(request.params.operationId);
     if (!isReplicationProfilePositiveInteger(id))
       throw new NotFoundException('Profile application not found.');
@@ -382,7 +486,7 @@ export class ReplicationProfileController extends Controller {
   }
 
   @Validate(ReplicationProfileApplyDto)
-  public async apply(request: Request): Promise<ResponseBuilder> {
+  public async apply(request: ExpressRequest): Promise<ResponseBuilder> {
     const version = this.parseVersionParam(request);
     const body = request.body as ReplicationProfileApplyDto;
     const replication = this.toPolicyReplicationRequest(body);
@@ -415,7 +519,7 @@ export class ReplicationProfileController extends Controller {
    * its own request, with a rollback shared with the policy. See ProfileApplicationService.provisionVpn().
    */
   @Validate(ReplicationProfileProvisionVpnDto)
-  public async provisionVpn(request: Request): Promise<ResponseBuilder> {
+  public async provisionVpn(request: ExpressRequest): Promise<ResponseBuilder> {
     const version = this.parseVersionParam(request);
     const body = request.body as ReplicationProfileProvisionVpnDto;
 
@@ -440,7 +544,7 @@ export class ReplicationProfileController extends Controller {
       .body(result);
   }
 
-  private parseTemplateId(request: Request): number | undefined {
+  private parseTemplateId(request: ExpressRequest): number | undefined {
     const value = request.query.templateId;
     if (value === undefined) return undefined;
     if (
@@ -456,7 +560,7 @@ export class ReplicationProfileController extends Controller {
     );
   }
 
-  private parseVersionParam(request: Request): ReplicationProfileVersionSlot {
+  private parseVersionParam(request: ExpressRequest): ReplicationProfileVersionSlot {
     const version = String(request.params.profileVersion);
     if (!isReplicationProfileStringValue(version, REPLICATION_PROFILE_VERSION_SLOTS)) {
       throw new NotFoundException('Replication profile version must be latest or previous.');
@@ -464,7 +568,7 @@ export class ReplicationProfileController extends Controller {
     return version;
   }
 
-  private parseAllVersionsQuery(request: Request): boolean {
+  private parseAllVersionsQuery(request: ExpressRequest): boolean {
     const value: unknown = request.query.allVersions;
 
     if (value === undefined || value === 'false' || value === false) {
@@ -510,7 +614,7 @@ export class ReplicationProfileController extends Controller {
     return replication;
   }
 
-  private parseCatalogQuery(request: Request): ReplicationProfileCatalogFilters {
+  private parseCatalogQuery(request: ExpressRequest): ReplicationProfileCatalogFilters {
     const query = request.query;
     const errors: ErrorBag = {};
 
@@ -631,7 +735,7 @@ export class ReplicationProfileController extends Controller {
   }
 
   private async assertCanManageProfile(
-    request: Request,
+    request: ExpressRequest,
     authorization: Authorization,
     replicationProfileService: ReplicationProfileService,
     failure: Omit<
@@ -655,11 +759,11 @@ export class ReplicationProfileController extends Controller {
     throw new HttpException('Forbidden', 403);
   }
 
-  private resolveUserId(request: Request): number | null {
+  private resolveUserId(request: ExpressRequest): number | null {
     return request.session.user?.id ?? request.session.user_id ?? null;
   }
 
-  private applicationActor(request: Request): ProfileApplicationActor {
+  private applicationActor(request: ExpressRequest): ProfileApplicationActor {
     return {
       user: request.session.user,
       sessionId: AuditLogHelper.resolveSessionId(request),
@@ -667,7 +771,7 @@ export class ReplicationProfileController extends Controller {
     };
   }
 
-  private mutationActor(request: Request): ReplicationProfileMutationActor {
+  private mutationActor(request: ExpressRequest): ReplicationProfileMutationActor {
     return {
       userId: this.resolveUserId(request),
       userName: request.session.user?.username ?? null,
@@ -676,7 +780,7 @@ export class ReplicationProfileController extends Controller {
     };
   }
 
-  private profileMutationOptions(request: Request): CreateCustomReplicationProfileOptions {
+  private profileMutationOptions(request: ExpressRequest): CreateCustomReplicationProfileOptions {
     const actor = this.mutationActor(request);
 
     return {
@@ -686,7 +790,7 @@ export class ReplicationProfileController extends Controller {
     };
   }
 
-  private selectedProfileOptions(request: Request): ReplicationProfileMutationOptions {
+  private selectedProfileOptions(request: ExpressRequest): ReplicationProfileMutationOptions {
     return { ...this.profileMutationOptions(request), templateId: this.parseTemplateId(request) };
   }
 

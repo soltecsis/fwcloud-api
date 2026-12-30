@@ -1,3 +1,4 @@
+import { captureAndConfirmProfile } from '../../../utils/replication-profile-capture';
 import * as fs from 'fs';
 import request = require('supertest');
 import { Application } from '../../../../src/Application';
@@ -96,11 +97,12 @@ describe('Replication profiles manual HAProxy capture and application E2E', () =
           active: false,
           cfg_text: '# Disabled config\nfrontend disabled\n\tbind *:9999\n',
         });
-        const capture = await request(app.express)
-          .post(`${base(clouds[0])}/from-source`)
-          .set('Cookie', [cookie])
-          .send({ source: source.ref, name: 'Manual HAProxy', code })
-          .expect(201);
+        const capture = await captureAndConfirmProfile(
+          app,
+          `${base(clouds[0])}/from-source`,
+          [cookie],
+          { source: source.ref, name: 'Manual HAProxy', code },
+        );
         expect(capture.body.data.warnings).to.deep.eq([]);
         const profile = { userId: owner.id, code };
         const saved = storedReplicationProfileModel(profile);
@@ -202,11 +204,12 @@ describe('Replication profiles manual HAProxy capture and application E2E', () =
       clouds[0].id,
     );
     expect(result.errors).to.deep.eq([]);
-    const capture = await request(app.express)
-      .post(`${base(clouds[0])}/from-source`)
-      .set('Cookie', [cookie])
-      .send({ source: source.ref, name: 'Mixed HAProxy', code })
-      .expect(201);
+    const capture = await captureAndConfirmProfile(
+      app,
+      `${base(clouds[0])}/from-source`,
+      [cookie],
+      { source: source.ref, name: 'Mixed HAProxy', code },
+    );
     expect(capture.body.data.warnings).to.deep.eq([]);
     const entries = capture.body.data.model.provision.system.haproxy;
     expect(entries.map((entry) => entry.rule_type)).to.deep.eq([2, 1]);
@@ -228,11 +231,11 @@ describe('Replication profiles manual HAProxy capture and application E2E', () =
     const source = await target('firewall', clouds[0]);
     const destination = await target('cluster', clouds[1]);
     await manual(source.firewall);
-    await request(app.express)
-      .post(`${base(clouds[0])}/from-source`)
-      .set('Cookie', [cookie])
-      .send({ source: source.ref, name: 'Portable HAProxy', code })
-      .expect(201);
+    await captureAndConfirmProfile(app, `${base(clouds[0])}/from-source`, [cookie], {
+      source: source.ref,
+      name: 'Portable HAProxy',
+      code,
+    });
     const exported = await request(app.express)
       .get(`${base(clouds[0])}/${code}/export`)
       .set('Cookie', [cookie])

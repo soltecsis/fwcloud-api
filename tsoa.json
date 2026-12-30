@@ -6,6 +6,7 @@
     "src/controllers/ping/ping.controller.ts",
     "src/controllers/fwclouds/fwcloud.controller.ts",
     "src/controllers/firewalls/firewall.controller.ts",
+    "src/controllers/replication-profile/replication-profile.controller.ts",
     "src/controllers/legacy/*.controller.ts"
   ],
   "spec": {
