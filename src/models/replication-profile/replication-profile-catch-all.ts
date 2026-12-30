@@ -1,4 +1,4 @@
-import { PolicyTypesMap } from '../policy/PolicyType';
+import { getProfilePolicyTypeId } from './replication-profile-policy-layout';
 import {
   asReplicationProfileRecord,
   isReplicationProfileIpVersion,
@@ -28,6 +28,7 @@ const ACTIONS = Object.keys(ACTION_CODES) as ProfileCatchAllAction[];
  * an empty script removes them.
  */
 export interface ProfileCatchAllRule extends ProfileRuleMarkScripts {
+  groupKey?: string;
   chain: ProfileCatchAllChain;
   ipVersion: ReplicationProfileIpVersion;
   /** Required: a template never leaves the action of a policy to the destination's default. */
@@ -42,6 +43,7 @@ export interface ProfileCatchAllRule extends ProfileRuleMarkScripts {
 
 const FIELDS: readonly string[] = [
   'chain',
+  'groupKey',
   'ipVersion',
   'action',
   'active',
@@ -61,7 +63,7 @@ export function getProfileCatchAllActionCode(action: ProfileCatchAllAction): num
 export function getProfileCatchAllPolicyTypeId(
   rule: Pick<ProfileCatchAllRule, 'chain' | 'ipVersion'>,
 ): number {
-  return PolicyTypesMap.get(`IPv${rule.ipVersion}:${rule.chain.toUpperCase()}`)!;
+  return getProfilePolicyTypeId(rule);
 }
 
 /** "OUTPUT IPv4", the policy label used by FWCloud and by policy capture errors. */

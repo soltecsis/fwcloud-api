@@ -235,6 +235,10 @@ export interface PolicyReplicationProvisionObject {
 export interface PolicyReplicationProvisionRule
   extends PolicyRuleValidityPeriod, ProfileRuleMarkScripts {
   chain: ReplicationProfileRuleChain;
+  /** Positive source position within this chain and family. Legacy rules use array order. */
+  ruleOrder?: number;
+  /** Key of a firewall-local rule group in this policy copy. Omitted for ungrouped rules. */
+  groupKey?: string;
   /** IP family of the rule. Defaults to 4. */
   ipVersion: ReplicationProfileIpVersion;
   /** Defaults to 'accept'. */
@@ -338,7 +342,19 @@ export interface PolicyReplicationProvisionSystem {
   haproxy: PolicyReplicationProvisionHaproxy[];
 }
 
+/** Groups have no native position of their own. Their members determine their positions. */
+export interface ProfileRuleGroup {
+  key: string;
+  name: string;
+  comment?: string | null;
+  groupstyle?: string | null;
+  parentKey?: string;
+}
+
+export type DestinationRuleGroup = ProfileRuleGroup & { targetGroupId: number | null };
+
 export interface PolicyReplicationProvision {
+  ruleGroups?: ProfileRuleGroup[];
   interfaces: PolicyReplicationProvisionInterface[];
   rules: PolicyReplicationProvisionRule[];
   /**
@@ -420,6 +436,7 @@ export function getProfileProvisioning(model: unknown): PolicyReplicationProvisi
     !otherCopy &&
     provision.interfaces.length === 0 &&
     provision.rules.length === 0 &&
+    !provision.ruleGroups?.length &&
     provision.catchAllRules.length === 0 &&
     countProvisionExtras(provision) === 0
   ) {
@@ -473,6 +490,10 @@ export function parseProvision(provisionRaw: Record<string, unknown>): PolicyRep
   return {
     interfaces: Array.from(interfacesByRole.values()),
     rules,
+    // Preserve malformed definitions for validation, including in direct provisioning calls.
+    ...(provisionRaw.ruleGroups !== undefined
+      ? { ruleGroups: provisionRaw.ruleGroups as ProfileRuleGroup[] }
+      : {}),
     catchAllRules: readProfileCatchAllRules(provisionRaw.catchAllRules),
     routing,
     system,
@@ -716,6 +737,8 @@ function parseProvisionInterface(value: unknown): PolicyReplicationProvisionInte
  * it references), in order.
  */
 const PROVISION_RULE_SETTINGS_FIELDS: readonly (keyof PolicyReplicationProvisionRule)[] = [
+  'ruleOrder',
+  'groupKey',
   'negate',
   'active',
   'options',
@@ -1011,8 +1034,8 @@ export interface PolicyReplicationConflict {
   targetRuleId?: number;
 }
 
-export interface PolicyReplicationRulePreview extends ProfileRuleMarkScripts {
-  sourceRuleId: number;
+interface PolicyRulePreview {
+  groupKey?: string;
   /** Null until the rule is actually created (dry_run or not applied). */
   targetRuleId: number | null;
   policyTypeId: number;
@@ -1022,7 +1045,11 @@ export interface PolicyReplicationRulePreview extends ProfileRuleMarkScripts {
   comment: string | null;
 }
 
-export interface PolicyReplicationGroupPreview {
+export interface PolicyReplicationRulePreview extends PolicyRulePreview, ProfileRuleMarkScripts {
+  sourceRuleId: number;
+}
+
+export interface PolicyReplicationGroupPreview extends Partial<ProfileRuleGroup> {
   sourceGroupId: number;
   /** Null until the group is actually created (dry_run or not applied). */
   targetGroupId: number | null;
@@ -1088,7 +1115,16 @@ export interface PolicyReplicationEffectiveCatchAllRule extends PolicyReplicatio
   differs: boolean;
 }
 
+/** Resulting evaluation sequence, including retained rules and the final actions. */
+export interface EffectivePolicyRule extends PolicyRulePreview {
+  special: number;
+}
+
 export interface PolicyReplicationResult {
+  effectivePolicy?: {
+    ruleGroups: DestinationRuleGroup[];
+    rules: EffectivePolicyRule[];
+  };
   application?: import('./profile-application-resources').ProfileApplicationStatus;
   /** The global settings requested for this target, including during a dry run. */
   firewallSettings?: ReplicationProfileFirewallSettings;
