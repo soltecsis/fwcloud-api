@@ -43,6 +43,7 @@ import {
   validateProfileObjectSnapshotPlan,
 } from './replication-profile-object-snapshot';
 import {
+  isReplicationProfilePositiveInteger,
   REPLICATION_PROFILE_IPOBJ_TYPE_BY_KIND,
   REPLICATION_PROFILE_IPOBJ_TYPE_BY_PROTOCOL,
   REPLICATION_PROFILE_IPOBJ_TYPE_RANGE,
@@ -325,108 +326,129 @@ export class ObjectBindingResolver {
       return { id: 0, created: true, name };
     }
 
-    if (isProfileReferenceGroupType(type)) {
-      // All member IDs exist before the group receives its relationships.
-      const members: ObjectBindingResult[] = [];
-
-      for (const member of data.members as ReplicationProfileRecord[]) {
-        members.push(await this.resolveSnapshot(member));
-      }
-
-      const id = await new Promise<number>((resolve, reject) => {
-        IPObjGroup.insertIpobj_g(
-          { name, type, fwcloud: this.fwCloudId, comment: data.comment ?? null },
-          (error, result) =>
-            error
-              ? reject(error)
-              : result?.insertId
-                ? resolve(Number(result.insertId))
-                : reject(new Error(`Could not recreate group "${name}".`)),
-        );
-      });
-
-      applicationResources.getStore()?.record('ipobj_g', id, 'created', type);
-      for (const member of members) {
-        await IPObjToIPObjGroup.insertIpobj__ipobjg({
-          dbCon: db.getQuery(),
-          body: { ipobj_g: id, ipobj: member.id },
-        });
-      }
-
-      await placeObjectInTreeFolder(this.fwCloudId, id, type, name, this.treeFolderCache);
-      return { id, created: true, name };
-    }
-
-    const columns = pickProfileFields(
-      withProfileServiceSourcePorts(data),
-      PROFILE_OBJECT_DATA_FIELDS,
-    );
-    const id = Number(
-      await IPObj.insertIpobj(db.getQuery(), { ...columns, fwcloud: this.fwCloudId }),
-    );
-    applicationResources.getStore()?.record('ipobj', id, 'created', type);
+    const id = isProfileReferenceGroupType(type)
+      ? await this.createSnapshotGroup(data)
+      : await this.insertSnapshotObject(withProfileServiceSourcePorts(data));
     await placeObjectInTreeFolder(this.fwCloudId, id, type, name, this.treeFolderCache);
 
     if (type === REPLICATION_PROFILE_IPOBJ_TYPE_HOST) {
-      const hostNodeId = await findTreeNodeId(this.fwCloudId, 'OIH', 'id_obj', id);
-
-      for (const hostInterface of data.interfaces as ReplicationProfileRecord[]) {
-        const interfaceData = pickProfileFields(hostInterface, PROFILE_HOST_INTERFACE_COLUMNS);
-        const interfaceId = Number(await Interface.insertInterface(db.getQuery(), interfaceData));
-        await InterfaceIPObj.insertInterface__ipobj(db.getQuery(), {
-          interface: interfaceId,
-          ipobj: id,
-          interface_order: hostInterface.interface_order ?? 1,
-        });
-        applicationResources
-          .getStore()
-          ?.record('interface__ipobj', { interface: interfaceId, ipobj: id }, 'created');
-
-        if (hostNodeId !== null) {
-          await Tree.newNode(
-            db.getQuery(),
-            this.fwCloudId,
-            hostInterface.name,
-            hostNodeId,
-            'IFH',
-            interfaceId,
-            hostInterface.interface_type,
-          );
-        }
-
-        let interfaceNodeId: number | null | undefined;
-        for (const address of hostInterface.addresses as ReplicationProfileRecord[]) {
-          const addressColumns = pickProfileFields(address, PROFILE_OBJECT_DATA_FIELDS);
-          const addressId = Number(
-            await IPObj.insertIpobj(db.getQuery(), {
-              ...addressColumns,
-              fwcloud: this.fwCloudId,
-              interface: interfaceId,
-            }),
-          );
-          applicationResources
-            .getStore()
-            ?.record('ipobj', addressId, 'created', Number(address.type));
-          if (interfaceNodeId === undefined) {
-            interfaceNodeId = await findTreeNodeId(this.fwCloudId, 'IFH', 'id_obj', interfaceId);
-          }
-
-          if (interfaceNodeId !== null) {
-            await Tree.newNode(
-              db.getQuery(),
-              this.fwCloudId,
-              address.name,
-              interfaceNodeId,
-              'OIA',
-              addressId,
-              address.type,
-            );
-          }
-        }
-      }
+      await this.createHostInterfaces(id, name, data.interfaces as ReplicationProfileRecord[]);
     }
 
     return { id, created: true, name };
+  }
+
+  private async createSnapshotGroup(data: ReplicationProfileRecord): Promise<number> {
+    const name = data.name as string;
+    const type = Number(data.type);
+    // All member IDs exist before the group receives its relationships.
+    const members: ObjectBindingResult[] = [];
+
+    for (const member of data.members as ReplicationProfileRecord[]) {
+      members.push(await this.resolveSnapshot(member));
+    }
+
+    const id = await new Promise<number>((resolve, reject) => {
+      IPObjGroup.insertIpobj_g(
+        { name, type, fwcloud: this.fwCloudId, comment: data.comment ?? null },
+        (error, result) =>
+          error
+            ? reject(error)
+            : result?.insertId
+              ? resolve(Number(result.insertId))
+              : reject(new Error(`Could not recreate group "${name}".`)),
+      );
+    });
+
+    applicationResources.getStore()?.record('ipobj_g', id, 'created', type);
+    for (const member of members) {
+      await IPObjToIPObjGroup.insertIpobj__ipobjg({
+        dbCon: db.getQuery(),
+        body: { ipobj_g: id, ipobj: member.id },
+      });
+    }
+
+    return id;
+  }
+
+  private async insertSnapshotObject(
+    data: ReplicationProfileRecord,
+    parent?: { interfaceId: number; hostName: string },
+  ): Promise<number> {
+    const columns = pickProfileFields(data, PROFILE_OBJECT_DATA_FIELDS);
+    columns.fwcloud = this.fwCloudId;
+    if (parent) columns.interface = parent.interfaceId;
+
+    const id = Number(await IPObj.insertIpobj(db.getQuery(), columns));
+    if (!isReplicationProfilePositiveInteger(id)) {
+      const name = data.name as string;
+      throw new Error(
+        parent
+          ? `Could not recreate address "${name}" of host "${parent.hostName}".`
+          : `Could not recreate object "${name}".`,
+      );
+    }
+    applicationResources.getStore()?.record('ipobj', id, 'created', Number(data.type));
+    return id;
+  }
+
+  private async createHostInterfaces(
+    id: number,
+    name: string,
+    interfaces: ReplicationProfileRecord[],
+  ): Promise<void> {
+    const hostNodeId = await findTreeNodeId(this.fwCloudId, 'OIH', 'id_obj', id);
+
+    for (const hostInterface of interfaces) {
+      const interfaceData = pickProfileFields(hostInterface, PROFILE_HOST_INTERFACE_COLUMNS);
+      const interfaceName = hostInterface.name as string;
+      const interfaceId = Number(await Interface.insertInterface(db.getQuery(), interfaceData));
+      if (!isReplicationProfilePositiveInteger(interfaceId)) {
+        throw new Error(`Could not recreate interface "${interfaceName}" of host "${name}".`);
+      }
+      const link = { interface: interfaceId, ipobj: id };
+      const result = await InterfaceIPObj.insertInterface__ipobj(db.getQuery(), {
+        ...link,
+        interface_order: hostInterface.interface_order ?? 1,
+      });
+      // The link has a composite key. A successful insert can return zero.
+      if (result == null) {
+        throw new Error(`Could not link interface "${interfaceName}" to host "${name}".`);
+      }
+      applicationResources.getStore()?.record('interface__ipobj', link, 'created');
+
+      if (hostNodeId !== null) {
+        await Tree.newNode(
+          db.getQuery(),
+          this.fwCloudId,
+          interfaceName,
+          hostNodeId,
+          'IFH',
+          interfaceId,
+          hostInterface.interface_type,
+        );
+      }
+
+      let interfaceNodeId: number | null | undefined;
+      for (const address of hostInterface.addresses as ReplicationProfileRecord[]) {
+        const addressId = await this.insertSnapshotObject(address, { interfaceId, hostName: name });
+        if (interfaceNodeId === undefined) {
+          interfaceNodeId = await findTreeNodeId(this.fwCloudId, 'IFH', 'id_obj', interfaceId);
+        }
+
+        if (interfaceNodeId !== null) {
+          await Tree.newNode(
+            db.getQuery(),
+            this.fwCloudId,
+            address.name,
+            interfaceNodeId,
+            'OIA',
+            addressId,
+            address.type,
+          );
+        }
+      }
+    }
   }
 
   /** One lookup per key and run: the object found for it or else the one created. */
