@@ -1,3 +1,4 @@
+import { captureAndConfirmProfile } from '../../../utils/replication-profile-capture';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -241,6 +242,48 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
     );
   }
 
+  it('reports both scripts that VyOS cannot apply without running or quoting them', async () => {
+    const source = await makeSide(sourceCloud, 'firewall', 'source');
+    await manager().query('UPDATE firewall SET options = ? WHERE id = ?', [0x2000, source.id]);
+    const script = `touch ${marker}`;
+    const id = await PolicyRule.insertPolicy_r({
+      firewall: source.id,
+      type: FORWARD,
+      rule_order: 1,
+      action: 1,
+      active: 1,
+      special: 0,
+      run_before: script,
+      run_after: script,
+    });
+    const url = `${catalog(sourceCloud)}/from-source`;
+    const { data } = (
+      await request(app.express)
+        .post(url)
+        .set('Cookie', [ownerCookie])
+        .send({ source: { kind: 'firewall', id: source.id }, code, name: 'Compiler limitations' })
+        .expect(200)
+    ).body;
+    expect(data).to.include({ valid: true, complete: false });
+    expect(data.warnings.map(({ code, path }) => [code, path])).to.deep.eq([
+      ['incompatible_rule_script', `source.policy_r[${id}].run_before`],
+      ['incompatible_rule_script', `source.policy_r[${id}].run_after`],
+    ]);
+    expect(JSON.stringify(data.warnings)).not.to.include(marker);
+    expect(templateExists({ userId: owner.id, code })).to.eq(false);
+    expect(fs.existsSync(marker)).to.eq(false);
+    await request(app.express)
+      .post(`${url}/confirm`)
+      .set('Cookie', [ownerCookie])
+      .send({ captureId: data.captureId, acceptWarnings: true })
+      .expect(201);
+    expect(storedReplicationProfileModel(slot(owner.id, 'latest')).provision.rules[0]).to.include({
+      run_before: script,
+      run_after: script,
+    });
+    expect(fs.existsSync(marker)).to.eq(false);
+  });
+
   it('rejects a nonportable script at capture without saving, running or disclosing it', async () => {
     const source = await makeSide(sourceCloud, 'firewall', 'source');
     const id = await PolicyRule.insertPolicy_r({
@@ -270,11 +313,12 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
   it('checks both slots on import and previews the compiler that each version would use', async () => {
     const source = await makeSide(sourceCloud, 'firewall', 'source');
     await makeSourcePolicy(source);
-    const capture = await request(app.express)
-      .post(`${catalog(sourceCloud)}/from-source`)
-      .set('Cookie', [ownerCookie])
-      .send({ source: { kind: 'firewall', id: source.id }, code, name: 'Compiler settings' })
-      .expect(201);
+    const capture = await captureAndConfirmProfile(
+      app,
+      `${catalog(sourceCloud)}/from-source`,
+      [ownerCookie],
+      { source: { kind: 'firewall', id: source.id }, code, name: 'Compiler settings' },
+    );
     const model = capture.body.data.model;
     model.firewallSettings.options = 0x2000;
     const editedRule = {
@@ -360,16 +404,19 @@ describe(describeName('Replication profile rule marks and scripts E2E Tests'), (
         const [sourceMark] = await marksOf(sourceCloud);
 
         // Capture: the mark travels as its code, name and comment, and each script as it is.
-        const captured = await request(app.express)
-          .post(`${catalog(sourceCloud)}/from-source`)
-          .set('Cookie', [ownerCookie])
-          .send({
+        const captured = await captureAndConfirmProfile(
+          app,
+          `${catalog(sourceCloud)}/from-source`,
+          [ownerCookie],
+          {
             source: { kind: sourceKind, id: source.id },
             name: 'Marks and scripts',
             code,
-          })
-          .expect(201);
-        expect(captured.body.data.warnings).to.deep.eq([]);
+          },
+        );
+        expect(captured.body.data.warnings.map(({ code }) => code)).to.deep.eq([
+          'inactive_ipv6_mark',
+        ]);
         const stored = storedReplicationProfileModel(slot(owner.id, 'latest'));
         expect(byComment(stored.provision.rules)).to.deep.eq(expected);
         expect(stored).not.to.have.property('policyStructure');

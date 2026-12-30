@@ -1,3 +1,4 @@
+import { captureAndConfirmProfile } from '../../../utils/replication-profile-capture';
 import * as fs from 'fs';
 import request = require('supertest');
 import { Application } from '../../../../src/Application';
@@ -195,15 +196,16 @@ describe(describeName('Replication profile disabled rules E2E Tests'), () => {
         const keepsNode = sourceKind === 'cluster' && targetKind === 'cluster';
 
         // Capture: every rule is kept, in order, with its state and the disabled rule's settings.
-        const captured = await request(app.express)
-          .post(`${catalog(sourceCloud)}/from-source`)
-          .set('Cookie', [ownerCookie])
-          .send({
+        const captured = await captureAndConfirmProfile(
+          app,
+          `${catalog(sourceCloud)}/from-source`,
+          [ownerCookie],
+          {
             source: { kind: sourceKind, id: source.id },
             name: 'Disabled rules',
             code,
-          })
-          .expect(201);
+          },
+        );
         expect(captured.body.data.warnings).to.deep.eq([]);
         const stored = storedReplicationProfileModel(latest(owner.id));
         expect(states(stored.provision.rules)).to.deep.eq(EXPECTED);

@@ -1,3 +1,4 @@
+import { captureAndConfirmProfile } from '../../../utils/replication-profile-capture';
 import * as fs from 'fs';
 import request = require('supertest');
 import { Application } from '../../../../src/Application';
@@ -245,11 +246,12 @@ describe(describeName('Replication profile interface IP rule references E2E Test
   }
 
   async function captureAndEdit(source: Awaited<ReturnType<typeof makeSource>>) {
-    const capture = await request(app.express)
-      .post(`${catalog(sourceCloud)}/from-source`)
-      .set('Cookie', [cookie])
-      .send({ source: source.ref, name: 'Interface IP policy', code })
-      .expect(201);
+    const capture = await captureAndConfirmProfile(
+      app,
+      `${catalog(sourceCloud)}/from-source`,
+      [cookie],
+      { source: source.ref, name: 'Interface IP policy', code },
+    );
     expect(capture.body.data.warnings).to.deep.eq([]);
     const persisted = { userId: owner.id, code };
     const model = storedReplicationProfileModel(persisted);

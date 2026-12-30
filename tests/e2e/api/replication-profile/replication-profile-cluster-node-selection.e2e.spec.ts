@@ -1,3 +1,4 @@
+import { captureAndConfirmProfile } from '../../../utils/replication-profile-capture';
 import * as fs from 'fs';
 import request = require('supertest');
 import { Application } from '../../../../src/Application';
@@ -200,15 +201,16 @@ describe(describeName('Replication profile cluster node selection E2E Tests'), (
 
   /** Captures the source, edits the template through the API and imports its export as another user. */
   async function captureEditExportAndImport(source: ClusterSide): Promise<Record<string, any>> {
-    const capture = await request(app.express)
-      .post(`${catalog(sourceCloud)}/from-source`)
-      .set('Cookie', [ownerCookie])
-      .send({
+    const capture = await captureAndConfirmProfile(
+      app,
+      `${catalog(sourceCloud)}/from-source`,
+      [ownerCookie],
+      {
         source: { kind: 'cluster', id: source.cluster.id },
         name: 'Cluster node selection',
         code,
-      })
-      .expect(201);
+      },
+    );
     expect(capture.body.data.warnings).to.deep.eq([]);
 
     const latest = (userId: number) => ({ userId, code });
@@ -448,15 +450,16 @@ describe(describeName('Replication profile cluster node selection E2E Tests'), (
     expect(scripts.get(RULES[2].comment)).not.to.include('$HOSTNAME');
 
     // Capturing the new cluster gives back the same node selection.
-    const recaptured = await request(app.express)
-      .post(`${catalog(otherCloud)}/from-source`)
-      .set('Cookie', [importerCookie])
-      .send({
+    const recaptured = await captureAndConfirmProfile(
+      app,
+      `${catalog(otherCloud)}/from-source`,
+      [importerCookie],
+      {
         source: { kind: 'cluster', id: target.cluster.id },
         name: 'Recaptured cluster node selection',
         code: `${code}-recaptured`,
-      })
-      .expect(201);
+      },
+    );
     expect(recaptured.body.data.warnings).to.deep.eq([]);
     expect(nodeRolesOf(recaptured.body.data.model.provision.rules)).to.deep.eq(EXPECTED_NODE_ROLES);
     expect(recaptured.body.data.model.firewallSettings).to.deep.eq(firewallSettings);

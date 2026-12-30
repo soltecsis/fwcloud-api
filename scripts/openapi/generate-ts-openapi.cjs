@@ -46,6 +46,22 @@ try {
     spec.info.description = introMarkdown;
   }
 
+  // tsoa infers ResponseBuilder for successful controller methods. Publish the
+  // actual JSON envelopes and leave the 204 cancellation response body empty.
+  const capture = '/fwclouds/{fwcloud}/profiles/from-source';
+  for (const [suffix, status, schema] of [
+    ['', '200', 'CapturePreviewResponse'],
+    ['/confirm', '201', 'ConfirmedCaptureResponse'],
+    ['/cancel', '204', null],
+  ]) {
+    const response = spec.paths[capture + suffix].post.responses[status];
+    if (schema) {
+      response.content['application/json'].schema = { $ref: `#/components/schemas/${schema}` };
+    } else {
+      delete response.content;
+    }
+  }
+
   const clusterInstall =
     spec.paths?.['/fwclouds/{fwcloud}/clusters/{cluster}/policy/install']?.post;
   if (clusterInstall?.responses?.['200']?.content?.['application/json']) {

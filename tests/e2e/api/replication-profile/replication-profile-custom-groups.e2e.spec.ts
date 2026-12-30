@@ -1,3 +1,4 @@
+import { captureAndConfirmProfile } from '../../../utils/replication-profile-capture';
 import * as fs from 'fs';
 import request = require('supertest');
 import { Application } from '../../../../src/Application';
@@ -174,11 +175,12 @@ describe(describeName('Replication profile custom group capture E2E Tests'), () 
   }
 
   async function capture(kind: 'firewall' | 'cluster' = 'firewall', id = source.id) {
-    const response = await request(app.express)
-      .post(`/fwclouds/${sourceCloud.id}/profiles/from-source`)
-      .set('Cookie', [attachSession(sessionId)])
-      .send({ source: { kind, id }, name: 'Office group template', code: `${prefix}profile` })
-      .expect(201);
+    const response = await captureAndConfirmProfile(
+      app,
+      `/fwclouds/${sourceCloud.id}/profiles/from-source`,
+      [attachSession(sessionId)],
+      { source: { kind, id }, name: 'Office group template', code: `${prefix}profile` },
+    );
     expect(response.body.data.warnings).to.deep.eq([]);
     const profile = storedReplicationProfileVersion(response.body.data);
     profiles.push(profile);

@@ -21,8 +21,7 @@
 */
 
 /**
- * Contract for creating a custom policy template profile by capturing the
- * current structure (interfaces + IPv4 FORWARD policy) of an existing
+ * Preview the current configuration of an existing
  * firewall or cluster of the request's FWCloud. The profile model itself is
  * built server-side from the source, so this DTO only carries the source
  * reference and the profile metadata.
@@ -34,6 +33,10 @@ import {
 } from '../../../models/replication-profile/replication-profile-name';
 import { Type } from 'class-transformer';
 import {
+  IsBoolean,
+  IsDefined,
+  IsObject,
+  IsUUID,
   IsIn,
   IsInt,
   IsNotEmpty,
@@ -52,7 +55,7 @@ import {
 
 export class ReplicationProfileSourceDto {
   @IsIn(REPLICATION_PROFILE_TARGET_KINDS)
-  kind: string;
+  kind: 'firewall' | 'cluster';
 
   @IsInt()
   @IsPositive()
@@ -60,6 +63,8 @@ export class ReplicationProfileSourceDto {
 }
 
 export class ReplicationProfileFromSourceDto {
+  @IsDefined()
+  @IsObject()
   @ValidateNested()
   @Type(() => ReplicationProfileSourceDto)
   source: ReplicationProfileSourceDto;
@@ -88,4 +93,16 @@ export class ReplicationProfileFromSourceDto {
   @IsString()
   @MaxLength(255)
   category?: string;
+}
+
+export class ReplicationProfileCaptureDto {
+  /** @format uuid */
+  @IsUUID('4')
+  captureId: string;
+}
+
+export class ReplicationProfileConfirmCaptureDto extends ReplicationProfileCaptureDto {
+  @IsOptional()
+  @IsBoolean()
+  acceptWarnings?: boolean;
 }

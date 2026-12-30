@@ -19,13 +19,16 @@ export const sessionOperation: Readonly<OperationPolicy> = Object.freeze({
   kind: 'session',
 });
 
-/** A lock command manages ownership itself; it must not acquire a lock as a prerequisite. */
-export const cloudLockOperation: Readonly<OperationPolicy> = Object.freeze({
+/** Keep the role and token checks for operations that do not need a FWCloud write lock. */
+export const confirmedOperationWithoutLock: Readonly<OperationPolicy> = Object.freeze({
   kind: 'operation',
   viewerAllowed: false,
   requiresCloudLock: false,
   requiresConfirmationToken: true,
 });
+
+/** A lock command manages ownership itself. */
+export const cloudLockOperation = confirmedOperationWithoutLock;
 
 declare module 'express-serve-static-core' {
   interface Request {

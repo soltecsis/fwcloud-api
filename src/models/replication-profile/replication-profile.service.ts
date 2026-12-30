@@ -25,6 +25,7 @@ import {
 import {
   createReplicationProfileTemplate,
   findReplicationProfileTemplate,
+  getReplicationProfileModelHash,
   FIRST_CUSTOM_REPLICATION_PROFILE_TEMPLATE_ID,
   isSameReplicationProfileCode,
   listCustomReplicationProfileTemplateIds,
@@ -117,6 +118,8 @@ export interface ReplicationProfileMutationActor {
 }
 
 export interface ReplicationProfileMutationOptions extends CreateCustomReplicationProfileOptions {
+  /** A reviewed update must still match both slots and the identity of the template. */
+  expectedTemplateHash?: string;
   /** The selected source template, including when cloning to a new code. */
   templateId?: number;
 }
@@ -373,6 +376,33 @@ export class ReplicationProfileService extends Service {
     }
 
     return owners;
+  }
+
+  /** Resolve the exact code and, for an update, pin the whole document before reading the source. */
+  public captureTarget(
+    name: string,
+    code: string | undefined,
+    options: ReplicationProfileMutationOptions,
+  ): { code: string; expectedTemplateHash?: string } {
+    const userId = this.requireOwnerUserId(options);
+    assertReplicationProfileName(name);
+    if (options.templateId !== undefined) {
+      assertReplicationProfileCode(code);
+      const { stored } = this.resolveCustomProfile(
+        { userId, code, version: 'latest', templateId: options.templateId },
+        'Built-in profiles cannot be modified through this endpoint.',
+      );
+      return {
+        code: stored.document.code,
+        expectedTemplateHash: getReplicationProfileModelHash(stored.document),
+      };
+    }
+
+    const owned = this.ownedProfiles(userId);
+    const selected = this.availableCustomCode(owned, code ?? this.slugFromName(name), code == null);
+    assertReplicationProfileCode(selected);
+    this.assertNameAvailable(owned, name);
+    return { code: selected };
   }
 
   public async createCustomProfile(
@@ -676,8 +706,16 @@ export class ReplicationProfileService extends Service {
   private resolveCustomProfile(
     selection: ReplicationProfileSelection,
     builtInMessage: string,
+    expectedTemplateHash?: string,
   ): ResolvedReplicationProfile {
     const resolved = this.resolveProfile(selection);
+    if (
+      expectedTemplateHash !== undefined &&
+      (!resolved ||
+        getReplicationProfileModelHash(resolved.stored.document) !== expectedTemplateHash)
+    ) {
+      throw new HttpException('Template changed since capture. Capture the source again.', 409);
+    }
     if (!resolved) throw new NotFoundException('Replication profile not found');
     if (isBuiltinReplicationProfile(resolved.profile)) throw new HttpException(builtInMessage, 403);
     return resolved;
@@ -694,6 +732,7 @@ export class ReplicationProfileService extends Service {
       const { stored, latest, previous } = this.resolveCustomProfile(
         { code, version: 'latest', userId, templateId: options.templateId },
         'Built-in profiles cannot be modified through this endpoint.',
+        options.expectedTemplateHash,
       );
       if (!payload && !previous)
         throw new HttpException('No previous template version exists.', 409);
@@ -715,12 +754,9 @@ export class ReplicationProfileService extends Service {
       // A restored version takes the current name: the name belongs to the template.
       const name = payload ? payload.name : latest.name;
       assertReplicationProfileName(name);
-      const nameKey = replicationProfileNameKey(name);
-      if (
-        nameKey !== replicationProfileNameKey(latest.name) &&
-        this.currentNameKeys(this.ownedProfiles(userId), latest.code).has(nameKey)
-      )
-        throw replicationProfileNameTakenException();
+      if (replicationProfileNameKey(name) !== replicationProfileNameKey(latest.name)) {
+        this.assertNameAvailable(this.ownedProfiles(userId), name, latest.code);
+      }
       this.assertDefinitionIsValid({ targetKind, model });
       const revision = this.nextRevision(latest, previous);
       const saved = replaceReplicationProfileTemplate(userId, {
@@ -1051,7 +1087,7 @@ export class ReplicationProfileService extends Service {
   }
 
   /** Custom profiles belong to whoever manages them, so managing one requires that user. */
-  private requireOwnerUserId(options: CreateCustomReplicationProfileOptions): number {
+  public requireOwnerUserId(options: CreateCustomReplicationProfileOptions): number {
     const userId = options.actor?.userId ?? options.userId;
 
     if (!isReplicationProfileOwnerId(userId)) {
@@ -1148,6 +1184,40 @@ export class ReplicationProfileService extends Service {
     return { ...payload, model: await captureProfileObjectReferences(payload.model, fwCloudId) };
   }
 
+  /** A preview can derive a free code. Confirmation must use that exact code. */
+  private availableCustomCode(
+    owned: ReplicationProfile[],
+    code: string,
+    generated = false,
+  ): string {
+    if (generated) {
+      const codes = new Set(owned.map((profile) => profile.code.toLowerCase()));
+      return firstFreeReplicationProfileValue(code, '-', (value) => codes.has(value.toLowerCase()));
+    }
+    const key = code.toLowerCase();
+    if (owned.some((profile) => profile.code.toLowerCase() === key))
+      throw new HttpException(`Replication profile "${code}" already exists for this user.`, 409);
+    return code;
+  }
+
+  /** Check current names only. A rename excludes the template being edited. */
+  private assertNameAvailable(
+    owned: ReplicationProfile[],
+    name: string,
+    exceptCode?: string,
+  ): void {
+    const key = replicationProfileNameKey(name);
+    if (
+      owned.some(
+        (profile) =>
+          (exceptCode === undefined || !isSameReplicationProfileCode(profile.code, exceptCode)) &&
+          replicationProfileNameKey(profile.name) === key,
+      )
+    ) {
+      throw replicationProfileNameTakenException();
+    }
+  }
+
   /**
    * `freeCode` and `freeName` mark values derived by the API:
    * when taken, its first free variant is used, since a renamed template
@@ -1173,24 +1243,15 @@ export class ReplicationProfileService extends Service {
         );
         if (conflicts.length) throw new ReplicationProfileImportConflictException(conflicts);
       } else {
-        const codes = new Set(owned.map((profile) => profile.code.toLowerCase()));
-        if (persistence.freeCode)
-          code = firstFreeReplicationProfileValue(code, '-', (candidate) =>
-            codes.has(candidate.toLowerCase()),
-          );
-        if (codes.has(code.toLowerCase())) {
-          throw new HttpException(
-            `Replication profile "${code}" already exists for this user.`,
-            409,
-          );
-        }
-        const names = this.currentNameKeys(owned);
-        if (persistence.freeName)
+        code = this.availableCustomCode(owned, code, persistence.freeCode);
+        if (persistence.freeName) {
+          const names = new Set(owned.map((profile) => replicationProfileNameKey(profile.name)));
           name = firstFreeReplicationProfileValue(name, ' ', (candidate) =>
             names.has(replicationProfileNameKey(candidate)),
           );
-        if (names.has(replicationProfileNameKey(name)))
-          throw replicationProfileNameTakenException();
+        } else {
+          this.assertNameAvailable(owned, name);
+        }
       }
       const createdAt = new Date().toISOString();
       const latest = this.templateVersion(payload, identity.revision, name, createdAt);
@@ -1258,18 +1319,6 @@ export class ReplicationProfileService extends Service {
       updatedAt,
       model: payload.model as ReplicationProfileModel,
     };
-  }
-
-  /** Name keys of the current templates of an owner, except the one of `exceptCode`. */
-  private currentNameKeys(owned: ReplicationProfile[], exceptCode?: string): Set<string> {
-    return new Set(
-      owned
-        .filter(
-          (profile) =>
-            exceptCode === undefined || !isSameReplicationProfileCode(profile.code, exceptCode),
-        )
-        .map((profile) => replicationProfileNameKey(profile.name)),
-    );
   }
 
   private effectiveProfileTargetKind(targetKind: string | undefined): ReplicationProfileTargetKind {

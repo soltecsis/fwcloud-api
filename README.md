@@ -57,6 +57,50 @@ Templates are JSON files; no database table lists them. Each file holds one temp
 
 Templates need no migration: no table stores them or records their applications. Each interface of a template goes to the destination interface chosen for its role or, failing that, to the one with its name, whatever its case; without one, it is created.
 
+## Reviewing a replication profile capture
+
+`POST /fwclouds/:fwcloud/profiles/from-source` now returns a preview with HTTP `200`. Clients that previously expected a saved profile and HTTP `201` must add a confirmation step, even for a clean capture. All three requests use the same authenticated user and FWCloud and require the usual `X-FWC-Confirm-Token` handshake when enabled. Viewers cannot capture templates. Only confirmation acquires the FWCloud write lock.
+
+For a new template, send the source and name. The API chooses an available code from the name if omitted. To replace an existing custom template, append `?templateId=1000` using its catalog ID and include its matching `code` in the body. A code alone never requests an update.
+
+```json
+{
+  "source": { "kind": "firewall", "id": 42 },
+  "name": "Office edge",
+  "code": "office-edge",
+  "category": "Custom",
+  "description": "Configuration for branch offices"
+}
+```
+
+For a cluster, use `"kind": "cluster"` and the cluster ID. Display `data.model` and the proposed metadata (`name`, `description`, `category`, `code`, `targetKind`). The model includes `sourceRef` with the source name and capture time. `operation` is `create` or `update`. `templateId` is null until a new template is saved. The preview contains the exact portable configuration for storage. The usual saved profile response also includes destination object resolution and runtime VPN parameters.
+
+| Preview | Meaning | Client action |
+| --- | --- | --- |
+| `200`, `valid: true`, `complete: true` | No warnings or errors | Offer confirmation or cancellation |
+| `200`, `valid: true`, `complete: false` | Some elements were omitted or have application limitations | Show all warnings and request explicit acceptance |
+| `422`, `valid: false` | Blocking errors, possibly alongside warnings | Show the diagnostics, correct the source and capture again. Both `captureId` and `expiresAt` are null |
+
+`data.warnings` and `data.errors` contain objects with `severity`, a stable `code`, a human-readable `message` and, where available, a `path`. Paths beginning with `source` identify source records by ID. Model paths point into the reviewed configuration. For example, an omitted DHCP rule produces a warning like this.
+
+```json
+{
+  "severity": "warning",
+  "code": "unsupported_dhcp_rule",
+  "path": "source.dhcp_r[27]",
+  "message": "DHCP rule 1 was not captured: templates only support DHCP servers. Fixed IPs and raw configuration were omitted."
+}
+```
+
+Malformed request bodies also return `422`, with the usual request validation `errors` outside `data`.
+
+Other warnings include `unsupported_node_restriction`, `omitted_vpn_credential`, `missing_vpn_ca`, `unsupported_firewall_options`, `inactive_ipv6_mark` and `incompatible_rule_script`. An unsupported action, unresolved policy dependency or lost mark or script blocks saving. The API reports `unresolved_rule_mark`, `invalid_rule_mark`, `invalid_rule_script`, `unsupported_rule_mark` and `unsupported_rule_script` at the affected fields. Scripts are treated as data throughout review and confirmation.
+
+- To save, send `POST /fwclouds/:fwcloud/profiles/from-source/confirm` with `{"captureId":"<uuid>","acceptWarnings":true}`. Omit `acceptWarnings` for a clean capture. Missing acceptance when warnings exist returns `422` and leaves the capture available. The response on success is `201` with the saved profile and its structured warnings. Never send a model or metadata to this endpoint.
+- To discard, send `POST /fwclouds/:fwcloud/profiles/from-source/cancel` with `{"captureId":"<uuid>"}`. It returns `204` with no body. Preview and cancellation leave the catalog, file and both version slots unchanged.
+- The server freezes the snapshot at capture time. Later source edits require a fresh capture to include them. Confirmation rechecks permissions, claims the ID once and uses the existing atomic file store. A successful update preserves the template ID and moves the former `latest` into `previous`. A conflicting create, deletion or change to either slot returns `409`. After a conflict or failed write, request a new preview.
+- Valid previews expire after ten minutes at `expiresAt` (UTC). They live in memory on the API worker that created them. Use worker affinity across these requests. Restarting the worker clears pending captures. Expired, unknown, consumed, cancelled or inaccessible IDs return `404`. Request a new preview if needed. Each user may have ten pending captures per worker (`429`). Total storage is bounded at 1,000 captures and 64 MiB per worker (`503`).
+
 ## Recovering a failed replication profile application
 
 Check `data.application` on an apply result or `errors.application` on an exception. Use `GET /fwclouds/:fwcloud/profile-applications` to find pending operations after reopening the wizard. When cleanup is incomplete, use `POST /fwclouds/:fwcloud/profile-applications/:operationId/cleanup` to retry cleanup. This endpoint never reapplies a template. See [application ownership, rollback and recovery](docs/replication-profile-application-recovery.md) for states, permissions and failure tests.

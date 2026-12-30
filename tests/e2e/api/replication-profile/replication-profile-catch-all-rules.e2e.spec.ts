@@ -1,3 +1,4 @@
+import { captureAndConfirmProfile } from '../../../utils/replication-profile-capture';
 import * as fs from 'fs';
 import request = require('supertest');
 import { Application } from '../../../../src/Application';
@@ -195,11 +196,11 @@ describe(describeName('Replication profile catch-all rules E2E Tests'), () => {
   }
 
   const capture = (kind: 'firewall' | 'cluster', id: number) =>
-    request(app.express)
-      .post(`${catalog(sourceCloud)}/from-source`)
-      .set('Cookie', [ownerCookie])
-      .send({ source: { kind, id }, name: 'Catch-all rules', code })
-      .expect(201);
+    captureAndConfirmProfile(app, `${catalog(sourceCloud)}/from-source`, [ownerCookie], {
+      source: { kind, id },
+      name: 'Catch-all rules',
+      code,
+    });
 
   it('should preview and confirm the same final rules when merging a captured policy', async () => {
     const source = await makeSide(sourceCloud, 'firewall', 'source');
