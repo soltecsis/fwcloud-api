@@ -78,6 +78,7 @@ interface CapturedObject {
 }
 
 interface CapturedRule {
+  ruleOrder: number;
   chain: string;
   ipVersion: number;
   action: string;
@@ -119,6 +120,12 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
     );
     fwc = await new FwCloudFactory().make();
     source = await makeReplicationTargetFirewall(fwc);
+    // Leave room for the test rules (including sparse positions) above the final actions.
+    await db
+      .getSource()
+      .query('UPDATE policy_r SET rule_order = 1000 WHERE firewall = ? AND special = 2', [
+        source.firewall.id,
+      ]);
     // A new owner for every test: the code of a profile is unique for its user.
     ownerId = (await createUser({ role: 0 })).id;
   });
@@ -1248,6 +1255,23 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         expect(getProvision(profile).rules).to.be.empty;
       });
 
+      it('should capture reordered defaults even when their match criteria are untouched', async () => {
+        await addDefaultInputRules();
+        await db
+          .getSource()
+          .query(
+            'UPDATE policy_r SET rule_order = 5 - rule_order WHERE firewall = ? AND type = 1 AND special = 0',
+            [source.firewall.id],
+          );
+        const { profile } = await snapshot();
+        expect(
+          getProvision(profile).rules.map((rule) => [rule.comment, rule.ruleOrder]),
+        ).to.deep.eq([
+          [USEFUL_ICMP, 2],
+          [SELF_HOST, 3],
+        ]);
+      });
+
       it('should capture the INPUT policy of a cluster whose default rule only applies to one node', async () => {
         await addDefaultInputRules();
         const manager = db.getSource().manager;
@@ -1974,7 +1998,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       const extra = await PolicyRule.insertPolicy_r({
         firewall: source.firewall.id,
         type: type('IPv6:OUTPUT'),
-        rule_order: 9,
+        rule_order: 1001,
         action: 2,
         active: 1,
         options: 0,
@@ -1991,11 +2015,11 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       const messages = await expectCaptureFailure({ kind: 'firewall', id: source.firewall.id }, []);
 
       expect(messages.split('\n')).to.have.members([
-        `Catch-all INPUT IPv4 rule 4 ("${CATCH_ALL}") [id ${objects}] cannot be captured: it references interfaces or objects.`,
-        `Catch-all OUTPUT IPv4 rule 2 ("${CATCH_ALL}") [id ${accounting}] cannot be captured: its action 4 is not one of ACCEPT, DENY or REJECT.`,
-        `Catch-all INPUT IPv6 rule 4 ("${CATCH_ALL}") [id ${validity}] cannot be captured: it is negated or limited to a validity period.`,
-        `Catch-all OUTPUT IPv6 rule 2 ("${CATCH_ALL}") [id ${first}] cannot be captured: OUTPUT IPv6 has 2 catch-all rules (IDs ${first}, ${extra}).`,
-        `Catch-all FORWARD IPv6 rule 2 ("${CATCH_ALL}") [id ${node}] cannot be captured: it only applies to one cluster node.`,
+        `Catch-all INPUT IPv4 rule 1000 ("${CATCH_ALL}") [id ${objects}] cannot be captured: it references interfaces or objects.`,
+        `Catch-all OUTPUT IPv4 rule 1000 ("${CATCH_ALL}") [id ${accounting}] cannot be captured: its action 4 is not one of ACCEPT, DENY or REJECT.`,
+        `Catch-all INPUT IPv6 rule 1000 ("${CATCH_ALL}") [id ${validity}] cannot be captured: it is negated or limited to a validity period.`,
+        `Catch-all OUTPUT IPv6 rule 1000 ("${CATCH_ALL}") [id ${first}] cannot be captured: OUTPUT IPv6 has 2 catch-all rules (IDs ${first}, ${extra}).`,
+        `Catch-all FORWARD IPv6 rule 1000 ("${CATCH_ALL}") [id ${node}] cannot be captured: it only applies to one cluster node.`,
       ]);
     });
   });
@@ -2070,7 +2094,8 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         [{ kind: 'std', id: STD_HTTPS, name: 'https' }],
       ]);
       // Only the state and the service tell the disabled rule apart from the enabled ones.
-      const settings = ({ active, services, comment, ...rule }: CapturedRule) => rule;
+      expect(rules.map((rule) => rule.ruleOrder)).to.deep.eq([1, 2, 3]);
+      const settings = ({ active, services, comment, ruleOrder, ...rule }: CapturedRule) => rule;
       expect(settings(rules[1])).to.deep.eq(settings(rules[0]));
       expect(settings(rules[1])).to.deep.eq(settings(rules[2]));
       expect(settings(rules[1])).to.deep.include({
@@ -3750,7 +3775,9 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
       const [all, neither] = ['All three', 'Neither'].map((comment) => {
         const rule = model.provision.rules.find((entry) => entry.comment === comment);
         return Object.fromEntries(
-          Object.entries(rule).filter(([field]) => ![...FIELDS, 'comment'].includes(field)),
+          Object.entries(rule).filter(
+            ([field]) => ![...FIELDS, 'comment', 'ruleOrder'].includes(field),
+          ),
         );
       });
       expect(all).to.deep.eq(neither);
@@ -3873,7 +3900,7 @@ describe(describeName('ReplicationProfileSnapshotService Unit Tests'), () => {
         `FORWARD IPv4 rule 1 [id ${forward}]`,
         `INPUT IPv4 rule 3 [id ${icmp}]`,
         'INPUT IPv6 rule 1',
-        'INPUT IPv6 rule 4',
+        'INPUT IPv6 rule 1000',
       ]);
       expect(messages.match(/mark cannot be resolved in the source FWCloud/g)).to.have.length(4);
       expect(messages).not.to.include(foreign.name);

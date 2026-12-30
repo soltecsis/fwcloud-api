@@ -25,15 +25,21 @@ import { profileSystemRuleErrors } from './replication-profile-system-rule';
 import { Firewall } from '../firewall/Firewall';
 import { NotFoundException } from '../../fonaments/exceptions/not-found-exception';
 import { Service } from '../../fonaments/services/service';
-import { DefaultPolicyRuleComments, SpecialPolicyRules } from '../policy/PolicyRule';
+import {
+  DEFAULT_INPUT_RULE_COMMENTS,
+  DefaultPolicyRuleComments,
+  SpecialPolicyRules,
+} from '../policy/PolicyRule';
 import { PolicyRuleValidityPeriod, policyRuleDateKey } from '../policy/policy-rule-validity';
-import { PolicyTypesMap } from '../policy/PolicyType';
+import { getProfilePolicyTypeId } from './replication-profile-policy-layout';
 import { getProvisionRulePositions, VPN_RELATION_TABLES } from './policy-replication.service';
 import type {
   PolicyReplicationProvisionAddress,
   PolicyReplicationProvisionInterface,
   PolicyReplicationProvisionObject,
+  ProfileRuleGroup,
 } from './policy-replication.types';
+import { captureRuleGroups, loadPolicyGroups } from './replication-profile-rule-groups';
 import { addToList, dbQuery, sqlPlaceholders } from './replication-sql.helpers';
 import {
   CaptureDiagnostics,
@@ -79,6 +85,9 @@ import {
 } from './replication-profile-object-reference';
 import {
   normalizeProfileObjectOptions,
+  REPLICATION_PROFILE_IP_VERSIONS,
+  REPLICATION_PROFILE_RULE_CHAINS,
+  type ReplicationProfileRuleChain,
   REPLICATION_PROFILE_IPOBJ_TYPE_ADDRESS,
   REPLICATION_PROFILE_IPOBJ_TYPE_HOST,
   REPLICATION_PROFILE_IPOBJ_TYPE_NETWORK,
@@ -93,17 +102,15 @@ import {
 } from './replication-profile.service';
 
 /** Filter and NAT policies of both families, in FWCloud tree order, with their positions. */
-const CAPTURED_POLICIES = (['IPv4', 'IPv6'] as const).flatMap((family) =>
-  (['INPUT', 'OUTPUT', 'FORWARD', 'SNAT', 'DNAT'] as const).map((chain) => {
-    const ipVersion = family === 'IPv4' ? 4 : 6;
-    const ruleChain = chain.toLowerCase() as SnapshotChain;
-    const positions = getProvisionRulePositions(ipVersion, ruleChain);
+const CAPTURED_POLICIES = REPLICATION_PROFILE_IP_VERSIONS.flatMap((ipVersion) =>
+  REPLICATION_PROFILE_RULE_CHAINS.map((chain) => {
+    const positions = getProvisionRulePositions(ipVersion, chain);
 
     return {
-      typeId: PolicyTypesMap.get(`${family}:${chain}`)!,
-      chain: ruleChain,
+      typeId: getProfilePolicyTypeId({ ipVersion, chain }),
+      chain,
       ipVersion,
-      label: `${chain} ${family}`,
+      label: `${chain.toUpperCase()} IPv${ipVersion}`,
       positions,
       objectPositions: new Set(
         [
@@ -119,7 +126,6 @@ const CAPTURED_POLICIES = (['IPv4', 'IPv6'] as const).flatMap((family) =>
   }),
 );
 
-type SnapshotChain = 'input' | 'output' | 'forward' | 'snat' | 'dnat';
 type CapturedPolicy = (typeof CAPTURED_POLICIES)[number];
 const POLICY_TYPE_IDS = CAPTURED_POLICIES.map((policy) => policy.typeId);
 
@@ -244,6 +250,7 @@ interface SnapshotSystemRuleRow {
 /** A policy_r row, with the code, name and comment of the mark it references. */
 interface SnapshotRuleRow extends ProfileRuleMarkScriptRow {
   id: number;
+  idgroup: number | null;
   mark_id: number | null;
   type: number;
   rule_order: number;
@@ -259,6 +266,7 @@ interface SnapshotRuleRow extends ProfileRuleMarkScriptRow {
 }
 
 interface CheckedRule {
+  groupKey?: string;
   rule: SnapshotRuleRow;
   markScripts: ProfileRuleMarkScripts;
   valid: boolean;
@@ -383,7 +391,9 @@ function captureFailure(captures: SnapshotCapture<unknown>[]): CaptureFailure | 
 }
 
 interface SnapshotProvisionRule extends PolicyRuleValidityPeriod, ProfileRuleMarkScripts {
-  chain: SnapshotChain;
+  chain: ReplicationProfileRuleChain;
+  ruleOrder: number;
+  groupKey?: string;
   ipVersion: number;
   action: 'accept' | 'deny';
   /** Native policy_r.active: a disabled rule is captured in place and stays disabled. */
@@ -788,7 +798,7 @@ export class ReplicationProfileSnapshotService extends Service {
     }
     // Capture each assigned IP before rules so they can reference that exact address,
     // rather than the interface's entire address set or an In/Out restriction.
-    const { rules, catchAllRules, objectRuleLabels } = await this.capturePolicyRules(
+    const { rules, ruleGroups, catchAllRules, objectRuleLabels } = await this.capturePolicyRules(
       resolved.firewall.id,
       fwCloudId,
       resolved.nodeRoleById,
@@ -819,6 +829,7 @@ export class ReplicationProfileSnapshotService extends Service {
     const provision = {
       interfaces: profileInterfaces,
       rules,
+      ...(ruleGroups.length ? { ruleGroups } : {}),
       ...(catchAllRules.length ? { catchAllRules } : {}),
       ...(routing ? { routing } : {}),
       ...(system ? { system } : {}),
@@ -1059,19 +1070,30 @@ export class ReplicationProfileSnapshotService extends Service {
     diagnostics: CaptureDiagnostics,
   ): Promise<{
     rules: SnapshotProvisionRule[];
+    ruleGroups: ProfileRuleGroup[];
     catchAllRules: ProfileCatchAllRule[];
     objectRuleLabels: Map<string, Set<string>>;
   }> {
     // Keep the reference separate from the scoped join to distinguish a missing mark from no mark.
     const rules = await dbQuery<SnapshotRuleRow>(
-      `SELECT R.id, R.type, R.rule_order, R.action, R.active, R.special, R.comment, R.negate, R.options,
+      `SELECT R.id, R.type, R.rule_order, R.idgroup, R.action, R.active, R.special, R.comment, R.negate, R.options,
               R.time_start, R.time_end, R.fw_apply_to, R.run_before, R.run_after, R.mark AS mark_id,
               M.code AS mark_code, M.name AS mark_name, M.comment AS mark_comment
        FROM policy_r R LEFT JOIN mark M ON M.id = R.mark AND M.fwcloud = ?
-       WHERE R.firewall = ? AND R.type IN (${sqlPlaceholders(POLICY_TYPE_IDS.length)}) ORDER BY R.rule_order`,
+       WHERE R.firewall = ? AND R.type IN (${sqlPlaceholders(POLICY_TYPE_IDS.length)}) ORDER BY R.type, R.rule_order, R.id`,
       [fwCloudId, firewallId, ...POLICY_TYPE_IDS],
     );
-    const { policies, ruleIds } = this.preparePolicyRules(rules, options, diagnostics);
+    const { ruleGroups, keys } = captureRuleGroups(
+      await loadPolicyGroups(firewallId),
+      rules,
+      (group) =>
+        diagnostics.error(
+          'unresolved_rule_group',
+          `source.policy_g[${group.id}].idgroup`,
+          'The parent group does not belong to this firewall.',
+        ),
+    );
+    const { policies, ruleIds } = this.preparePolicyRules(rules, options, diagnostics, keys);
     const [interfaceRefs, ipObjRefs, vpnRefs] = await Promise.all([
       this.loadRuleInterfaceRefs(ruleIds),
       this.loadRuleIpObjRefs(ruleIds),
@@ -1087,12 +1109,15 @@ export class ReplicationProfileSnapshotService extends Service {
     // policy is captured whole, defaults included, once it holds anything else: a rule of its own or
     // a default rule the user changed. Policies left with their untouched defaults are skipped, as
     // the target generates those itself.
-    const customizedPolicies = policies.filter(({ policy, rules }) =>
-      rules.some(
-        (entry) =>
+    const customizedPolicies = policies.filter(({ policy, rules }) => {
+      if (!rules.length) return false;
+      if (rules.length !== DEFAULT_INPUT_RULE_COMMENTS.length) return true;
+      return rules.some(
+        (entry, index) =>
+          entry.rule.comment !== DEFAULT_INPUT_RULE_COMMENTS[index] ||
           !this.isUntouchedDefaultRule(entry, policy, refsOf(entry.rule.id), loopbackInterfaceIds),
-      ),
-    );
+      );
+    });
     const lookup = await this.loadObjectLookup(
       fwCloudId,
       customizedPolicies.flatMap(({ rules }) =>
@@ -1105,7 +1130,7 @@ export class ReplicationProfileSnapshotService extends Service {
     const catchAllRules = this.captureCatchAllRules(policies, refsOf, diagnostics);
 
     for (const { policy, rules } of customizedPolicies) {
-      for (const { rule, markScripts, valid } of rules) {
+      for (const { rule, markScripts, valid, groupKey } of rules) {
         const label = this.ruleLabel(rule, policy.label);
         const nodeRole = rule.fw_apply_to === null ? undefined : nodeRoleById.get(rule.fw_apply_to);
         if (rule.fw_apply_to !== null && !nodeRole) {
@@ -1137,7 +1162,12 @@ export class ReplicationProfileSnapshotService extends Service {
 
         if (!valid) continue;
         const provisionRule = capture.value;
-        captured.push({ ...provisionRule, ...markScripts, ...(nodeRole ? { nodeRole } : {}) });
+        captured.push({
+          ...provisionRule,
+          ...markScripts,
+          ...(groupKey ? { groupKey } : {}),
+          ...(nodeRole ? { nodeRole } : {}),
+        });
         for (const objects of [
           provisionRule.source,
           provisionRule.destination,
@@ -1157,7 +1187,7 @@ export class ReplicationProfileSnapshotService extends Service {
       }
     }
 
-    return { rules: captured, catchAllRules, objectRuleLabels };
+    return { rules: captured, ruleGroups, catchAllRules, objectRuleLabels };
   }
 
   /** Check associations in source order, then reuse the checked fields in policy order. */
@@ -1165,6 +1195,7 @@ export class ReplicationProfileSnapshotService extends Service {
     rules: SnapshotRuleRow[],
     options: number,
     diagnostics: CaptureDiagnostics,
+    groupKeys: Map<number, string>,
   ) {
     const byType = new Map<number, PolicyRules>(
       CAPTURED_POLICIES.map((policy) => [policy.typeId, { policy, rules: [], catchAll: [] }]),
@@ -1182,6 +1213,26 @@ export class ReplicationProfileSnapshotService extends Service {
         diagnostics.error(code, `${path}.${field}`, `${label} cannot be captured: ${reason}`);
         valid = false;
       };
+      const groupKey = groupKeys.get(rule.idgroup);
+      if (rule.idgroup != null && !groupKey) {
+        report(
+          'unresolved_rule_group',
+          'idgroup',
+          'its group does not belong to the source firewall.',
+        );
+      }
+      if (
+        !Number.isInteger(rule.rule_order) ||
+        rule.rule_order <= 0 ||
+        (rule.special === 0 &&
+          group.rules[group.rules.length - 1]?.rule.rule_order === rule.rule_order)
+      ) {
+        report(
+          'invalid_rule_order',
+          'rule_order',
+          'the rule position must be positive and unique in its policy.',
+        );
+      }
       if (rule.mark_id !== null && rule.mark_code === null) {
         report(
           'unresolved_rule_mark',
@@ -1195,6 +1246,15 @@ export class ReplicationProfileSnapshotService extends Service {
           rule.special === SPECIAL_HOOKSCRIPT
             ? 'hook script rules cannot be templated yet'
             : 'the destination generates this special rule from its firewall options';
+        if (groupKey)
+          report('unsupported_rule_group', 'idgroup', `${reason}, so its group would be lost.`);
+        if (rule.special === SPECIAL_HOOKSCRIPT && !Object.keys(fields).length) {
+          diagnostics.warn(
+            'unsupported_hook_rule',
+            path,
+            `${label} was omitted because ${reason}.`,
+          );
+        }
         for (const field of Object.keys(fields)) {
           report(
             field === 'mark' ? 'unsupported_rule_mark' : 'unsupported_rule_script',
@@ -1212,7 +1272,7 @@ export class ReplicationProfileSnapshotService extends Service {
         );
       }
       // Invalid associations block saving but must not hide other errors on the same rule.
-      const checked = { rule, markScripts: fields, valid };
+      const checked = { rule, groupKey, markScripts: fields, valid };
       if (rule.special === SPECIAL_CATCHALL) {
         group.catchAll.push(checked);
         catchAllIds.push(rule.id);
@@ -1253,10 +1313,17 @@ export class ReplicationProfileSnapshotService extends Service {
     refsOf: (ruleId: number) => SnapshotRuleRefs,
     diagnostics: CaptureDiagnostics,
   ): ProfileCatchAllRule[] {
-    return policies.flatMap(({ policy, catchAll }) => {
+    return policies.flatMap(({ policy, rules, catchAll }) => {
       if (!catchAll.length) return [];
 
-      const { rule, markScripts, valid } = catchAll[0];
+      const { rule, markScripts, valid, groupKey } = catchAll[0];
+      if (rules.some((entry) => entry.rule.rule_order >= rule.rule_order)) {
+        diagnostics.warn(
+          'nonfinal_catch_all',
+          `source.policy_r[${rule.id}].rule_order`,
+          `The ${policy.label} catch-all is not strictly last. The template places it after all regular rules.`,
+        );
+      }
       const action = getProfileCatchAllAction(rule.action);
       const { interfaces, ipObjs, vpns } = refsOf(rule.id);
       let reason: string | null = null;
@@ -1284,6 +1351,7 @@ export class ReplicationProfileSnapshotService extends Service {
       return [
         {
           chain: policy.chain as ProfileCatchAllRule['chain'],
+          ...(groupKey ? { groupKey } : {}),
           ipVersion: policy.ipVersion as ProfileCatchAllRule['ipVersion'],
           action: action!,
           active: !!rule.active,
@@ -1311,6 +1379,7 @@ export class ReplicationProfileSnapshotService extends Service {
     loopbackInterfaceIds: Set<number>,
   ): boolean {
     if (
+      rule.idgroup != null ||
       policy.chain !== 'input' ||
       rule.action !== RULE_ACTION_ACCEPT ||
       rule.active !== 1 ||
@@ -1439,6 +1508,7 @@ export class ReplicationProfileSnapshotService extends Service {
 
     const captured: SnapshotProvisionRule = {
       chain: policy.chain,
+      ruleOrder: rule.rule_order,
       ipVersion: policy.ipVersion,
       action: rule.action === RULE_ACTION_DENY ? 'deny' : 'accept',
       active: !!rule.active,

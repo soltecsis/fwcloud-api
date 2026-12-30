@@ -62,6 +62,7 @@ import {
 
 import { getPolicyRuleValidityErrors } from '../policy/policy-rule-validity';
 import { profileSystemRuleErrors } from './replication-profile-system-rule';
+import { getPolicyLayoutErrors } from './replication-profile-policy-layout';
 import { getProfileCatchAllRuleErrors } from './replication-profile-catch-all';
 import { getProfileRuleMarkScriptErrors } from './replication-profile-rule-mark-scripts';
 
@@ -654,6 +655,9 @@ class ReplicationProfileDefinitionValidator {
       this.validateProvisionInterfaces(copy.interfaces, context);
       this.addModelDeclaredInterfaceRoles(model, context.interfaceRoles);
       this.validateProvisionRules(copy.rules, context);
+      for (const issue of getPolicyLayoutErrors(copy)) {
+        this.addError(errors, issue.code, issue.message, `${path}.${issue.path}`);
+      }
       this.validateProvisionRouting(copy.routing, context);
       this.validateProvisionSystem(model, copy.system, context);
     }

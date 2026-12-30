@@ -34,24 +34,27 @@ import {
   type ICreateHAProxyRule,
 } from '../system/haproxy/haproxy_r/haproxy_r.service';
 import { profileHAProxyErrors } from './replication-profile-haproxy';
+import { getPolicyLayoutErrors, getProfilePolicyTypeId } from './replication-profile-policy-layout';
+import { provisionRuleGroups } from './replication-profile-rule-groups';
+import {
+  planProvisionPolicy,
+  type ProvisionCatchAllPlan,
+  type ProvisionPolicyPlan,
+} from './profile-policy-plan';
 import { profileKeepalivedErrors } from './replication-profile-keepalived';
 import {
-  getProfileCatchAllAction,
   getProfileCatchAllActionCode,
-  getProfileCatchAllPolicyTypeId,
   getProfileCatchAllRuleErrors,
   profileCatchAllLabel,
-  type ProfileCatchAllRule,
 } from './replication-profile-catch-all';
 import { addToList, dbQuery, findTreeNodeId, sqlPlaceholders } from './replication-sql.helpers';
-import { DefaultPolicyRuleComments, PolicyRule, SpecialPolicyRules } from '../policy/PolicyRule';
+import { DEFAULT_INPUT_RULE_COMMENTS, PolicyRule, SpecialPolicyRules } from '../policy/PolicyRule';
 import {
   getPolicyRuleValidityErrors,
   parsePolicyRuleDate,
   policyRuleDateKey,
 } from '../policy/policy-rule-validity';
 import { RulePositionsMap } from '../policy/PolicyPosition';
-import { PolicyTypesMap } from '../policy/PolicyType';
 import { Firewall } from '../firewall/Firewall';
 import { Interface } from '../interface/Interface';
 import {
@@ -67,12 +70,10 @@ import {
   normalizeRuleNegation,
 } from './replication-profile-rule-negation';
 import {
-  captureProfileRuleMarkScripts,
   getProfileRuleMarkScriptErrors,
   PROFILE_RULE_MARK_SCRIPT_FIELDS,
   PROFILE_RULE_SCRIPT_FIELDS,
   profileRuleMarkScriptKey,
-  type ProfileRuleMarkScriptRow,
   type ProfileRuleMarkScripts,
 } from './replication-profile-rule-mark-scripts';
 import { ProfileMarkResolver } from './profile-mark.resolver';
@@ -143,9 +144,7 @@ import {
   PolicyReplicationTarget,
 } from './policy-replication.types';
 
-// Comments used by PolicyRule.insertDefaultPolicy for the default rules that
-// are not flagged through the special column.
-const DEFAULT_RULE_COMMENTS: string[] = Object.values(DefaultPolicyRuleComments);
+const DEFAULT_PROVISION_RULE_COMMENT = 'Provisioned by replication profile.';
 
 // Plain-number views of the special rule codes, comparable against DB rows.
 const SPECIAL_STATEFUL: number = SpecialPolicyRules.STATEFUL;
@@ -281,6 +280,7 @@ export function getProvisionRulePositions(
  */
 function getProvisionSettingsErrors(provision: PolicyReplicationProvision): string[] {
   const errors = [
+    ...getPolicyLayoutErrors(provision).map((error) => `${error.path}: ${error.message}`),
     ...provision.system.keepalived.flatMap((entry, index) =>
       profileKeepalivedErrors(entry).map((error) => `Keepalived ${index + 1}: ${error}`),
     ),
@@ -363,23 +363,6 @@ async function getRuleCompilerErrors(
 function ruleWriteError(label: string, rule: ProfileRuleMarkScripts): string {
   const fields = PROFILE_RULE_MARK_SCRIPT_FIELDS.filter((field) => rule[field]);
   return `${label}: could not save the policy rule${fields.length ? ` with ${fields.join(', ')}` : ''}.`;
-}
-
-/** A destination catch-all rule, as planProvisionCatchAllRules() reads it. */
-interface CatchAllRuleRow extends ProfileRuleMarkScriptRow {
-  id: number;
-  type: number;
-  action: number;
-  active: number;
-  options: number;
-  comment: string | null;
-  mark: number | null;
-}
-
-interface ProvisionCatchAllPlan {
-  rule: ProfileCatchAllRule;
-  policyTypeId: number;
-  existing?: CatchAllRuleRow;
 }
 
 type ResolveTargetInterface = (iface: PolicyReplicationProvisionInterface) => {
@@ -512,8 +495,15 @@ function ruleSignature(
   action: number,
   referenceKeys: string[],
   settings: string,
+  groupKey?: string,
 ): string {
-  return [type, action, Array.from(new Set(referenceKeys)).sort().join(','), settings].join('|');
+  return JSON.stringify([
+    type,
+    action,
+    Array.from(new Set(referenceKeys)).sort(),
+    settings,
+    groupKey,
+  ]);
 }
 
 /** The position each side of a template rule is stored in. */
@@ -804,10 +794,12 @@ export class PolicyReplicationService extends Service {
       options.nodeRoleMapping,
       result,
     );
-    const catchAllPlan = await this.planProvisionCatchAllRules(
-      provision.catchAllRules,
+    const policy = await planProvisionPolicy(
+      provision,
       firewallId,
+      applicationMode,
       result,
+      isDryRun ? options.previewFirewallOptions : undefined,
     );
     if (result.errors.length > 0) {
       return result;
@@ -895,17 +887,11 @@ export class PolicyReplicationService extends Service {
       isDryRun,
       options.vpnConfigIds,
       ruleNodeIds,
+      policy,
     );
     // Previews continue through all stages to report every validation error.
     if (result.errors.length && !isDryRun) return result;
-    await this.provisionCatchAllRules(
-      catchAllPlan,
-      firewallId,
-      marks,
-      result,
-      applicationMode,
-      isDryRun,
-    );
+    await this.provisionCatchAllRules(policy, firewallId, marks, result, applicationMode, isDryRun);
     if (result.errors.length && !isDryRun) return result;
 
     if (extraCount > 0) {
@@ -1232,26 +1218,18 @@ export class PolicyReplicationService extends Service {
     isDryRun: boolean,
     vpnConfigIds: ReadonlyMap<string, ResolvedVpnConfig> | undefined,
     ruleNodeIds: Map<number, number>,
+    policy: ProvisionPolicyPlan,
   ): Promise<void> {
-    // Catch-all rules have their own plan and never need regular rule signatures or defaults.
-    if (!provision.rules.length) return;
-
-    // In merge mode an equivalent rule already on the target is left alone;
-    // replace_defaults appends the profile rules above the catch-all.
+    await provisionRuleGroups(firewallId, policy.groups, result, isDryRun);
+    if (result.errors.length && !isDryRun) return;
     const existingSignatures =
-      mode === 'merge' || isDryRun
-        ? await this.loadProvisionRuleSignatures(firewallId)
-        : new Set<string>();
-    // Capture the target's defaults before inserting any profile rules. Profile
-    // rules can have the same comments as FWCloud defaults and must survive cleanup.
-    const defaultRuleIds =
-      mode === 'merge' ? [] : await this.getProvisionDefaultRuleIds(provision, firewallId);
-
-    const plannedByType = new Map<number, number>();
+      provision.rules.length && (mode === 'merge' || isDryRun)
+        ? await this.loadProvisionRuleSignatures(firewallId, policy)
+        : undefined;
 
     for (const [index, rule] of provision.rules.entries()) {
       const label = `Rule ${index + 1}`;
-      const policyTypeId = PolicyTypesMap.get(`IPv${rule.ipVersion}:${rule.chain.toUpperCase()}`);
+      const policyTypeId = getProfilePolicyTypeId(rule);
 
       if (!policyTypeId) {
         result.errors.push(`${label}: unsupported chain "${rule.chain}" for IPv${rule.ipVersion}.`);
@@ -1288,34 +1266,32 @@ export class PolicyReplicationService extends Service {
 
       const fwApplyTo = ruleNodeIds.get(index) ?? null;
       const enabled = rule.active !== false;
-      const referenceKeys = provisionRuleReferenceKeys(positions, resolvedInterfaces, sides);
-      // The signature the rule will have in the database, as loadProvisionRuleSignatures() reads it.
-      const exists = (active: boolean) =>
-        existingSignatures.has(
-          ruleSignature(
-            policyTypeId,
-            rule.action === 'deny' ? RULE_ACTION_DENY : RULE_ACTION_ACCEPT,
-            referenceKeys,
-            this.ruleSettingsSignature({ ...rule, active }, fwApplyTo, rule.mark?.code),
-          ),
+      if (existingSignatures) {
+        const signature = ruleSignature(
+          policyTypeId,
+          rule.action === 'deny' ? RULE_ACTION_DENY : RULE_ACTION_ACCEPT,
+          provisionRuleReferenceKeys(positions, resolvedInterfaces, sides),
+          this.ruleSettingsSignature(rule, fwApplyTo, rule.mark?.code),
+          rule.groupKey,
         );
-
-      if (exists(enabled)) {
-        if (mode === 'merge') {
-          result.conflicts.push({
-            type: 'duplicated_rule',
-            message: `${label}: an equivalent rule already exists on the target; skipped in merge mode.`,
-          });
-          continue;
+        const state = enabled ? 'enabled' : 'disabled';
+        const opposite = enabled ? 'disabled' : 'enabled';
+        const equivalent = existingSignatures[state].get(signature);
+        if (equivalent?.length) {
+          if (mode === 'merge') {
+            result.conflicts.push({
+              type: 'duplicated_rule',
+              targetRuleId: equivalent.shift(),
+              message: `${label}: an equivalent rule already exists on the target; skipped in merge mode.`,
+            });
+            continue;
+          }
+          result.warnings.push(`${label}: an equivalent rule already exists on the target.`);
+        } else if (existingSignatures[opposite].get(signature)?.length) {
+          result.warnings.push(
+            `${label}: an equivalent rule already exists on the target, but ${opposite}; this rule is added ${state}.`,
+          );
         }
-
-        result.warnings.push(`${label}: an equivalent rule already exists on the target.`);
-      } else if (exists(!enabled)) {
-        // A different state is a different rule, but never add one silently next to its opposite.
-        const [existing, created] = enabled ? ['disabled', 'enabled'] : ['enabled', 'disabled'];
-        result.warnings.push(
-          `${label}: an equivalent rule already exists on the target, but ${existing}; this rule is added ${created}.`,
-        );
       }
 
       const markId = rule.mark
@@ -1323,8 +1299,8 @@ export class PolicyReplicationService extends Service {
         : null;
       if (markId === undefined) break;
 
-      const planned = (plannedByType.get(policyTypeId) ?? 0) + 1;
-      const ruleOrder = 1 + planned;
+      const ruleOrder = policy.append(policyTypeId, rule.ruleOrder ?? 2);
+      if (result.errors.length && !isDryRun) return;
       let targetRuleId: number | null = null;
       if (!isDryRun) {
         try {
@@ -1333,6 +1309,7 @@ export class PolicyReplicationService extends Service {
             firewallId,
             policyTypeId,
             ruleOrder,
+            policy.groups.targetId(rule.groupKey),
             fwApplyTo,
             markId,
           );
@@ -1342,17 +1319,26 @@ export class PolicyReplicationService extends Service {
         }
       }
 
-      plannedByType.set(policyTypeId, planned);
-      const created: PolicyReplicationRulePreview = {
+      const membership = rule.groupKey ? { groupKey: rule.groupKey } : {};
+      result.createdRules.push({
         sourceRuleId: 0,
+        ...membership,
         ...pickProfileFields(rule, PROFILE_RULE_MARK_SCRIPT_FIELDS),
         targetRuleId,
         policyTypeId,
         ruleOrder,
         active: enabled,
         comment: rule.comment ?? null,
-      };
-      result.createdRules.push(created);
+      });
+      policy.rules.push({
+        policyTypeId,
+        ruleOrder,
+        targetRuleId,
+        special: 0,
+        active: enabled,
+        comment: rule.comment ?? DEFAULT_PROVISION_RULE_COMMENT,
+        ...membership,
+      });
       if (!isDryRun) {
         try {
           await this.insertProvisionRuleReferences(
@@ -1368,15 +1354,23 @@ export class PolicyReplicationService extends Service {
       }
     }
 
-    // Wherever the profile puts rules it is the whole policy, so FWCloud's default
-    // rules there are dropped (merge mode keeps everything). Skipped on errors so a
-    // failed apply never leaves a policy without its defaults.
-    if (mode !== 'merge' && result.errors.length === 0) {
-      result.removedDefaultRules = await this.removeProvisionDefaultRules(defaultRuleIds, isDryRun);
-    }
-
-    if (!isDryRun && !result.errors.length) {
-      await this.pushProvisionCatchAllRules(firewallId, plannedByType);
+    policy.finish();
+    if (result.errors.length) return;
+    result.removedDefaultRules = await this.removeProvisionDefaultRules(policy.defaults, isDryRun);
+    if (!isDryRun) {
+      for (const { id, ruleOrder } of policy.updates) {
+        const update = await db
+          .getSource()
+          .query('UPDATE policy_r SET rule_order = ? WHERE firewall = ? AND id = ?', [
+            ruleOrder,
+            firewallId,
+            id,
+          ]);
+        if (!update.affectedRows) {
+          result.errors.push(`Destination rule ${id} could not be placed in its policy.`);
+          return;
+        }
+      }
     }
   }
 
@@ -2059,7 +2053,6 @@ export class PolicyReplicationService extends Service {
    */
   private ruleSettingsSignature(
     rule: {
-      active?: boolean | number;
       negate?: string | null;
       options?: number;
       time_start?: unknown;
@@ -2071,7 +2064,6 @@ export class PolicyReplicationService extends Service {
     markCode: number | null | undefined,
   ): string {
     return [
-      rule.active === undefined || rule.active ? 1 : 0,
       normalizeRuleNegation(rule.negate) ?? '',
       rule.options ?? 0,
       policyRuleDateKey(rule.time_start),
@@ -2081,28 +2073,26 @@ export class PolicyReplicationService extends Service {
     ].join('|');
   }
 
-  /** Signatures of the rules already on the target. */
-  private async loadProvisionRuleSignatures(firewallId: number): Promise<Set<string>> {
-    const rows = await dbQuery<PolicyRuleRow & { mark_code: number | null }>(
-      `SELECT R.*, M.code AS mark_code
-       FROM policy_r R LEFT JOIN mark M ON M.id = R.mark
-       WHERE R.firewall = ? AND R.special = 0`,
-      [firewallId],
-    );
-    if (!rows.length) return new Set();
-
+  /** Index both states separately so each incoming rule only needs one normalized signature. */
+  private async loadProvisionRuleSignatures(firewallId: number, policy: ProvisionPolicyPlan) {
+    if (!policy.retained.length) return;
+    const signatures = {
+      enabled: new Map<string, number[]>(),
+      disabled: new Map<string, number[]>(),
+    };
     const relations = await this.loadRuleRelations(firewallId);
-
-    return new Set(
-      rows.map((row) =>
-        ruleSignature(
-          row.type,
-          row.action,
-          storedRuleReferenceKeys(relations.get(row.id)),
-          this.ruleSettingsSignature(row, row.fw_apply_to, row.mark_code),
-        ),
-      ),
-    );
+    for (const row of policy.retained) {
+      const signature = ruleSignature(
+        row.type,
+        row.action,
+        storedRuleReferenceKeys(relations.get(row.id)),
+        this.ruleSettingsSignature(row, row.fw_apply_to, row.mark_code),
+        policy.groups.keys.get(row.idgroup),
+      );
+      const state = row.active === undefined || row.active ? 'enabled' : 'disabled';
+      addToList(signatures[state], signature, row.id);
+    }
+    return signatures;
   }
 
   private async insertProvisionRule(
@@ -2110,6 +2100,7 @@ export class PolicyReplicationService extends Service {
     firewallId: number,
     policyTypeId: number,
     ruleOrder: number,
+    groupId: number | null,
     fwApplyTo: number | null,
     markId: number | null,
   ): Promise<number> {
@@ -2117,6 +2108,7 @@ export class PolicyReplicationService extends Service {
       firewall: firewallId,
       type: policyTypeId,
       rule_order: ruleOrder,
+      idgroup: groupId,
       action: rule.action === 'deny' ? RULE_ACTION_DENY : RULE_ACTION_ACCEPT,
       active: rule.active === false ? 0 : 1,
       time_start: parsePolicyRuleDate(rule.time_start),
@@ -2125,7 +2117,7 @@ export class PolicyReplicationService extends Service {
       special: 0,
       negate: normalizeRuleNegation(rule.negate),
       fw_apply_to: fwApplyTo,
-      comment: rule.comment ?? 'Provisioned by replication profile.',
+      comment: rule.comment ?? DEFAULT_PROVISION_RULE_COMMENT,
       mark: markId,
       run_before: rule.run_before ?? null,
       run_after: rule.run_after ?? null,
@@ -2205,43 +2197,6 @@ export class PolicyReplicationService extends Service {
     }
   }
 
-  /**
-   * Identifies existing FWCloud defaults in policies supplied by the profile.
-   * Called before insertion so profile rules with default comments are excluded.
-   * The stateful rule is kept so replies to allowed connections remain accepted, and the catch-all
-   * rule because FWCloud keeps one per policy: provisionCatchAllRules() sets it from the template.
-   */
-  private async getProvisionDefaultRuleIds(
-    provision: PolicyReplicationProvision,
-    firewallId: number,
-  ): Promise<number[]> {
-    const policyTypeIds = new Set<number>();
-
-    for (const rule of provision.rules) {
-      const policyTypeId = PolicyTypesMap.get(`IPv${rule.ipVersion}:${rule.chain.toUpperCase()}`);
-
-      if (policyTypeId !== undefined) {
-        policyTypeIds.add(policyTypeId);
-      }
-    }
-
-    if (policyTypeIds.size === 0) {
-      return [];
-    }
-
-    const types = [...policyTypeIds];
-    const rules = await dbQuery<{ id: number; special: number; comment: string | null }>(
-      `SELECT id, special, comment FROM policy_r WHERE firewall = ? AND type IN (${sqlPlaceholders(types.length)})`,
-      [firewallId, ...types],
-    );
-    return rules
-      .filter(
-        (rule) =>
-          rule.special !== SPECIAL_CATCHALL && DEFAULT_RULE_COMMENTS.includes(rule.comment ?? ''),
-      )
-      .map((rule) => rule.id);
-  }
-
   /** Removes only the defaults captured before inserting the profile rules. */
   private async removeProvisionDefaultRules(
     ruleIds: number[],
@@ -2269,69 +2224,20 @@ export class PolicyReplicationService extends Service {
     return ruleIds;
   }
 
-  /** Moves each chain's catch-all below the rules just provisioned for it. */
-  private async pushProvisionCatchAllRules(
-    firewallId: number,
-    plannedByType: Map<number, number>,
-  ): Promise<void> {
-    for (const [policyTypeId, count] of plannedByType) {
-      await dbQuery(
-        'UPDATE policy_r SET rule_order = rule_order + ? WHERE firewall = ? AND type = ? AND special = ?',
-        [count, firewallId, policyTypeId, SPECIAL_CATCHALL],
-      );
-    }
-  }
-
-  /**
-   * Pairs each catch-all rule of the template with the destination's catch-all rule of the same
-   * policy, before anything is written. More than one there leaves no single final action to set.
-   */
-  private async planProvisionCatchAllRules(
-    rules: ProfileCatchAllRule[],
-    firewallId: number,
-    result: PolicyReplicationResult,
-  ): Promise<ProvisionCatchAllPlan[]> {
-    if (rules.length === 0) {
-      return [];
-    }
-
-    const types = rules.map(getProfileCatchAllPolicyTypeId);
-    const rows = await dbQuery<CatchAllRuleRow>(
-      `SELECT R.id, R.type, R.action, R.active, R.options, R.comment, R.mark, R.run_before, R.run_after,
-              M.code AS mark_code, M.name AS mark_name, M.comment AS mark_comment
-       FROM policy_r R LEFT JOIN mark M ON M.id = R.mark
-       WHERE R.firewall = ? AND R.special = ? AND R.type IN (${sqlPlaceholders(types.length)}) ORDER BY R.id`,
-      [firewallId, SPECIAL_CATCHALL, ...types],
-    );
-
-    const byType = new Map<number, CatchAllRuleRow[]>();
-    for (const row of rows) addToList(byType, row.type, row);
-
-    return rules.map((rule, index) => {
-      const policyTypeId = types[index];
-      const existing = byType.get(policyTypeId) ?? [];
-      if (existing.length > 1) {
-        result.errors.push(
-          `Catch-all rule of ${profileCatchAllLabel(rule)}: the destination has ${existing.length} catch-all rules (IDs ${existing.map((row) => row.id).join(', ')}) and FWCloud keeps one per policy.`,
-        );
-      }
-      return { rule, policyTypeId, existing: existing[0] };
-    });
-  }
-
   /**
    * Gives each destination catch-all rule the template's settings, updating it in place, or adds
    * it last to a policy that has none. Settings the template leaves out keep the destination's
    * values. Merge reports the rule the destination keeps, including matches and missing rules.
    */
   private async provisionCatchAllRules(
-    plan: ProvisionCatchAllPlan[],
+    policy: ProvisionPolicyPlan,
     firewallId: number,
     marks: ProfileMarkResolver,
     result: PolicyReplicationResult,
     mode: PolicyReplicationApplicationMode,
     isDryRun: boolean,
   ): Promise<void> {
+    const plan = policy.catchAlls;
     if (plan.length === 0 || result.errors.length > 0) {
       return;
     }
@@ -2343,10 +2249,12 @@ export class PolicyReplicationService extends Service {
     }
 
     for (const entry of plan) {
-      const { rule, policyTypeId, existing } = entry;
+      const { rule, policyTypeId, existing, previous, next } = entry;
       const label = `Catch-all rule of ${profileCatchAllLabel(rule)}`;
-      const { previous, next } = this.catchAllSettings(entry);
       const differences = this.catchAllDifferences(previous, next);
+      if (existing && policy.groups.keys.get(existing.idgroup) !== rule.groupKey) {
+        differences.push('policy group changed');
+      }
       const changed = differences.length > 0;
       let targetRuleId = existing?.id ?? null;
 
@@ -2382,7 +2290,9 @@ export class PolicyReplicationService extends Service {
       if (markId === undefined) break;
       if (!isDryRun && changed) {
         try {
-          targetRuleId = await this.saveCatchAllRule(firewallId, entry, next, markId);
+          const groupId = policy.groups.targetId(rule.groupKey);
+          targetRuleId = await this.saveCatchAllRule(firewallId, entry, next, markId, groupId);
+          entry.effective.targetRuleId = targetRuleId;
         } catch {
           result.errors.push(ruleWriteError(label, rule));
           break;
@@ -2402,35 +2312,6 @@ export class PolicyReplicationService extends Service {
         changed,
       });
     }
-  }
-
-  /** Compare against the same proposed settings in both modes, even when merge keeps the original. */
-  private catchAllSettings({ rule, existing }: ProvisionCatchAllPlan) {
-    const inherited = existing ? captureProfileRuleMarkScripts(existing) : {};
-    const previous: PolicyReplicationCatchAllSettings | null = existing
-      ? {
-          action: getProfileCatchAllAction(existing.action) ?? Number(existing.action),
-          active: !!existing.active,
-          options: Number(existing.options),
-          comment: existing.comment,
-          ...inherited,
-        }
-      : null;
-    // A new catch-all rule starts as PolicyRule.checkCatchAllRules() creates one.
-    const base = previous ?? { active: true, options: 0, comment: 'Catch-all rule.' };
-    // Omitted fields keep their values. Null marks and empty or null scripts clear them.
-    const markScripts = {
-      ...inherited,
-      ...pickProfileFields(rule, PROFILE_RULE_MARK_SCRIPT_FIELDS),
-    };
-    const next: PolicyReplicationCatchAllSettings = {
-      action: rule.action,
-      active: rule.active ?? base.active,
-      options: rule.options ?? base.options,
-      comment: rule.comment ?? base.comment,
-      ...Object.fromEntries(Object.entries(markScripts).filter(([, value]) => value)),
-    };
-    return { previous, next };
   }
 
   private catchAllValue(
@@ -2474,12 +2355,14 @@ export class PolicyReplicationService extends Service {
   /** Update in place or append a new final rule after all regular rules have been provisioned. */
   private async saveCatchAllRule(
     firewallId: number,
-    { rule, policyTypeId, existing }: ProvisionCatchAllPlan,
+    { rule, policyTypeId, existing, effective }: ProvisionCatchAllPlan,
     next: PolicyReplicationCatchAllSettings,
     markId: number | null,
+    groupId: number | null,
   ): Promise<number> {
     const values = {
       action: getProfileCatchAllActionCode(rule.action),
+      idgroup: groupId,
       active: next.active ? 1 : 0,
       options: next.options,
       comment: next.comment,
@@ -2499,14 +2382,10 @@ export class PolicyReplicationService extends Service {
       return existing.id;
     }
 
-    const [last] = await dbQuery<{ ruleOrder: number | null }>(
-      'SELECT MAX(rule_order) AS ruleOrder FROM policy_r WHERE firewall = ? AND type = ?',
-      [firewallId, policyTypeId],
-    );
     return PolicyRule.insertPolicy_r({
       firewall: firewallId,
       type: policyTypeId,
-      rule_order: Number(last?.ruleOrder ?? 0) + 1,
+      rule_order: effective.ruleOrder,
       special: SPECIAL_CATCHALL,
       ...values,
     });
@@ -3328,7 +3207,7 @@ export class PolicyReplicationService extends Service {
         (rule) =>
           rule.special === SPECIAL_STATEFUL ||
           rule.special === SPECIAL_CATCHALL ||
-          DEFAULT_RULE_COMMENTS.includes(rule.comment ?? ''),
+          DEFAULT_INPUT_RULE_COMMENTS.includes(rule.comment ?? ''),
       )
       .map((rule) => rule.id);
 
@@ -3843,9 +3722,10 @@ export class PolicyReplicationService extends Service {
     // FWCloud keeps one stateful, catch-all, Docker, CrowdSec and Fail2Ban rule per policy, so
     // other settings never make a second one. Both rules belong to the same FWCloud, so the id
     // of the mark identifies it as well as its code.
+    const active = rule.active === undefined || rule.active ? 1 : 0;
     const settings =
       !rule.special || rule.special === SPECIAL_HOOKSCRIPT
-        ? this.ruleSettingsSignature(rule, fwApplyTo, rule.mark || null)
+        ? `${active}|${this.ruleSettingsSignature(rule, fwApplyTo, rule.mark || null)}`
         : (normalizeRuleNegation(rule.negate) ?? '');
 
     return ruleSignature(rule.type, rule.action, relationKeys, `${rule.special}|${settings}`);

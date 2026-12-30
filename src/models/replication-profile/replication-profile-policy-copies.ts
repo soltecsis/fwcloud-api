@@ -101,6 +101,7 @@ function comparablePolicy(policy: PolicyReplicationProvision): unknown {
     JSON.stringify({
       // An application creates interfaces by role, while rules and addresses keep their order.
       interfaces: keyedBy(policy.interfaces, (iface) => iface.role),
+      ruleGroups: policy.ruleGroups ?? [],
       rules: policy.rules.map(comparableRule),
       // A policy has one catch-all rule, whatever the order they are listed in.
       catchAllRules: keyedBy(
