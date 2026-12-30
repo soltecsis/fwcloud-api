@@ -4,6 +4,8 @@ import db from '../../../../src/database/database-manager';
 import {
   findExistingProfileSnapshot,
   loadProfileObjects,
+  profileObjectSnapshotKey,
+  profileSnapshotHasIpVersion,
   ProfileSnapshotSelectionPlan,
   validateProfileObjectSnapshot,
 } from '../../../../src/models/replication-profile/replication-profile-object-snapshot';
@@ -47,6 +49,14 @@ describe('Replication profile saved object snapshots', () => {
     comment: 'Original host interface',
     addresses: [address],
   };
+  const hostInterfaceRow = (hostId: number, interfaceId: number, order: number) => ({
+    host_id: hostId,
+    interface_id: interfaceId,
+    interface_name: `eth${order}`,
+    interface_kind: 11,
+    interface_type: 11,
+    interface_order: order,
+  });
   let queries: sinon.SinonStub;
   let legacyQueries: sinon.SinonStub;
 
@@ -66,6 +76,59 @@ describe('Replication profile saved object snapshots', () => {
       expect(call.args[0]).to.match(/^\s*SELECT\b/i);
     }
   }
+
+  it('accepts a DNS-only group in both families without resolved addresses', () => {
+    const dns = { type: 9, name: 'unresolved.invalid' };
+    const group = { type: 20, name: 'Remote sites', members: [dns] };
+    expect(profileSnapshotHasIpVersion(group, 4)).to.eq(true);
+    expect(profileSnapshotHasIpVersion(group, 6)).to.eq(true);
+    expect(queries.called || legacyQueries.called).to.eq(false);
+  });
+
+  it('compares host interface order by configuration even when database IDs break ties differently', () => {
+    const lan = { ...hostInterface, interface_order: 1 };
+    const wan = { ...hostInterface, name: 'eth1', interface_order: 1, addresses: [] };
+    const saved = { type: 8, name: 'Gateway', interfaces: [lan, wan] };
+    const current = {
+      ...saved,
+      interfaces: [
+        { ...wan, id: 21, interface_order: '1' },
+        { ...lan, id: 22 },
+      ],
+    };
+    expect(profileObjectSnapshotKey(current)).to.eq(profileObjectSnapshotKey(saved));
+    current.interfaces[0].interface_order = '2';
+    expect(profileObjectSnapshotKey(current)).not.to.eq(profileObjectSnapshotKey(saved));
+  });
+
+  it('loads one set of interfaces for a host used directly and through two groups', async () => {
+    const host = { type: 8, id: 42, name: 'Shared host' };
+    queries.callsFake(async (sql: string) => {
+      if (sql.includes('FROM ipobj O')) return [host];
+      if (sql.includes('FROM ipobj_g'))
+        return [42, 43].map((id) => ({ id, type: 20, name: `G${id}` }));
+      if (sql.includes('FROM ipobj__ipobjg'))
+        return [42, 43].map((group_id) => ({ group_id, ...host }));
+      if (sql.includes('FROM interface__ipobj')) {
+        return [{ ...hostInterfaceRow(host.id, 7, 1), id: 99, ...address }];
+      }
+      return [];
+    });
+
+    const lookup = await loadProfileObjects(
+      [host, { type: 20, id: 42 }, { type: 20, id: 43 }],
+      destinationCloud,
+    );
+    const direct = lookup(8, host.id);
+    expect(direct.interfaces).to.have.length(1);
+    for (const id of [42, 43]) {
+      expect(lookup(20, id).members).to.deep.eq([{ ...direct, id: host.id }]);
+    }
+    expect(
+      queries.getCalls().filter(({ args }) => args[0].includes('FROM interface__ipobj')),
+    ).to.have.length(1);
+    expectReadOnlyQueries();
+  });
 
   for (const [type, protocol, objectType] of [
     [2, 6, 'tcp'],
@@ -294,6 +357,14 @@ describe('Replication profile saved object snapshots', () => {
       'members[0]',
     ],
     ['missing host interfaces', { type: 8, name: 'Host' }, 8, 'interfaces'],
+    ['invalid DNS name', { type: 9, name: 'bad name.invalid' }, 9, 'bad name.invalid'],
+    ['static DNS address', { type: 9, name: 'name.invalid', address: '203.0.113.1' }, 9, 'address'],
+    [
+      'invalid host interface order',
+      { type: 8, name: 'Host', interfaces: [{ ...hostInterface, interface_order: 1.5 }] },
+      8,
+      'interface_order',
+    ],
     [
       'incomplete host interface',
       { type: 8, name: 'Host', interfaces: [{ name: 'eth0', addresses: [] }] },
@@ -609,14 +680,6 @@ describe('Replication profile saved object snapshots', () => {
       { id: 100234, type: 8, name: 'First host' },
       { id: 100235, type: 8, name: 'Second host' },
     ]);
-    const hostInterfaceRow = (hostId: number, interfaceId: number, order: number) => ({
-      host_id: hostId,
-      interface_id: interfaceId,
-      interface_name: `eth${order}`,
-      interface_kind: 11,
-      interface_type: 11,
-      interface_order: order,
-    });
     queries.onSecondCall().resolves([
       { ...hostInterfaceRow(100234, 12, 1), ...address, id: 100301 },
       { ...hostInterfaceRow(100234, 12, 1), ...address, id: 100302 },

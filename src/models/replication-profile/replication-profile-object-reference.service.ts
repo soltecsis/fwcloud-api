@@ -76,7 +76,11 @@ export interface ProfileObjectResolution {
  * `currentObject`...) is dropped. Anything malformed is left as it came, for the validation of the
  * model to report it.
  */
-export async function captureProfileObjectReferences<T>(model: T, fwCloudId: number): Promise<T> {
+export async function captureProfileObjectReferences<T>(
+  model: T,
+  fwCloudId: number,
+  knownLocations?: ReadonlyMap<string, string[]>,
+): Promise<T> {
   const record = asReplicationProfileRecord(model);
 
   if (!record || !Array.isArray(record.objectReferences)) {
@@ -92,7 +96,7 @@ export async function captureProfileObjectReferences<T>(model: T, fwCloudId: num
     references.map(({ reference, type }) => ({ type, id: reference?.sourceObjectId })),
     fwCloudId,
   );
-  const locations = getProfileObjectReferenceLocations(record);
+  const locations = knownLocations ?? getProfileObjectReferenceLocations(record);
 
   return {
     ...record,
@@ -313,7 +317,7 @@ export async function resolveProfileObjectReferences(
  */
 function storedReference(
   reference: ReplicationProfileObjectReference,
-  locations: Map<string, string[]>,
+  locations: ReadonlyMap<string, string[]>,
   object?: ReplicationProfileRecord,
 ): ReplicationProfileObjectReference {
   return {

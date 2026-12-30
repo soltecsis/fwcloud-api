@@ -124,10 +124,15 @@ const HOST_INTERFACE_FIELDS = new Set<string>([
   'addresses',
 ]);
 
+// interface__ipobj stores numeric order values in a varchar column.
+function hostInterfaceOrder(value: unknown): unknown {
+  return typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+}
+
 /**
  * Compares the configuration an object represents, independent of IDs, comments and equivalent
- * address formats. Group membership and interface addresses are unordered; their database row
- * order must not turn an existing object into a conflict. The saved data itself stays untouched.
+ * address formats. Membership, addresses and interfaces with explicit order values can be
+ * returned in different row orders. The saved data itself stays untouched.
  */
 export function profileObjectSnapshotKey(snapshot: ReplicationProfileRecord): string {
   return JSON.stringify(normalizeSnapshotValue(snapshot));
@@ -136,8 +141,12 @@ export function profileObjectSnapshotKey(snapshot: ReplicationProfileRecord): st
 function normalizeSnapshotValue(value: unknown, field?: string): unknown {
   if (Array.isArray(value)) {
     const normalized = value.map((item) => normalizeSnapshotValue(item));
+    if (normalized.length < 2) return normalized;
 
-    if (field !== 'members' && field !== 'addresses') {
+    const orderedInterfaces =
+      field === 'interfaces' &&
+      value.every((item) => asReplicationProfileRecord(item)?.interface_order != null);
+    if (field !== 'members' && field !== 'addresses' && !orderedInterfaces) {
       return normalized;
     }
 
@@ -149,6 +158,8 @@ function normalizeSnapshotValue(value: unknown, field?: string): unknown {
   }
 
   if (typeof value === 'string') {
+    if (field === 'interface_order') return hostInterfaceOrder(value);
+
     if ((field === 'address' || field === 'range_start' || field === 'range_end') && isIP(value)) {
       return ipaddr.parse(value).toString();
     }
@@ -628,51 +639,8 @@ async function validateSnapshot(
   }
 
   if (host) {
-    if (!Array.isArray(data.interfaces)) {
-      return `${path}.interfaces must preserve the host's interfaces.`;
-    }
-
-    for (const [index, value] of data.interfaces.entries()) {
-      const hostInterface = asReplicationProfileRecord(value);
-      const interfacePath = `${path}.interfaces[${index}]`;
-
-      if (!hostInterface || !Array.isArray(hostInterface.addresses)) {
-        return `${interfacePath} must preserve the interface configuration and addresses.`;
-      }
-
-      const unsupported = Object.keys(hostInterface).filter(
-        (field) => !HOST_INTERFACE_FIELDS.has(field),
-      );
-
-      if (unsupported.length > 0) {
-        return `${interfacePath} does not take ${unsupported.join(', ')}.`;
-      }
-
-      await interfaceSchema.validate({
-        method: 'PUT',
-        url: '/interface',
-        body: {
-          ...pickProfileFields(hostInterface, PROFILE_HOST_INTERFACE_COLUMNS),
-          id: 1,
-          fwcloud: fwCloudId,
-        },
-      });
-
-      for (const [addressIndex, address] of hostInterface.addresses.entries()) {
-        const invalid = await validateSnapshot(
-          address,
-          REPLICATION_PROFILE_IPOBJ_TYPE_ADDRESS,
-          fwCloudId,
-          ancestors,
-          `${interfacePath}.addresses[${addressIndex}]`,
-          false,
-        );
-
-        if (invalid) {
-          return invalid;
-        }
-      }
-    }
+    const invalid = await validateHostInterfaces(data, fwCloudId, ancestors, path);
+    if (invalid) return invalid;
   }
 
   if (group) {
@@ -720,6 +688,72 @@ async function validateSnapshot(
   return null;
 }
 
+async function validateHostInterfaces(
+  host: ReplicationProfileRecord,
+  fwCloudId: number,
+  ancestors: Set<unknown>,
+  path: string,
+): Promise<string | null> {
+  if (!Array.isArray(host.interfaces)) {
+    return `${path}.interfaces must preserve the host's interfaces.`;
+  }
+
+  const hostName = JSON.stringify(host.name);
+  for (const [index, value] of host.interfaces.entries()) {
+    const hostInterface = asReplicationProfileRecord(value);
+    const interfacePath = `${path}.interfaces[${index}]`;
+
+    if (!hostInterface || !Array.isArray(hostInterface.addresses)) {
+      return `${interfacePath} must preserve the interface configuration and addresses of host ${hostName}.`;
+    }
+
+    const label = `host ${hostName}, interface ${JSON.stringify(hostInterface.name)}`;
+    const unsupported = Object.keys(hostInterface).filter(
+      (field) => !HOST_INTERFACE_FIELDS.has(field),
+    );
+
+    if (unsupported.length > 0) {
+      return `${interfacePath} (${label}) does not take ${unsupported.join(', ')}.`;
+    }
+
+    const order = hostInterface.interface_order;
+    if (order != null && !Number.isSafeInteger(hostInterfaceOrder(order))) {
+      return `${interfacePath}.interface_order (${label}) must be an integer.`;
+    }
+
+    try {
+      await interfaceSchema.validate({
+        method: 'PUT',
+        url: '/interface',
+        body: {
+          ...pickProfileFields(hostInterface, PROFILE_HOST_INTERFACE_COLUMNS),
+          id: 1,
+          fwcloud: fwCloudId,
+        },
+      });
+    } catch (error) {
+      return `${interfacePath} (${label}): ${describeReplicationProfileError(error)}`;
+    }
+
+    for (const [addressIndex, address] of hostInterface.addresses.entries()) {
+      const invalid = await validateSnapshot(
+        address,
+        REPLICATION_PROFILE_IPOBJ_TYPE_ADDRESS,
+        fwCloudId,
+        ancestors,
+        `${interfacePath}.addresses[${addressIndex}]`,
+        false,
+      );
+
+      if (invalid) {
+        return `${label}: ${invalid}`;
+      }
+    }
+  }
+
+  return null;
+}
+
 /** The object API's existing duplication rules, adapted to a read-only preflight. */
 function validateObjectDuplicity(
   data: ReplicationProfileRecord,
@@ -744,6 +778,11 @@ export function profileSnapshotHasIpVersion(
   snapshot: ReplicationProfileRecord,
   ipVersion: 4 | 6,
 ): boolean {
+  // The compiler uses the DNS name in either family, without resolving it during capture.
+  if (snapshot.type === REPLICATION_PROFILE_IPOBJ_TYPE_DNS) {
+    return true;
+  }
+
   if (REPLICATION_PROFILE_FAMILY_TYPES.includes(Number(snapshot.type))) {
     return Number(snapshot.ip_version) === ipVersion;
   }
@@ -780,24 +819,37 @@ export async function loadProfileObjects(
       (isProfileReferenceGroupType(type) ? groupIds : objectIds).add(id);
     }
   }
-  const loaded = await Promise.all([
+  const [objects, groups] = await Promise.all([
     loadObjects([...objectIds], fwCloudId),
     loadGroups([...groupIds], fwCloudId),
   ]);
+  // A host can appear directly and in several groups. Read its interfaces once for all uses.
+  const hosts = new Map<number, ReplicationProfileRecord[]>();
   // ipobj and ipobj_g ids overlap: the type tells which table an id belongs to.
   const key = (type: number, id: number) => `${type}:${id}`;
   const found = new Map<string, ReplicationProfileRecord>();
-  for (const objects of loaded) {
-    for (const { type, id, data } of objects) {
-      found.set(key(type, id), data);
+  for (const { type, id, data } of objects) {
+    found.set(key(type, id), data);
+    if (type === REPLICATION_PROFILE_IPOBJ_TYPE_HOST) addToList(hosts, id, data);
+  }
+  for (const { type, id, data } of groups) {
+    found.set(key(type, id), data);
+    for (const member of data.members as ReplicationProfileRecord[]) {
+      if (member.type === REPLICATION_PROFILE_IPOBJ_TYPE_HOST) {
+        addToList(hosts, Number(member.id), member);
+      }
     }
+  }
+  const interfaces = await loadHostInterfaces([...hosts.keys()], fwCloudId);
+  for (const [id, snapshots] of hosts) {
+    for (const host of snapshots) host.interfaces = interfaces.get(id) ?? [];
   }
 
   return (type, id) =>
     isReplicationProfilePositiveInteger(id) ? found.get(key(type, id)) : undefined;
 }
 
-/** ipobj rows among the ids, hosts with their interfaces. */
+/** ipobj rows among the ids. */
 async function loadObjects(ids: number[], fwCloudId: number): Promise<LoadedObject[]> {
   if (ids.length === 0) {
     return [];
@@ -808,12 +860,10 @@ async function loadObjects(ids: number[], fwCloudId: number): Promise<LoadedObje
      WHERE O.id IN (${sqlPlaceholders(ids.length)}) AND (O.fwcloud = ? OR O.fwcloud IS NULL)`,
     [...ids, fwCloudId],
   );
-  const objects = await objectsData(rows);
-
-  return rows.map((row, index) => ({
-    type: objects[index].type as number,
+  return rows.map((row) => ({
+    type: Number(row.type),
     id: Number(row.id),
-    data: objects[index],
+    data: objectData(row),
   }));
 }
 
@@ -828,7 +878,10 @@ async function loadGroups(ids: number[], fwCloudId: number): Promise<LoadedObjec
      WHERE id IN (${sqlPlaceholders(ids.length)}) AND (fwcloud = ? OR fwcloud IS NULL)`,
     [...ids, fwCloudId],
   );
-  const members = await loadGroupMembers(rows.map((row) => Number(row.id)));
+  const members = await loadGroupMembers(
+    rows.map((row) => Number(row.id)),
+    fwCloudId,
+  );
 
   return rows.map((row) => {
     const type = Number(row.type);
@@ -849,6 +902,7 @@ async function loadGroups(ids: number[], fwCloudId: number): Promise<LoadedObjec
 /** Interfaces of each host, with their addresses. */
 async function loadHostInterfaces(
   hostIds: number[],
+  fwCloudId: number,
 ): Promise<Map<number, HostInterfaceSnapshot[]>> {
   const interfaces = new Map<number, HostInterfaceSnapshot[]>();
   const interfacesById = new Map<string, HostInterfaceSnapshot>();
@@ -860,10 +914,10 @@ async function loadHostInterfaces(
   const rows = await dbQuery<ReplicationProfileRecord>(
     `SELECT H.ipobj AS host_id, I.id AS interface_id, I.name AS interface_name,
       I.type AS interface_kind, I.interface_type, I.labelName, I.mac, I.comment AS interface_comment,
-      H.interface_order,
+      H.interface_order, O.fwcloud AS address_fwcloud,
       ${OBJECT_COLUMNS}
      FROM interface__ipobj H
-     INNER JOIN interface I ON I.id = H.interface
+     LEFT JOIN interface I ON I.id = H.interface AND I.firewall IS NULL
      LEFT JOIN ipobj O ON O.interface = I.id
      WHERE H.ipobj IN (${sqlPlaceholders(hostIds.length)})
      ORDER BY H.ipobj, H.interface_order, I.id, O.id`,
@@ -885,7 +939,7 @@ async function loadHostInterfaces(
         labelName: row.labelName,
         mac: row.mac,
         comment: row.interface_comment,
-        interface_order: Number(row.interface_order),
+        interface_order: hostInterfaceOrder(row.interface_order),
         addresses: [],
       };
       interfacesById.set(key, hostInterface);
@@ -893,7 +947,12 @@ async function loadHostInterfaces(
     }
 
     if (row.id !== null) {
-      hostInterface.addresses.push({ id: Number(row.id), ...objectData(row) });
+      // Keep an invalid dependency visible to validation without exposing another cloud's data.
+      hostInterface.addresses.push(
+        row.address_fwcloud != null && Number(row.address_fwcloud) !== fwCloudId
+          ? {}
+          : { id: Number(row.id), ...objectData(row) },
+      );
     }
   }
 
@@ -903,6 +962,7 @@ async function loadHostInterfaces(
 /** Members of each group: objects with their data, then VPN clients and prefixes. */
 async function loadGroupMembers(
   groupIds: number[],
+  fwCloudId: number,
 ): Promise<Map<number, ReplicationProfileRecord[]>> {
   const members = new Map<number, ReplicationProfileRecord[]>();
 
@@ -915,10 +975,10 @@ async function loadGroupMembers(
     dbQuery<ReplicationProfileRecord>(
       `SELECT R.ipobj_g AS group_id, ${OBJECT_COLUMNS}
        FROM ipobj__ipobjg R
-       INNER JOIN ipobj O ON O.id = R.ipobj
+       LEFT JOIN ipobj O ON O.id = R.ipobj AND (O.fwcloud = ? OR O.fwcloud IS NULL)
        WHERE R.ipobj_g IN (${placeholders})
        ORDER BY R.id_gi`,
-      groupIds,
+      [fwCloudId, ...groupIds],
     ),
     dbQuery<ReplicationProfileRecord>(
       `${VPN_GROUP_MEMBER_QUERIES.map((query) => `${query} WHERE R.ipobj_g IN (${placeholders})`).join(' UNION ALL ')}
@@ -927,11 +987,12 @@ async function loadGroupMembers(
     ),
   ]);
 
-  (await objectsData(objectRows)).forEach((data, index) =>
-    addToList(members, Number(objectRows[index].group_id), {
-      id: Number(objectRows[index].id),
-      ...data,
-    }),
+  objectRows.forEach((row) =>
+    addToList(
+      members,
+      Number(row.group_id),
+      row.id === null ? {} : { id: Number(row.id), ...objectData(row) },
+    ),
   );
   vpnRows.forEach((row) =>
     addToList(members, Number(row.group_id), {
@@ -942,27 +1003,6 @@ async function loadGroupMembers(
   );
 
   return members;
-}
-
-/** The data of each ipobj row, in their order: a host also holds its interfaces. */
-async function objectsData(rows: ReplicationProfileRecord[]): Promise<ReplicationProfileRecord[]> {
-  // A host can occur in several groups; its interfaces only need to be read once.
-  const hostIds = new Set(
-    rows
-      .filter((row) => Number(row.type) === REPLICATION_PROFILE_IPOBJ_TYPE_HOST)
-      .map((row) => Number(row.id)),
-  );
-  const interfaces = await loadHostInterfaces([...hostIds]);
-
-  return rows.map((row) => {
-    const data = objectData(row);
-
-    if (data.type === REPLICATION_PROFILE_IPOBJ_TYPE_HOST) {
-      data.interfaces = interfaces.get(Number(row.id)) ?? [];
-    }
-
-    return data;
-  });
 }
 
 /** The data fields of an ipobj row that hold a value. */

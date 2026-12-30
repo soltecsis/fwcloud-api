@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import { rejects } from 'node:assert/strict';
 import * as sinon from 'sinon';
 import db from '../../../../src/database/database-manager';
 import { IPObj } from '../../../../src/models/ipobj/IPObj';
@@ -253,7 +254,31 @@ describe('ObjectBindingResolver saved external object recreation', () => {
     });
   });
 
+  for (const [failure, message] of [
+    ['host', 'recreate object "Gateway"'],
+    ['interface', 'recreate interface "eth0" of host "Gateway"'],
+    ['link', 'link interface "eth0" to host "Gateway"'],
+    ['address', 'recreate address "Saved address" of host "Gateway"'],
+  ]) {
+    it(`stops before binding a partial host if the ${failure} insert returns no result`, async () => {
+      const host = binding({
+        type: 8,
+        name: 'Gateway',
+        interfaces: [{ name: 'eth0', addresses: [address] }],
+      });
+      if (failure === 'host') insertObject.onFirstCall().resolves(null);
+      if (failure === 'interface') insertInterface.resolves(null);
+      if (failure === 'link') insertHostInterface.resolves(null);
+      if (failure === 'address') insertObject.onSecondCall().resolves(null);
+      const resolver = new ObjectBindingResolver(72, true, new Map([['host', host]]));
+      await rejects(resolver.resolveExternal('host'), { message: `Could not ${message}.` });
+      expect(host.id).to.be.undefined;
+      expect(insertObject.callCount).to.eq(failure === 'address' ? 2 : 1);
+    });
+  }
+
   it('recreates host interfaces and owned addresses using their new destination IDs', async () => {
+    insertHostInterface.resolves(0); // The composite key generates no insert ID.
     const host = {
       type: 8,
       name: 'Saved host',
