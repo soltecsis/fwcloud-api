@@ -16,6 +16,7 @@ import {
   createPolicyReplicationResult,
   getProfileProvisioning,
 } from '../../../../src/models/replication-profile/policy-replication.types';
+import { planProvisionPolicy } from '../../../../src/models/replication-profile/profile-policy-plan';
 import { ProfileMarkResolver } from '../../../../src/models/replication-profile/profile-mark.resolver';
 import { convertProfileVpnReferencesToIp } from '../../../../src/models/replication-profile/profile-vpn-ip-conversion';
 import { normalizeProfileVpnRuleParameters } from '../../../../src/models/replication-profile/replication-profile-vpn-parameters';
@@ -142,11 +143,11 @@ describe('Template rules sharing default-rule comments survive application', () 
   }
 
   async function query(sql: string, params: any[] = []): Promise<any[]> {
-    if (sql.startsWith('SELECT id, special, comment FROM policy_r')) {
+    if (sql.startsWith('SELECT R.*, M.code AS mark_code')) {
       events.push('read-defaults');
       return [...rows.values()]
         .filter((row) => row.firewall === params[0] && params.slice(1).includes(row.type))
-        .map((row) => ({ id: row.id, special: row.special, comment: row.comment }));
+        .map((row) => ({ ...row }));
     }
     // The rules already on the target, and their references, that new rules are compared with.
     if (sql.startsWith('SELECT R.*')) return [];
@@ -174,11 +175,10 @@ describe('Template rules sharing default-rule comments survive application', () 
       return [];
     }
     if (sql.startsWith('UPDATE policy_r SET rule_order')) {
-      for (const row of rows.values()) {
-        if (row.firewall === params[1] && row.type === params[2] && row.special === params[3])
-          row.rule_order += params[0];
-      }
-      return [];
+      const row = rows.get(params[2]);
+      assert.equal(row.firewall, params[1]);
+      row.rule_order = params[0];
+      return Object.assign([], { affectedRows: 1 });
     }
     throw new Error('Unexpected SQL in isolated test: ' + sql);
   }
@@ -194,7 +194,11 @@ describe('Template rules sharing default-rule comments survive application', () 
       rollbackTransaction: async () => {},
       release: async () => {},
     };
-    sandbox.stub(db, 'getSource').returns({ query, createQueryRunner: () => runner } as any);
+    sandbox.stub(db, 'getSource').returns({
+      query,
+      createQueryRunner: () => runner,
+      manager: { getRepository: () => ({ find: async () => [] }) },
+    } as any);
     sandbox.stub(PolicyRule, 'insertPolicy_r').callsFake(async (data: any) => {
       const id = nextId++;
       rows.set(id, { ...data, id });
@@ -235,6 +239,12 @@ describe('Template rules sharing default-rule comments survive application', () 
       mode === 'dry_run',
       undefined,
       new Map(),
+      await planProvisionPolicy(
+        converted.provision,
+        12,
+        mode === 'merge' ? mode : 'replace_defaults',
+        result,
+      ),
     );
     return result;
   }

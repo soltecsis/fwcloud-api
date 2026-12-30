@@ -62,6 +62,12 @@ export const DefaultPolicyRuleComments = {
   USEFUL_ICMP: 'Allow useful ICMP.',
 } as const;
 
+/** Regular INPUT rules in the order insertDefaultPolicy creates them. */
+export const DEFAULT_INPUT_RULE_COMMENTS: readonly string[] = [
+  DefaultPolicyRuleComments.SELF_HOST_TRAFFIC,
+  DefaultPolicyRuleComments.USEFUL_ICMP,
+];
+
 export enum PolicyRuleOptMask {
   STATEFUL = 0x0001,
   STATELESS = 0x0002,
@@ -1513,64 +1519,61 @@ export class PolicyRule extends Model {
     firewall: number,
     specialRule: SpecialPolicyRules,
   ): Promise<void> {
-    const policy_rData = {
+    for (const row of this.specialRuleRows(firewall, specialRule)) {
+      await this.reorderAfterRuleOrder(dbCon, firewall, row.type, 1);
+      await this.insertPolicy_r(row, dbCon);
+    }
+  }
+
+  /** The same generated rows are used to preview a change of firewall options. */
+  public static specialRuleRows(firewall: number, specialRule: SpecialPolicyRules) {
+    let policies: string[];
+    let comment: string;
+    let action = 1; // ACCEPT
+    let runBefore: string | null = null;
+    switch (specialRule) {
+      case SpecialPolicyRules.STATEFUL:
+        comment = 'Stateful firewall rule.';
+        policies = [
+          'IPv4:INPUT',
+          'IPv4:OUTPUT',
+          'IPv4:FORWARD',
+          'IPv6:INPUT',
+          'IPv6:OUTPUT',
+          'IPv6:FORWARD',
+        ];
+        break;
+      case SpecialPolicyRules.CROWDSEC:
+        comment = 'CrowdSec firewall bouncer compatibility.';
+        action = 2;
+        policies = ['IPv4:INPUT', 'IPv4:FORWARD', 'IPv6:INPUT', 'IPv6:FORWARD'];
+        break;
+      case SpecialPolicyRules.FAIL2BAN:
+        comment = 'Fail2Ban compatibility.';
+        runBefore = '';
+        policies = ['IPv4:INPUT'];
+        break;
+      default:
+        // Docker compatibility is configured by disabling Docker's own IPTables rules.
+        return [];
+    }
+
+    return policies.map((policy) => ({
       id: null,
       idgroup: null,
       firewall,
       rule_order: 1,
-      action: 1, // ACCEPT
+      action,
       time_start: null,
       time_end: null,
       active: 1,
       options: 0,
-      comment: '',
-      type: 1,
+      comment,
+      type: PolicyTypesMap.get(policy),
       special: specialRule,
       style: null,
-      run_before: null,
-    };
-
-    let policyType: number[];
-
-    switch (specialRule) {
-      case SpecialPolicyRules.STATEFUL:
-        policy_rData.comment = 'Stateful firewall rule.';
-        policyType = [
-          PolicyTypesMap.get('IPv4:INPUT'),
-          PolicyTypesMap.get('IPv4:OUTPUT'),
-          PolicyTypesMap.get('IPv4:FORWARD'),
-          PolicyTypesMap.get('IPv6:INPUT'),
-          PolicyTypesMap.get('IPv6:OUTPUT'),
-          PolicyTypesMap.get('IPv6:FORWARD'),
-        ];
-        break;
-
-      case SpecialPolicyRules.CROWDSEC:
-        policy_rData.comment = 'CrowdSec firewall bouncer compatibility.';
-        policy_rData.action = 2;
-        policyType = [
-          PolicyTypesMap.get('IPv4:INPUT'),
-          PolicyTypesMap.get('IPv4:FORWARD'),
-          PolicyTypesMap.get('IPv6:INPUT'),
-          PolicyTypesMap.get('IPv6:FORWARD'),
-        ];
-        break;
-
-      case SpecialPolicyRules.FAIL2BAN:
-        policy_rData.comment = 'Fail2Ban compatibility.';
-        policy_rData.run_before = '';
-        policyType = [PolicyTypesMap.get('IPv4:INPUT')];
-        break;
-
-      default:
-        // Docker compatibility is configured by disabling Docker's own IPTables rules.
-        return;
-    }
-
-    for (policy_rData.type of policyType) {
-      await this.reorderAfterRuleOrder(dbCon, firewall, policy_rData.type, 1);
-      await this.insertPolicy_r(policy_rData, dbCon);
-    }
+      run_before: runBefore,
+    }));
   }
 
   public static deleteSpecialRule(
@@ -1619,9 +1622,8 @@ export class PolicyRule extends Model {
     firewall: number,
     options: number,
   ): Promise<void> {
-    await this.checkSpecialRule(dbCon, firewall, options, SpecialPolicyRules.STATEFUL);
-    await this.checkSpecialRule(dbCon, firewall, options, SpecialPolicyRules.DOCKER);
-    await this.checkSpecialRule(dbCon, firewall, options, SpecialPolicyRules.CROWDSEC);
-    await this.checkSpecialRule(dbCon, firewall, options, SpecialPolicyRules.FAIL2BAN);
+    for (const special of SpecialRuleToFireWallOptMask.keys()) {
+      await this.checkSpecialRule(dbCon, firewall, options, special);
+    }
   }
 }

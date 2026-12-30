@@ -366,6 +366,7 @@ describe(describeName('Replication Profile E2E Tests'), () => {
             active: true,
             options: 0,
             inRole: 'wan',
+            ruleOrder: 1,
             comment: 'Allow forwarded traffic from WAN.',
           },
         ]);
@@ -444,7 +445,12 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         request(app.express)
           .post(`${destinationUrl}/${version}/apply`)
           .set('Cookie', cookie)
-          .send({ target, mode, parameters });
+          .send({
+            target,
+            mode,
+            parameters,
+            ...(mode === 'dry_run' ? { previewMode: 'merge' } : {}),
+          });
       const destinationSettings = async () => {
         const [settings] = await manager.query(
           'SELECT options, plugins FROM firewall WHERE id = ?',
@@ -518,6 +524,13 @@ describe(describeName('Replication Profile E2E Tests'), () => {
         }
         const applied = await apply(version, 'merge').expect(200);
         expect(applied.body.data.applied).to.eq(true);
+        const order = (response) =>
+          response.body.data.effectivePolicy.rules.map((rule) => [
+            rule.special,
+            rule.ruleOrder,
+            rule.comment,
+          ]);
+        expect(order(preview)).to.deep.eq(order(applied));
         expect(await destinationSettings()).to.deep.eq(settings);
         expect(await countStatefulRules()).to.eq(
           settings.options & FireWallOptMask.STATEFUL ? 6 : 0,
