@@ -117,17 +117,12 @@
     "typescript": "6.0.3"
   },
   "overrides": {
-    "@sinonjs/fake-timers": "15.5.0",
     "child-process-promise": {
-      "cross-spawn": "7.1.2"
+      "cross-spawn": "8.0.0"
     },
     "glob": "15.0.20",
-    "minimatch@>=7.0.0 <=11.0.10": "11.0.31",
-    "serialize-javascript": "7.1.7",
+    "minimatch": "11.0.31",
     "ts-deepmerge": "8.0.0",
-    "nodemon": {
-      "chokidar": "5.0.0"
-    },
     "@tsoa/cli": "7.0.0-alpha.0",
     "@tsoa/runtime": "7.0.0-alpha.0"
   },
