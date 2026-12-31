@@ -247,7 +247,7 @@ export class OpenVPNStatusHistoryService extends Service {
     }
 
     if (Object.prototype.hasOwnProperty.call(options, 'name')) {
-      query.andWhere(`record.name like :name`, { name: options.name });
+      query.andWhere('LOWER(record.name) LIKE LOWER(:name)', { name: options.name });
     }
 
     if (Object.prototype.hasOwnProperty.call(options, 'address')) {

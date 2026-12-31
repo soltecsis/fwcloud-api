@@ -53,13 +53,13 @@ export default class Query {
           !(param instanceof Date) &&
           !Buffer.isBuffer(param)
         ) {
-          sql = sqlstring.format(sql, param);
+          sql = sqlstring.format(sql, param, false, 'Z');
         } else {
           values.push(param);
         }
       }
     } else if (query.includes('?') && params && typeof params === 'object') {
-      sql = sqlstring.format(query, params);
+      sql = sqlstring.format(query, params, false, 'Z');
     }
 
     queryRunner
@@ -79,7 +79,7 @@ export default class Query {
   }
 
   public escape(value: any): string {
-    return sqlstring.escape(value);
+    return sqlstring.escape(value, false, 'Z');
   }
 
   public escapeId(value: any): string {

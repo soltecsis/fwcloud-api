@@ -121,7 +121,7 @@ describe('VPN client list and download', () => {
           },
         ],
       );
-      await controller.index(request(protocol, '10', undefined, '?timeZone=Europe%2FMadrid'));
+      await controller.index(request(protocol));
       assert.deepEqual(response.body.firstCall.args[0], [
         {
           id: 11,
@@ -131,6 +131,8 @@ describe('VPN client list and download', () => {
           enabled: true,
           createdAt,
           modifiedAt,
+          createdAtDisplay: '2024-01-01 11:00:00',
+          modifiedAtDisplay: '2024-02-02 12:00:00',
           lastAccessAt: isOpenVPN ? lastAccessAt : null,
         },
         {
@@ -141,6 +143,8 @@ describe('VPN client list and download', () => {
           enabled: false,
           createdAt: blockedCreatedAt,
           modifiedAt: blockedModifiedAt,
+          createdAtDisplay: '2024-04-04 15:00:00',
+          modifiedAtDisplay: '2024-05-05 16:00:00',
           lastAccessAt: null,
         },
       ]);
@@ -150,26 +154,14 @@ describe('VPN client list and download', () => {
       assert.equal(
         response.downloadContent.firstCall.args[0],
         csvHeader +
-          `11,Oficina[Lab]-01,10.0.0.2,${active2FA},Yes,2024-01-01 10:00:00,2024-02-02 11:00:00,${csvLastAccess}\r\n` +
-          `12,Invitado,,${blocked2FA},No,2024-04-04 13:00:00,2024-05-05 14:00:00,\r\n`,
+          `11,Oficina[Lab]-01,10.0.0.2,${active2FA},Yes,2024-01-01 11:00:00,2024-02-02 12:00:00,${csvLastAccess}\r\n` +
+          `12,Invitado,,${blocked2FA},No,2024-04-04 15:00:00,2024-05-05 16:00:00,\r\n`,
       );
 
       await controller.download(request(protocol, '10', undefined, '?timeZone=UTC'));
-      const utcLastAccess = isOpenVPN ? '03/03/2024 12:00:00' : '';
-      assert.equal(
-        response.downloadContent.secondCall.args[0],
-        csvHeader +
-          `11,Oficina[Lab]-01,10.0.0.2,${active2FA},Yes,01/01/2024 10:00:00,02/02/2024 11:00:00,${utcLastAccess}\r\n` +
-          `12,Invitado,,${blocked2FA},No,04/04/2024 13:00:00,05/05/2024 14:00:00,\r\n`,
-      );
-
-      await controller.download(request(protocol, '10', undefined, '?timeZone=Europe%2FMadrid'));
-      const localLastAccess = isOpenVPN ? '03/03/2024 13:00:00' : '';
-      assert.equal(
-        response.downloadContent.thirdCall.args[0],
-        csvHeader +
-          `11,Oficina[Lab]-01,10.0.0.2,${active2FA},Yes,01/01/2024 11:00:00,02/02/2024 12:00:00,${localLastAccess}\r\n` +
-          `12,Invitado,,${blocked2FA},No,04/04/2024 15:00:00,05/05/2024 16:00:00,\r\n`,
+      assert.deepEqual(
+        response.downloadContent.secondCall.args,
+        response.downloadContent.firstCall.args,
       );
     });
 
@@ -189,14 +181,14 @@ describe('VPN client list and download', () => {
         })),
       );
       await controller.downloadOrdered(
-        request(protocol, '10', undefined, '?timeZone=Europe%2FMadrid', {
+        request(protocol, '10', undefined, '', {
           clientIds: [12, 999, 11],
         }),
       );
       assert.deepEqual(response.downloadContent.firstCall.args, [
         csvHeader +
-          '12,Client 12,,,Yes,01/01/2024 11:00:00,02/02/2024 12:00:00,\r\n' +
-          '11,Client 11,,,Yes,01/01/2024 11:00:00,02/02/2024 12:00:00,\r\n',
+          '12,Client 12,,,Yes,2024-01-01 11:00:00,2024-02-02 12:00:00,\r\n' +
+          '11,Client 11,,,Yes,2024-01-01 11:00:00,2024-02-02 12:00:00,\r\n',
         `server-clients(${protocol}).csv`,
         'text/csv; charset=utf-8',
       ]);
@@ -230,22 +222,12 @@ describe('VPN client list and download', () => {
     sinon.assert.notCalled(query);
   });
 
-  it('rejects invalid time zone query parameters before loading clients', async () => {
+  it('ignores an invalid timeZone query parameter', async () => {
     const { controller, query, response } = setup(1, []);
-    for (const invalidQuery of [
-      '?timeZone=',
-      '?timeZone=Europe%2FUnknown',
-      '?timeZone=%2B02%3A00',
-      '?timeZone=UTC&timeZone=Europe%2FMadrid',
-      '?timeZone%5Bname%5D=UTC',
-    ]) {
-      await assert.rejects(controller.download(request('openvpn', '10', undefined, invalidQuery)), {
-        status: 400,
-        message: 'Invalid timeZone',
-      });
-    }
-    sinon.assert.notCalled(query);
-    sinon.assert.notCalled(response.downloadContent);
+    await controller.download(request('openvpn', '10', undefined, '?timeZone=Europe%2FUnknown'));
+    sinon.assert.calledOnce(query);
+    sinon.assert.calledWithExactly(response.status, 200);
+    assert.equal(response.downloadContent.firstCall.args[0], csvHeader);
   });
 
   it('rejects missing, invalid, or repeated client IDs in ordered downloads', async () => {

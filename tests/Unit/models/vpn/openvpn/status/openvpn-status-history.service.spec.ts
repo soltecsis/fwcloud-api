@@ -239,9 +239,9 @@ describe(describeName(OpenVPNStatusHistoryService.name + ' Unit Tests'), () => {
     });
 
     describe('filter: name', () => {
-      it('should return record with the same name', async () => {
+      it('should return the same name regardless of case', async () => {
         const results: FindResponse = await service.history(fwcProduct.openvpnServer.id, {
-          name: records[0].name,
+          name: records[0].name.toUpperCase(),
         });
 
         expect(results).to.have.property('name');
@@ -380,7 +380,7 @@ describe(describeName(OpenVPNStatusHistoryService.name + ' Unit Tests'), () => {
       it('should keep applying the current name filter before paginating', async () => {
         const results: PaginatedFindResponse = await service.history(fwcProduct.openvpnServer.id, {
           rangeTimestamp: [new Date(100000), new Date(103000)],
-          name: 'Cli2',
+          name: '%LI2%',
           page: 1,
           limit: 50,
         });
@@ -469,9 +469,9 @@ describe(describeName(OpenVPNStatusHistoryService.name + ' Unit Tests'), () => {
     });
 
     describe('filter: name', () => {
-      it('should return record with the same name', async () => {
+      it('should match a name fragment regardless of case', async () => {
         const results: GraphDataResponse = await service.graph(fwcProduct.openvpnServer.id, {
-          name: records[0].name,
+          name: '%AM%',
         });
 
         expect(results).to.have.length(1);

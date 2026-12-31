@@ -158,6 +158,16 @@ describe(describeName('Crt E2E Test'), () => {
             where: { id: crt.id },
           });
           expect(response.body.data.comment).to.be.equal(crtWithNewComment.comment);
+          const [stored] = await manager.query(
+            'SELECT CAST(created_at AS CHAR) AS createdAt, CAST(updated_at AS CHAR) AS updatedAt FROM crt WHERE id = ?',
+            [crt.id],
+          );
+          expect(response.body.data.created_at).to.equal(
+            `${stored.createdAt.replace(' ', 'T')}.000Z`,
+          );
+          expect(response.body.data.updated_at).to.equal(
+            `${stored.updatedAt.replace(' ', 'T')}.000Z`,
+          );
         });
     });
   });

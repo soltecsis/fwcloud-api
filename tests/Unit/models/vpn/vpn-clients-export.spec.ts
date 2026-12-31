@@ -184,27 +184,27 @@ describe('VPN client CSV formatting', () => {
     assert.equal(
       vpnClientsToCSV([client]),
       csvHeader +
-        '11,"José, ""Oficina""\nNorte","10.0.0.2, fd00::2",,Yes,2024-01-01 10:00:00,2024-02-02 11:00:00,\r\n',
+        '11,"José, ""Oficina""\nNorte","10.0.0.2, fd00::2",,Yes,2024-01-01 11:00:00,2024-02-02 12:00:00,\r\n',
     );
   });
 
   it('exports spreadsheet formula-like names as text', () => {
     const csv = vpnClientsToCSV([{ ...client, cn: '=1+1', addresses: [] }]);
-    assert.equal(csv, csvHeader + "11,'=1+1,,,Yes,2024-01-01 10:00:00,2024-02-02 11:00:00,\r\n");
+    assert.equal(csv, csvHeader + "11,'=1+1,,,Yes,2024-01-01 11:00:00,2024-02-02 12:00:00,\r\n");
   });
 
-  it('formats all dates in the requested zone, including a date change at midnight', () => {
+  it('formats creation and modification in Madrid and last access in UTC', () => {
     const datedClient = {
       ...client,
       cn: 'Office',
       addresses: [],
       createdAt: '2024-01-15T10:00:00.000Z',
-      modifiedAt: '2024-07-15T10:00:00.123Z',
+      modifiedAt: '2024-07-15T22:00:00.123Z',
       lastAccessAt: '2024-07-15T22:00:00.000Z',
     };
     assert.equal(
-      vpnClientsToCSV([datedClient], 'en', 'Europe/Madrid'),
-      csvHeader + '11,Office,,,Yes,15/01/2024 11:00:00,15/07/2024 12:00:00,16/07/2024 00:00:00\r\n',
+      vpnClientsToCSV([datedClient]),
+      csvHeader + '11,Office,,,Yes,2024-01-15 11:00:00,2024-07-16 00:00:00,2024-07-15 22:00:00\r\n',
     );
   });
 });

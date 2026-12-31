@@ -747,6 +747,18 @@ describe(describeName('AuditLog API E2E suite'), () => {
       }
     });
 
+    it('stores the UTC timestamp with milliseconds and returns the same instant', async () => {
+      const [{ storedDate }] = await repository.query(
+        'SELECT CAST(ts AS CHAR) AS storedDate FROM audit_logs WHERE id = ?',
+        [entries.long.id],
+      );
+      expect(storedDate).to.equal('2024-01-01 00:00:00.100');
+
+      const detail = await getAuditLog(adminSessionToken, entries.long.id).expect(200);
+      expect(detail.body.data.auditLog.startedAt).to.equal('2024-01-01T00:00:00.100Z');
+      expect(detail.body.data.auditLog.finishedAt).to.equal('2024-01-01T00:00:04.100Z');
+    });
+
     const modes = [
       {
         sort_by: 'start',
