@@ -22,9 +22,10 @@
 
 import { getMetadataArgsStorage, SelectQueryBuilder } from 'typeorm';
 import db from '../../database/database-manager';
+import { parseMysqlUtcDate } from '../../database/mysql-utc';
 import { Service } from '../../fonaments/services/service';
 import { User } from '../user/User';
-import { AuditLog, formatAuditLogDateForDb, parseAuditLogDateFromDb } from './AuditLog';
+import { AuditLog, formatAuditLogDateForDb } from './AuditLog';
 import { AuditLogHelper } from './audit-log.helper';
 import { maskSensitiveAuditText, sanitizeAuditData } from './audit-log-sanitizer';
 import { AuditEventType, AuditOutcome, isAuthenticationEvent } from './audit-event-type';
@@ -514,11 +515,8 @@ export class AuditLogService extends Service {
   }
 
   private normalizeSummaryDate(value: unknown): Date {
-    return (
-      (value instanceof Date || typeof value === 'string'
-        ? parseAuditLogDateFromDb(value)
-        : null) ?? new Date(0)
-    );
+    if (value instanceof Date) return value;
+    return (typeof value === 'string' ? parseMysqlUtcDate(value) : null) ?? new Date(0);
   }
 
   public getCustomizedConfig(): AuditLogArchiverUpdateableConfig {

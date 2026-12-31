@@ -19,24 +19,28 @@ const csvColumnLabels = {
   es: ['Habilitado', 'Creado', 'Modificado', 'Último acceso'],
 };
 
+const madridDateFormatter = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/Madrid',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+
+export function formatMetadataDate(value: string): string {
+  const { year, month, day, hour, minute, second } = Object.fromEntries(
+    madridDateFormatter.formatToParts(new Date(value)).map(({ type, value }) => [type, value]),
+  );
+  return `${year}-${month}-${day} ${hour}:${minute}:${second}`;
+}
+
 export function vpnClientsToCSV(
   clients: VPNClient[],
   language: keyof typeof csvColumnLabels = 'en',
-  timeZone?: string,
 ): string {
-  const dateFormatter = timeZone
-    ? new Intl.DateTimeFormat('en-GB', {
-        timeZone,
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hourCycle: 'h23',
-      })
-    : undefined;
-
   const escapeCell = (value: string): string => {
     // Keep user-defined names from being interpreted as spreadsheet formulas.
     const text = /^[\s]*[=+@-]/.test(value) ? `'${value}` : value;
@@ -46,15 +50,8 @@ export function vpnClientsToCSV(
     if (value === null) return '';
     return value ? 'Yes' : 'No';
   };
-  const formatDate = (value: string | null): string => {
-    if (!value) return '';
-    // Keep the legacy UTC format when no time zone is requested.
-    if (!dateFormatter) return value.replace('T', ' ').replace(/\.\d{3}Z$/, '');
-
-    const { year, month, day, hour, minute, second } = Object.fromEntries(
-      dateFormatter.formatToParts(new Date(value)).map(({ type, value }) => [type, value]),
-    );
-    return `${day}/${month}/${year} ${hour}:${minute}:${second}`;
+  const formatLastAccessDate = (value: string | null): string => {
+    return value ? value.replace('T', ' ').replace(/\.\d{3}Z$/, '') : '';
   };
   const rows = [
     ['ID', 'CN', 'IP', '2FA', ...csvColumnLabels[language]],
@@ -64,9 +61,9 @@ export function vpnClientsToCSV(
       client.addresses.join(', '),
       formatFlag(client.twoFactorEnabled),
       formatFlag(client.enabled),
-      formatDate(client.createdAt),
-      formatDate(client.modifiedAt),
-      formatDate(client.lastAccessAt),
+      formatMetadataDate(client.createdAt),
+      formatMetadataDate(client.modifiedAt),
+      formatLastAccessDate(client.lastAccessAt),
     ]),
   ];
   // UTF-8 BOM preserves accented names when opening the file in Excel.

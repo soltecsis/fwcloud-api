@@ -29,6 +29,7 @@ import ObjectHelpers from '../utils/object-helpers';
 import { FSHelper } from '../utils/fs-helper';
 import * as semver from 'semver';
 import { DatabaseLogger } from './logger';
+import { mysqlUtcDriver } from './mysql-utc';
 import { Cluster } from '../models/firewall/Cluster';
 import { Firewall } from '../models/firewall/Firewall';
 import { FwCloud } from '../models/fwcloud/FwCloud';
@@ -298,6 +299,7 @@ export class DatabaseService extends Service {
 
     return {
       type: 'mysql',
+      driver: mysqlUtcDriver,
       host: this._config.host,
       port: this._config.port,
       database: this._config.name,

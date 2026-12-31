@@ -14,24 +14,10 @@ import { ProgressPayload } from '../../sockets/messages/socket-message';
 import fwcError from '../../utils/error_table';
 import {
   exportVPNClients,
+  formatMetadataDate,
   vpnClientsToCSV,
   VPNProtocol,
 } from '../../models/vpn/vpn-clients-export';
-
-function parseTimeZone(value: unknown): string | undefined {
-  if (value === undefined) return undefined;
-  // Intl also accepts fixed offsets on newer Node versions; require a named zone.
-  if (typeof value !== 'string' || !/^[A-Za-z]/.test(value)) {
-    throw new HttpException('Invalid timeZone', 400);
-  }
-  try {
-    new Intl.DateTimeFormat('en', { timeZone: value });
-  } catch (error) {
-    if (!(error instanceof RangeError)) throw error;
-    throw new HttpException('Invalid timeZone', 400);
-  }
-  return value;
-}
 
 function parseClientIds(value: unknown): number[] {
   if (
@@ -77,7 +63,15 @@ export class VPNClientsController extends Controller {
   @Validate()
   public async index(req: Request): Promise<ResponseBuilder> {
     const { clients } = await this.loadClients(req);
-    return ResponseBuilder.buildResponse().status(200).body(clients);
+    return ResponseBuilder.buildResponse()
+      .status(200)
+      .body(
+        clients.map((client) => ({
+          ...client,
+          createdAtDisplay: formatMetadataDate(client.createdAt),
+          modifiedAtDisplay: formatMetadataDate(client.modifiedAt),
+        })),
+      );
   }
 
   @Validate()
@@ -91,7 +85,6 @@ export class VPNClientsController extends Controller {
   }
 
   private async buildDownload(req: Request, clientIds?: number[]): Promise<ResponseBuilder> {
-    const timeZone = parseTimeZone(req.query.timeZone);
     const { clients, server, protocol } = await this.loadClients(req);
     const language = req.acceptsLanguages('en', 'es') === 'es' ? 'es' : 'en';
     let rows = clients;
@@ -107,7 +100,7 @@ export class VPNClientsController extends Controller {
     return ResponseBuilder.buildResponse()
       .status(200)
       .downloadContent(
-        vpnClientsToCSV(rows, language, timeZone),
+        vpnClientsToCSV(rows, language),
         `${server.name}-clients(${protocol}).csv`,
         'text/csv; charset=utf-8',
       );
