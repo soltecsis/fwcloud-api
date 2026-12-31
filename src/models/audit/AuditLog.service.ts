@@ -515,10 +515,8 @@ export class AuditLogService extends Service {
   }
 
   private normalizeSummaryDate(value: unknown): Date {
-    return (
-      (value instanceof Date || typeof value === 'string' ? parseMysqlUtcDate(value) : null) ??
-      new Date(0)
-    );
+    if (value instanceof Date) return value;
+    return (typeof value === 'string' ? parseMysqlUtcDate(value) : null) ?? new Date(0);
   }
 
   public getCustomizedConfig(): AuditLogArchiverUpdateableConfig {
